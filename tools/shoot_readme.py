@@ -102,7 +102,7 @@ def ensure_import_path() -> None:
     """把项目根放进 sys.path。
 
     必须在**函数内**调用：ruff 对 `tools/**` 没有豁免 E402，模块级 import 之前做
-    `sys.path.insert` 会被判为"导入不在文件顶部"。`tools/bench_gallery.py` 同一手法。
+    `sys.path.insert` 会被判为"导入不在文件顶部"。
     """
     if str(PROJECT_ROOT) not in sys.path:
         sys.path.insert(0, str(PROJECT_ROOT))

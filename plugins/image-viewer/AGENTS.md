@@ -19,8 +19,8 @@
 | `plugins/image-viewer/backend/settings.py` | 按目录的设置读取与逐级继承、Pixiv 标记 | `SettingsResolver`、`for_path`、`save_folder`、`clear_folder`、`invalidate`、`pixiv_mode`、`pixiv_fuzzy_mode`、`compute_pixiv_flags`、`stats` |
 | `plugins/image-viewer/backend/thumbs.py` | 尺寸元数据缓存、缩略图字节与落盘时机；另发强制重建的单调版本号 | `ThumbStore`、`get_image_size`、`fill_image_sizes`、`flush`、`clear_meta`、`get_thumb_data`、`ensure_thumb`、`get_image_info`、`drop`、`delete_key`、`prune_keys`、`bump_rebuild_version` |
 | `plugins/image-viewer/backend/scanner.py` | 单目录裸扫描（无状态，封面规则由调用方给出） | `DirScanner`、`scan`、`direct_units` |
-| `plugins/image-viewer/backend/dirs.py` | 全树目录枚举与落盘快照（快照带 `walked_at` 与各根 mtime，读回按那次走盘计 TTL） | `DirSnapshot`、`_load`、`_restore`、`_save`、`ensure`、`walk`、`snapshot`、`record`、`roots_fingerprint`、`roots_mtime`、`prewarm`、`reset`、`diagnostics` |
-| `plugins/image-viewer/backend/albums.py` | 相册索引的生命周期（TTL、schema 版本、落盘、重建代次） | `AlbumIndex`、`list_albums`、`invalidate`（`keep_snapshot`）、`reset_index`、`_finish`、`_build`、`_load_index`、`_drop_index_file`、`_save_index`、`cache_version`、`dir_entries`、`diagnostics` |
+| `plugins/image-viewer/backend/dirs.py` | 目录快照的薄壳：键映射、两套根的区分、形状转换与诊断；目录事实本身由壳的 `DirIndex` 持有，本文件不落盘、不走盘 | `DirSnapshot`、`resolve`、`view`、`stale`、`mark_stale`、`prewarm`、`_last_pass`、`diagnostics` |
+| `plugins/image-viewer/backend/albums.py` | 相册索引的生命周期（TTL、schema 版本、落盘、重建代次）与 `list_albums` 的四态回退（可信 / 陈旧 / 条目兜底 / 首次安装） | `AlbumIndex`、`list_albums`、`invalidate`（`keep_snapshot`）、`reset_index`、`_finish`、`_build`、`_dirs_from_entries`、`_load_index`、`_drop_index_file`、`_save_index`、`cache_version`、`dir_entries`、`diagnostics` |
 | `plugins/image-viewer/backend/tree.py` | 相册树的一次全树构建：目录集合 + 目录级条目 → 相册列表（计数、单元数、封面与封面版本） | `AlbumTreeBuilder`、`build` |
 | `plugins/image-viewer/backend/books.py` | 与漫画阅读插件对齐的书范围：漫画根下的一级子目录是一本书，给出整本的页序、封面与标题 | `MangaBooks`、`kind`、`is_book`、`book_flags`、`book_pages`、`book_title`、`invalidate` |
 | `plugins/image-viewer/backend/recent.py` | 时间线「按图片」的跨目录最近更新分页：以上界做优先队列展开，只扫可能进入前 K 名的目录；一个更新单元 = 一本书（漫画根界定）、一个作品（同作品号的多页）或一张单图 | `RecentImages`、`list_recent_images`、`_expand`、`_push_book`、`_work_name`、`_public_unit`、`_Candidate` |
@@ -42,7 +42,12 @@
 | `plugins/image-viewer/frontend/js/app-utils.js` | 缩略图 URL（mtime 毫秒版本 + 强制重建的单调版本）、转义、空态、时间格式化 | `_thumbUrl`、`_forcedThumbVersion`、`_rememberThumbVersions`、`_escapeHtml`、`_escapeAttr`、`_emptyHtml`、`_timeAgo`、`_monthKey`、`_formatDuration` |
 | `plugins/image-viewer/frontend/js/justified-layout.js` | Justified 行布局计算 | `JustifiedLayout`、`JustifiedLayout.compute` |
 
-落盘缓存产物位于 `cache_dir`，其路径由 `PathLayout.rebind` 派生：`image_meta.json`（`ThumbStore.flush` / `clear_meta`）、`albums_index.json`（`AlbumIndex` 的加载与落盘）、`dirs_index.json`（`DirSnapshot` 的加载与落盘）、`albums_config.json`（`AlbumConfig`）、`thumbs.db`（`ThumbCache`）、`freshness.db`（壳的 `FreshnessStore`）。
+落盘缓存产物位于 `cache_dir`，其路径由 `PathLayout.rebind` 派生：`image_meta.json`（`ThumbStore.flush` / `clear_meta`）、`albums_index.json`（`AlbumIndex` 的加载与落盘）、`albums_config.json`（`AlbumConfig`）、`thumbs.db`（`ThumbCache`）、`freshness.db`（壳的 `FreshnessStore`，`dirs` / `dir_children` / `entries` / `meta` 四张表承载目录事实与文件指纹，见 [docs/dir-index.md](../../docs/dir-index.md)）。`dirs_index.json` 已退役：插件不读也不写它，磁盘上残留的那份是死文件。
+
+两条给后来者的约束：
+
+- 入口 `main.py` 已经贴着分层门禁的行数上限，下一处新增进它之前先拆组件。
+- 目录 mtime 是**精确比较**；`_fingerprint_matches` / `_unchanged` 已随 `size_sum` 退役删除，不要再把"名字数 + 大小之和"当短路判据加回来。
 
 ## 后端 API 契约
 
@@ -55,7 +60,7 @@
 | `load_album_tiles` | `paths` | `{tiles: {path: {cover, cover_mtime, total_count, image_count, width, height, use_time_name, mtime}}}` | 按批补齐进入视口的瓦片封面与递归计数；`cover_mtime` 是封面文件自身的 mtime，作缩略图版本号 |
 | `list_album_images` | `rel_path` | `{images, offset, capped}` | 灯箱用的连续浏览序列；每个作品块恒按文件名自然序 `p0 → pN`，块首即该瓦片的封面（排序设置只决定瓦片顺序，不翻转块内页序） |
 | `list_dir` | `rel_path` | `[{name, path}]` | 目录树（移动目标选择） |
-| `list_albums` | 无 | `{albums, config, changed}` | 相册全树展开；每个相册带 `cover` 与 `cover_mtime`（封面文件自身的 mtime，前端拼成缩略图版本号） |
+| `list_albums` | 无 | `{albums, config, changed, stale, warming, cached}` | 相册全树展开；每个相册带 `cover` 与 `cover_mtime`（封面文件自身的 mtime，前端拼成缩略图版本号）。`stale` 表示目录集合没在本进程核对过（只进诊断，不驱动界面）；`warming` 只在真·首次安装为真，内容页据此渲染 `.loading` 而不是空态 |
 | `list_recent_images` | `page`、`per_page` | `{items, all_images, page, per_page, total, reach, image_total, has_next, has_prev, scanned_dirs, partial}` | 跨目录按最近更新倒序的**更新单元**分页（时间线「按图片」）；单元与 `list_folder_items` 的条目同形：同一作品号的多页、漫画根界定的整本（漫画 / 本子，含多章）合并成 `type: 'album'` 卡（`cover` 为封面、`cover_mtime` 为封面文件自身的 mtime、`image_count` / `total_count` 为页数、`mtime` 为组内最新页），其余文件是 `type: 'image'`；`all_images` 是本页单元按序展开的连续浏览序列（封面恒在首位，章按自然序、p0 → pN），第 i 个单元的封面下标 = 前面各单元张数累加；`total` 是整库单元数、`reach` 是本次扫描预算内排列出的单元数、`image_total` 是图片张数；`partial` 表示排序依据不完整（未展开的子树里可能有更靠前的单元），`has_next` 只在这次没把本页填满时为假，前端按 `has_next` 给下一页、按 `reach` 提示「仅列出最近 N 项」 |
 | `create_folder` | `rel_path` | `{success, path}` / `{success, error}` | 新建相册目录 |
 | `delete_folder` | `rel_path` | `{success}` / `{success, error}` | 删除递归无图片的空目录 |
@@ -76,7 +81,7 @@
 | `list_roots` | 无 | `[{path, label, is_primary, exists, namespace, prefix}]` | 全部根目录，供 folder-picker 与附属插件遍历 |
 | `browse_dir` | `path` | 共享基建 `list_subdirectories` 结果，条目带 `is_image_dir` | 设置页浏览本机目录 |
 | `clear_folder_settings` | `rel_path` | `{success}` | 清除文件夹级设置，回退全局 |
-| `diagnose` | `method` | 缓存与走盘计数（`album_dirs_walk_count`、`list_albums_stages_ms`、`last_build_scans`、`build_breakdown`） | 诊断钩子 |
+| `diagnose` | `method` | 缓存与核对计数（`dirs_cache_entries`、`dirs_snapshot_usable`、`dirs_snapshot_stale`、`dirs_snapshot_absent`、`dir_index_engine`、`dir_index_last_pass`、`list_albums_stages_ms`、`last_build_scans`、`build_breakdown`）；`album_dirs_walk_count` / `album_dirs_walk_ms` 恒为 0——插件已无走盘入口 | 诊断钩子 |
 
 以下成员由壳按名调用，不经 `register_api`。
 
@@ -141,7 +146,7 @@
   - 壳 → 内容 `cubby:query`：搜索输入（壳侧 250ms 防抖）；相册层过滤相册，图片层过滤当前页。
   - 内容 → 壳 `cubby:ready`：握手。壳收到后补发当前视图；内容页在 `init` 末尾主动发一次。
   - 内容 → 壳 `cubby:chrome`：`title` / `subtitle` / `view` / `freshness_scope` / `actions` / `nav` / `search` / `status`。`freshness_scope` 是统一刷新的作用域（图片层为当前目录，相册层与时间线「按图片」层为空串），壳据此调 `autoSync(scope)`；`actions` 控制 `back`、`slideshow`（`active` 与「幻灯片 / 停止」文案）、`multi-select`（`active` 与「开启多选 / 退出多选」文案）、`selection-count`（`kind: 'text'` 的「已选 N 项」）、`delete-selected` / `move-selected` / `refresh-thumbs`（`visible` 与 `disabled`）；`view` 在旧 embed 回落时发空串清掉导航高亮；`search` 改占位符；`status` 为相册数与图片数。
-- 统一刷新：`freshness` 由壳的 `PluginChrome` 挂载（`shell/frontend/public/shell/freshness.js` 的 `Freshness.mount`，`plugin` 为 `image-viewer`、`unit` 为「张」），壳在挂载后与 `watch([activeView, freshnessScope])` 里调 `autoSync(scope)`；内容页在 `plugin-shown` 时用 `Freshness.sync('image-viewer', scope)` 同步一次，报告里有变化才重载。结论回来时本页只处理兼容的旧动作 `cubby:action: refresh`（`onMessage` 只解释 `cubby:appearance`），所以一次同步只重载一次；`_syncFreshness` 的变化判据包含 `new_dirs` / `vanished_dirs`（新建空相册在条目层没有任何增删），`skip` 不重载。`freshness_spec` 的根用 `paths.freshness_roots()`（配置里的全部根，含暂时不可达者）：拔掉外接盘时引擎只记 `unreachable_roots`，不把该根的目录行、缩略图与「保留可见」标记当成目录被删；`/file` 允许根、`is_safe` 与走盘仍只用 `paths.roots()`（存在的根）。图片层刷新只重取当前目录并保留层级：`loadAlbums` 在图片层只更新相册数据，不调用 `showAlbums`（否则 `mode` 被强制切回相册列表，随后的 `loadImages` 不会执行）。缩略图版本号用毫秒（`_thumbUrl` 的 `Math.round(秒 * 1000)`），封面优先 `cover_mtime`；强制重建（「更新缩略图」/「重建」）不改源文件 mtime，由后端 `version`（`ThumbStore.bump_rebuild_version` 的单调毫秒）拼进 URL，否则 `/thumbs` 的一天强缓存会让重建看不到效果。
+- 统一刷新：`freshness` 由壳的 `PluginChrome` 挂载（`shell/frontend/public/shell/freshness.js` 的 `Freshness.mount`，`plugin` 为 `image-viewer`、`unit` 为「张」），壳在挂载后与 `watch([activeView, freshnessScope])` 里调 `autoSync(scope)`；内容页在 `plugin-shown` 时用 `Freshness.sync('image-viewer', scope)` 同步一次，报告里有变化才重载。结论回来时本页只处理兼容的旧动作 `cubby:action: refresh`（`onMessage` 只解释 `cubby:appearance`），所以一次同步只重载一次；`_syncFreshness` 的变化判据包含 `new_dirs` / `vanished_dirs`（新建空相册在条目层没有任何增删），`skip` 不重载。**目录事实由壳的 `DirIndex` 持有**（`shell/backend/dirs.py`，机制与失效语义见 [docs/dir-index.md](../../docs/dir-index.md)）：`DirSnapshot` 是薄壳，经 `FreshnessProvider` 的 `engine_provider` 调引擎的 `snapshot()` / `mark_stale()` / `invalidate(paths)`；插件不再枚举目录树，`diagnose()` 里的走盘计数因此恒为 0。`freshness_spec` 的根用 `paths.freshness_roots()`（配置里的全部根，含暂时不可达者）：拔掉外接盘时引擎只记 `unreachable_roots`，不把该根的目录行、缩略图与「保留可见」标记当成目录被删；`/file` 允许根、`is_safe` 与展示集合只用 `paths.roots()`（存在的根）。`list_albums` 的四态与 `stale` / `warming` 语义见 [docs/dir-index.md](../../docs/dir-index.md)：只有真·首次安装返回 `warming`，内容页渲染 `.loading`「正在建立相册索引…」而不是空态；`app-albums.js` 的 `_scheduleWarmingRetry`（`IV_WARMING_MAX_TRIES`）在 `onHide` 停表、`onShow` 续上，用尽后落「索引尚未建立 / 点顶栏「刷新」重试」。图片层刷新只重取当前目录并保留层级：`loadAlbums` 在图片层只更新相册数据，不调用 `showAlbums`（否则 `mode` 被强制切回相册列表，随后的 `loadImages` 不会执行）。缩略图版本号用毫秒（`_thumbUrl` 的 `Math.round(秒 * 1000)`），封面优先 `cover_mtime`；强制重建（「更新缩略图」/「重建」）不改源文件 mtime，由后端 `version`（`ThumbStore.bump_rebuild_version` 的单调毫秒）拼进 URL，否则 `/thumbs` 的一天强缓存会让重建看不到效果。
 - 扩展入口：`manifest.json` 的 `frontend.chrome.extensions` 让壳的 `PluginExtensions` 读取 image-cleaner / pixiv-sync 的 `get_extensions` 并渲染入口；`sidebarOrder` 把 `extensions` 放在 `nav:browse` 之后，两个附属入口默认位于侧栏底部。native 入口由壳的 `NativePanel` 在 `PluginChrome` 内容槽打开（侧栏/顶栏保留，内容 iframe 用 `v-show` 隐藏），入口选中态与主导航由 `PluginChrome.activeExtensionId` 统一维护。宿主页不再渲染 `#iv-extensions`，也不调用 `renderExtensions`。
 - 设置：本插件是壳内设置弹窗的例外。`openSettingsModal` 由内容页渲染，因为设置按目录作用域读写并带根目录列表（`FolderPicker.createList`），单份 `settings_schema` 表达不了；壳对 `image-viewer` 不拦截 `settings` 动作，照常转发给内容页。目录列表与壳内设置弹窗是同一套壳内 `FolderPicker`；本页未传 `localOnly`，因此也提供「网络位置」入口（来源由安装了 network-location 能力的插件提供）。设置页顶部有通用外观块：`#setting-follow-shell` 与 `#setting-plugin-alpha` 通过 `cubby:get-plugin-appearance` / `cubby:set-plugin-alpha` 读写壳偏好的 `--plugin-glass-image-viewer`，默认跟随壳的 `--glass-alpha`。保存经 `_saveStep` 逐次检查 `save_settings` 返回值：后端返回 `success:false`（number/range 越界或空值等）时整次不落盘，内容页不更新内存、不关弹窗、不刷新，并把字段级 `errors` 显示在 `#settings-errors`；成功后才应用内存值并 `refresh` + 重载相册。
 - 搜索：壳持有输入框；内容页在 `cubby:chrome` 上报 `search.enabled`、`search.placeholder` 与 `search.clear`（递增序号，进相册层/二级页时由 `app-albums.js` 递增），壳据此清空输入框。本插件不使用 `search.value` 回填。

@@ -16,8 +16,9 @@
 | `file_server.py` | Flask 路由、静态资源、状态页 | `create_app` `guard_admin_methods` `serve_shell_assets` `_status_response` |
 | `media_catalog.py` | 统一媒体目录浏览契约（路径安全、面包屑、扩展名分类、目录扫描原语） | `is_safe_path` `resolve_safe_path` `classify_file` `list_directory` `list_system_roots` `scan_directory` `natural_sort_key` `is_hidden_name` `ScanResult` |
 | `json_cache.py` | 插件共享的 JSON 落盘：原子写 + 版本/指纹校验的缓存读取 | `read_json` `write_json` `read_cached_json` `write_cached_json` `CACHE_VERSION_KEY` |
+| `dirs.py` | 目录事实的唯一持有者：核对只 `stat` 目录、展开只扫变化目录并交回文件指纹；跨插件共享，插件不构造它 | `DirIndex` `Snapshot` `VerifyReport` `ExpandReport` `DEFAULT_MAX_STAT` `DIR_INDEX_VERSION` |
 | `ports.py` | 插件组件与宿主的最小能力契约（Protocol，`PluginBase` 结构化满足） | `SettingsPort` `PersistPort` |
-| `freshness.py` | 同步 / 校验引擎：插件声明规格，壳侧驱动；版本章按目录推进，落后目录重算时 `derive` 条目带 `restamp` 标记，校验完成才给出可作破坏性判断的键集合；键格式迁移（`key_layout`）、默认前缀去重、不可达根、`track_entries` 各有独立语义；目录集合变化与远端新鲜期各有独立信号；`rebuild` 占单飞且不预写 meta 章 | `FreshnessSpec` `FreshnessStore` `FreshnessEngine` `FsSource` `engine_for` `verified_keys` `on_dirs_changed` `fresh_until` `start_verify` `rebuild` `track_entries` `restamp` `unreachable_roots` |
+| `freshness.py` | 同步 / 校验引擎：插件声明规格，壳侧驱动；**持有 `DirIndex` 并暴露 `snapshot` / `mark_stale` / `invalidate` 三个委托**，把一趟处理拆成核对 / 展开 / 收集三段；版本章按目录推进，落后目录重算时 `derive` 条目带 `restamp` 标记，校验完成才给出可作破坏性判断的键集合；键格式迁移（`key_layout`）、目录索引 schema 版本、默认前缀去重、不可达根、`track_entries` 各有独立语义；目录集合变化与远端新鲜期各有独立信号；`rebuild` 占单飞且不预写 meta 章 | `FreshnessSpec` `FreshnessStore` `FreshnessEngine` `FsSource` `DirIndex` `engine_for` `verified_keys` `on_dirs_changed` `fresh_until` `start_verify` `rebuild` `track_entries` `restamp` `unreachable_roots` |
 | `thumb_cache.py` | 缩略图缓存与维护 | `ThumbCache` `cache_stats` `clear_all_caches` |
 | `tasks.py` | 后台任务 | `BackgroundTask` |
 | `settings_store.py` | 每插件一个 JSON 的设置存储 | `SettingsStore` |

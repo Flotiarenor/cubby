@@ -138,7 +138,6 @@ class PathLayout:
         self.thumb_db_path = self.cache_dir / 'thumbs.db'
         self.meta_file = self.cache_dir / 'image_meta.json'
         self.album_cache_file = self.cache_dir / 'albums_index.json'
-        self.dirs_cache_file = self.cache_dir / 'dirs_index.json'
         self.album_config_file = self.cache_dir / 'albums_config.json'
         self.thumb_dir.mkdir(parents=True, exist_ok=True)
         self._extra_cache = None          # 额外根：按设置代次缓存
@@ -619,8 +618,9 @@ R2 上的违规主要来自两个本来就不是 mixin 的文件：
 
 ## 刻意不混在迁移里做的
 
-- 把 `image_meta.json` / `albums_index.json` / `dirs_index.json` 换成 SQLite：这是独立的
-  性能立项，混进重构会让 `git bisect` 分不清是重构回归还是存储回归。
+- 把 `image_meta.json` / `albums_index.json` 换成 SQLite：这是独立的性能立项，混进重构会让
+  `git bisect` 分不清是重构回归还是存储回归。（目录快照已经单独迁出去了：目录事实收进
+  `freshness.db`，见 [dir-index.md](dir-index.md)；剩下两份仍是整份 JSON 重写。）
 - 改动设置 schema、API 形状、前端契约：迁移的验收前提就是"这些一个字都不变"。
 - 在 `main.py` 之外新增 `__init__.py`：插件后端不是包，加了也不会被 importlib 使用，
   只会让后来的人以为可以 `import`。
@@ -652,7 +652,8 @@ warning、不拦。
   （真实连接数在 `ConnectionPool`）。迁移时保持行为不变，所以既没删字段、也没改成读连接池。
   两种修法都会改变对外返回的形状或语义，属独立改动：要么改成读连接池，要么把字段与对外
   字段一起删掉。
-- **image-viewer 的 meta / 索引仍整份 JSON 重写**：`image_meta.json`、`albums_index.json`、
-  `dirs_index.json` 每次变更都整份序列化，11 万张图时这是主要 IO 成本。迁到 SQLite 属于
-  独立的性能立项（`shell/backend/thumb_cache.py` 的 `ThumbCache` 是现成参照），混进结构
-  重构会让性能回归与重构回归无法区分。
+- **image-viewer 的 meta / 相册索引仍整份 JSON 重写**：`image_meta.json`、`albums_index.json`
+  每次变更都整份序列化，11 万张图时这是主要 IO 成本。迁到 SQLite 属于独立的性能立项
+  （`shell/backend/thumb_cache.py` 的 `ThumbCache` 是现成参照），混进结构重构会让性能回归
+  与重构回归无法区分。目录事实不再走这条路径：它由 `shell/backend/dirs.py` 的 `DirIndex` 持有、
+  落在 `freshness.db`，见 [dir-index.md](dir-index.md)。

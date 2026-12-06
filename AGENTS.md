@@ -63,7 +63,8 @@ selenium / Chrome / 前端产物、有用例被跳过、用例数少于预期，
 
 ## 其他文档
 
-项目方向 [docs/core-direction.md](docs/core-direction.md)；本地开发 [docs/development.md](docs/development.md)；CI 与发布 [docs/ci-and-release.md](docs/ci-and-release.md)；安装与更新 [docs/install-and-update.md](docs/install-and-update.md)。
+项目方向 [docs/core-direction.md](docs/core-direction.md)；本地开发 [docs/development.md](docs/development.md)；CI 与发布 [docs/ci-and-release.md](docs/ci-and-release.md)；安装与更新 [docs/install-and-update.md](docs/install-and-update.md)；
+目录事实的共享层（核对 / 展开、失效语义、平台事实）见 [docs/dir-index.md](docs/dir-index.md)。
 
 安装与更新的三份专题设计：[update-check.md](docs/update-check.md)（应用内检查更新）、
 [distribution-channels.md](docs/distribution-channels.md)（winget / Scoop）、

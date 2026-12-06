@@ -32,7 +32,6 @@
 | `new_plugin.py` | 插件脚手架，从 `tools/examples/hello-world` 生成可运行的新插件 |
 | `plugin_ui_audit.py` | 插件页面骨架的浏览器验收：起真实壳（或 `--base-url` 复用实例）逐插件检查壳 chrome、内容 iframe 无 `.view-sub-sidebar` / `.view-toolbar` 等标记、导航与标题同步、分隔条 hover、`freshness` 挂载与控制台错误；另起隔离实例检查设置弹窗保存往返、搜索回填/清空与 mini EQ（`--base-url` 时跳过这三项）。用法：`venv/Scripts/python.exe tools/plugin_ui_audit.py [--plugin <name>] [--base-url <url>] [--json <path>]`。退出码 `0` 全部**检查项** PASS、`1` 有 FAIL、`2` 环境或参数错误（缺已构建的 `shell/frontend/dist`、Chrome 或 selenium）、`3` 没有 FAIL 但存在 SKIP（未验证项单独计数，SKIP 不算通过）；需要 `requirements-e2e.txt` 的 selenium，不进 CI |
 | `fetch_lucide_icons.py` | 把 Lucide 图标冻结进仓库（构建期联网，运行时不联网） |
-| `bench_gallery.py` | 相册性能探针：在真实图库上量 image-viewer 各阶段耗时（只读，不生成缩略图） |
 | `shoot_readme.py` `shoot_readme_setup.py` | README 配图抓取（隔离实例 + 有头 Chrome，截视口后转 WebP） |
 | `test_fake_mpv.py` | 验证"假 mpv 截获 ncm-cli 播放 URL"的方案 |
 
@@ -55,6 +54,15 @@
   只用运行时依赖。
 - 新增手工脚本放这里，不要放回 `tests/`：`tools/check_tests.py` 要求 `tests/test_*.py`
   真的产出用例，没有用例的文件留在那里等于"绿着什么都没测"。
+- **相册目录索引的基准**是 `tools/debug/bench_dir_index.py`（取代已删除的 bench_gallery.py，旧名字不要再引用）：
+  它按项跑，默认从本地 `.config/plugins/image-viewer.json` 的 `root_dir` 取图库，只读——拦截插件与
+  指纹库的写回，并比对缓存文件的 size/mtime。两道校准前置决定这次测量算不算数：机器忙或磁盘忙时
+  以退出码 `4` 判本次作废；`--allow-busy` 会照常出数，但首行标注这些数字不得当门槛。发布前的门槛
+  口径写在该脚本的说明里。
+
+```bash
+venv/Scripts/python.exe tools/debug/bench_dir_index.py --only stat,albums-warm,albums-entries --root D:\图库
+```
 
 ## 约定
 
