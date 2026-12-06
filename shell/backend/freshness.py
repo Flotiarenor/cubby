@@ -99,28 +99,24 @@ import sqlite3
 import threading
 import time
 import weakref
-from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
+from shell.backend.dirs import DIR_INDEX_VERSION, DirIndex
 from shell.backend.tasks import BackgroundTask
 
 log = logging.getLogger(__name__)
 
 # ===== 调参：默认值一律"性能优先"，插件可在 spec 里覆盖 =====
 DEFAULT_MIN_SYNC_INTERVAL = 5.0   # 被动同步最小间隔（秒）：进视图/切目录都会触发，必须去抖
-DEFAULT_MAX_DIRS = 400            # 单次被动同步最多**处理**的目录数，超出转后台校验
-_VISITED_DIR_FACTOR = 8           # 单次被动同步最多**走过**的目录数 = max_dirs × 该系数
+DEFAULT_MAX_DIRS = 400            # 单次被动同步最多**重算**的目录数（核对由 DirIndex 管）
 DEFAULT_SKIP_DIRS = ('.cache',)   # 缓存/数据目录一律不进索引
 _ERROR_CAP = 20                   # 报告里最多保留多少条错误（报告要走 HTTP，与 tasks.py 的 200 条同理）
 _DIR_LIST_CAP = 50                # 报告里 new_dirs / vanished_dirs 最多保留多少条（其余只给计数）
 #: 指纹库的条目键格式版本（`meta.key_layout`）。改存储键的算法时必须递增，引擎据此
 #: 在升级后的第一趟把旧格式的指纹作废重扫，而不是把旧键判成"文件消失"。
 _KEY_LAYOUT = '2'
-#: 目录级短路是否顺带比"目录内文件大小之和"。Windows 上 `DirEntry.stat()` 的字段由
-#: 目录枚举一并给出，读它是零系统调用；POSIX 上要真 stat 每个文件，与稳态零 stat 冲突。
-_STAT_SIZE_IN_SCANDIR = os.name == 'nt'
 
 STATE_SCHEMA = '''
 CREATE TABLE IF NOT EXISTS dirs (
@@ -140,6 +136,11 @@ CREATE TABLE IF NOT EXISTS entries (
 );
 CREATE INDEX IF NOT EXISTS idx_entries_dir ON entries(dir_key);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS dir_children (
+    parent_key TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    PRIMARY KEY (parent_key, name)
+);
 '''
 
 
@@ -362,6 +363,40 @@ def _declared_number(value: Any, default: float) -> float:
         return default
 
 
+def _in_scope(key: str, scope_key: str) -> bool:
+    """目录键是否落在作用域内（空作用域 = 全部根）。"""
+    if not scope_key:
+        return True
+    return key == scope_key or key.startswith(f'{scope_key}/')
+
+
+def _dir_path_of(source: 'FsSource', dir_key: str, prefix: str = '') -> Optional[Path]:
+    """目录键 → 物理目录。
+
+    `prefix` 是**已经确认**的归属前缀（来自 `dirs.prefix` 列或展开报告的 `prefixes`）：
+    只拿 `prefix_of` 反推会在"第一根下恰好有个名为 `__<他根名>` 的目录"时归属错根。
+    """
+    if prefix not in source.prefixes:
+        prefix = source.prefix_of(dir_key)
+    try:
+        root = Path(source.roots[source.prefixes.index(prefix)])
+    except (ValueError, IndexError):
+        return None
+    rel = dir_key[len(prefix) + 1:] if prefix else dir_key
+    return root / rel if rel else root
+
+
+
+def _count_physical_dirs(source: 'FsSource', keys: Sequence[str]) -> int:
+    """真实物理目录数（命名空间节点 `__<token>` 不算：它没有物理目录）。
+
+    `report['dirs']` 的三条路径（核对 / 首次走盘 / 校验）必须同一个口径，否则同一份目录
+    集合在"刚启动"和"稳态"下报出两个数，前端与诊断都会跟着漂。
+    """
+    namespaces = {prefix for prefix in source.prefixes if prefix}
+    return sum(1 for key in keys if key not in namespaces)
+
+
 @dataclass
 class FreshnessSpec:
     """规范化后的插件声明（由 `freshness_spec()` 的 dict 归一而来）。"""
@@ -569,6 +604,14 @@ class FreshnessStore:
 
     def dirs(self, conn: sqlite3.Connection
              ) -> Dict[str, Tuple[float, int, int, float, int, str]]:
+        """全部目录行：`{key: (dir_mtime, file_count, size_sum, max_mtime, version, prefix)}`。
+
+        这些列由 sqlite 直接返回**原生类型**（`REAL`→`float`、`INTEGER`→`int`、
+        `TEXT`→`str`），逐行 `float()` / `int()` / `str()` 只是给"旧库或手改行把 REAL
+        存成 INT"做归一；实测 10278 行上它只占 6.7 ms 里的 4.8 ms（`SELECT` 本体 24 ms），
+        所以不要为了这点开销去掉它 —— 去掉就失去元组形状的保证，而这个形状是
+        `DirIndex.snapshot()` 与所有按索引解包的调用方依赖的契约。
+        """
         try:
             rows = conn.execute(
                 'SELECT key, dir_mtime, file_count, size_sum, max_mtime, version, prefix'
@@ -632,6 +675,103 @@ class FreshnessStore:
             conn.execute('DELETE FROM entries WHERE dir_key = ?', (dir_key,))
             conn.execute('DELETE FROM dirs WHERE key = ?', (dir_key,))
         return [r[0] for r in rows]
+
+    # ----- 目录索引（`DirIndex` 的数据面，契约见 `shell/backend/dirs.py`）-----
+
+    def all_children(self, conn: sqlite3.Connection) -> Dict[str, List[str]]:
+        """全部子项表：父目录键 → 子目录名，一条查询后在内存里分组。
+
+        供 `DirIndex.snapshot()` 一次构出整棵目录树。逐个父目录各查一次是 N+1
+        （本库 10278 个目录 = 10278 次 SQL），而这张表的读取需求永远是"全量"。
+        """
+        children: Dict[str, List[str]] = {}
+        try:
+            rows = conn.execute('SELECT parent_key, name FROM dir_children').fetchall()
+        except sqlite3.Error:
+            return children
+        for parent, name in rows:
+            children.setdefault(str(parent), []).append(str(name))
+        return children
+
+    def mark_dirs_dirty(self, conn: sqlite3.Connection, keys: Sequence[str]) -> int:
+        """把指定目录行的 `dir_mtime` 置 0（"行在、指纹过期"），返回受影响行数。
+
+        **置 0 而不是删行**：删行会让子项表失去父引用、整棵子树从快照里消失且再也不被
+        核对；置 0 让下一次核对必然把它报成 changed，由展开重新确认。
+        单事务批量 `UPDATE`（按 SQLite 的变量上限分段），中途不留半份状态。
+        返回值是**匹配到的行数**：同一个键重复置脏仍只算一行，它不表示"新变脏的目录数"。
+        """
+        rows = [str(key) for key in keys]
+        if not rows:
+            return 0
+        total = 0
+        with conn:
+            for start in range(0, len(rows), 400):
+                chunk = rows[start:start + 400]
+                marks = ','.join('?' * len(chunk))
+                cursor = conn.execute(
+                    f'UPDATE dirs SET dir_mtime = 0 WHERE key IN ({marks})', chunk)
+                if cursor.rowcount and cursor.rowcount > 0:
+                    total += int(cursor.rowcount)
+        return total
+
+    def children_of(self, conn: sqlite3.Connection, parent_key: str) -> List[str]:
+        """某个目录的子目录名（**原始名字，不带根前缀**），顺序不保证。"""
+        try:
+            rows = conn.execute(
+                'SELECT name FROM dir_children WHERE parent_key = ?',
+                (parent_key,)).fetchall()
+        except sqlite3.Error:
+            return []
+        return [str(row[0]) for row in rows]
+
+    def replace_children(self, conn: sqlite3.Connection, parent_key: str,
+                         names: Sequence[str]) -> None:
+        """整目录替换子项（单事务：先删后插，不留半份状态）。"""
+        with conn:
+            conn.execute('DELETE FROM dir_children WHERE parent_key = ?', (parent_key,))
+            rows = [(parent_key, str(name)) for name in names]
+            if rows:
+                conn.executemany(
+                    'INSERT OR REPLACE INTO dir_children(parent_key, name) VALUES (?,?)',
+                    rows)
+
+    def drop_children(self, conn: sqlite3.Connection, parent_keys: Sequence[str]) -> None:
+        """删掉这些目录的子项行（目录消失或整棵子树被移走时用）。"""
+        rows = [(str(key),) for key in parent_keys]
+        if not rows:
+            return
+        with conn:
+            conn.executemany('DELETE FROM dir_children WHERE parent_key = ?', rows)
+
+    def ensure_dir_index(self, conn: sqlite3.Connection, version: int) -> bool:
+        """目录索引的 schema 版本不符时整份清空重建，返回是否发生过重建。
+
+        清的是**目录事实与条目指纹**：`dir_children` → `dirs` → `entries` →
+        `meta.content_version` / `meta.verify_cursor`。`entries` 必须一起清 —— 留下
+        "有 entries、无 dirs"的行会让 `entry_prefix_pairs` 的 LEFT JOIN 读到空前缀，
+        额外根下的条目归属就错了。`meta.key_layout` **保留**（它是另一条迁移线的章）。
+
+        调用点在 `sync` / `verify` 取 `known` 之前，与 `_ensure_key_layout` 并列。
+        返回 True 时那一趟会走 `walk_full()` 重新建立目录索引。
+        """
+        marker = self.meta_get(conn, 'dir_index_version')
+        if marker is not None and str(marker).strip() == str(int(version)):
+            return False
+        counts = self.counts(conn)
+        if marker is None and not (counts['entries'] or counts['dirs']):
+            # 全新库：没有可清的东西，不算"重建"，只盖版本章。返回 False 才不会让
+            # 调用方给新装用户打一条"schema 升级：指纹库整份重建"的假日志。
+            self.meta_set(conn, 'dir_index_version', str(int(version)))
+            return False
+        with conn:
+            conn.execute('DELETE FROM dir_children')
+            conn.execute('DELETE FROM dirs')
+            conn.execute('DELETE FROM entries')
+            conn.execute("DELETE FROM meta WHERE key IN ('content_version', 'verify_cursor')")
+            conn.execute('INSERT OR REPLACE INTO meta(key, value) VALUES (?,?)',
+                         ('dir_index_version', str(int(version))))
+        return True
 
     def entry_keys(self, conn: sqlite3.Connection) -> Set[str]:
         try:
@@ -702,6 +842,11 @@ class FreshnessEngine:
         self.name = getattr(plugin, 'name', 'unknown')
         self.spec = spec
         self.store = store
+        #: 目录事实（有哪些目录、各自的 mtime、各自的子目录）的唯一持有者，
+        #: 见 `shell/backend/dirs.py`。**插件不构造它**，只通过本引擎的三个委托访问，
+        #: 这样"只 stat 核对、只对变化目录 scandir"的口径只有一处实现。
+        self.dir_index = DirIndex(self.store, source=lambda: self.spec.source,
+                                  version=DIR_INDEX_VERSION)
         self._lock = threading.Lock()
         # 同步的单飞：verify 有 BackgroundTask 的状态可查，同步没有（它必须同步返回），
         # 所以单独一把非阻塞锁 —— 现状里"查-建-赋值"无锁，双击就是两趟全盘 walk。
@@ -713,6 +858,33 @@ class FreshnessEngine:
         # 最近一次**整趟成功**校验确认存在的条目键（见 `verified_keys`）。
         # 刻意只在进程内保存：落盘会带出"上次校验之后文件已删"的陈旧结论。
         self._verified_keys: Optional[Set[str]] = None
+
+    # ----- 目录索引的委托（插件只经引擎访问目录事实）-----
+
+    def snapshot(self) -> Optional[Any]:
+        """当前目录快照（`{roots, walked_at, dirs}`）；库里没有目录记录时返回 `None`。
+
+        插件用它决定"能不能直接出图、要不要标记 stale"，因此**不会**在这条路径上走盘。
+        """
+        return self.dir_index.snapshot()
+
+    def mark_stale(self) -> None:
+        """把目录快照标记为"本轮未核对"（换根、根集合变化后调用）。
+
+        只清可信标记、保留目录记录：下一次 `list_albums` 仍用旧集合出图（`stale=True`），
+        真正的核对由下一趟同步做。
+        """
+        self.dir_index.mark_stale()
+
+    def invalidate(self, paths: Sequence[str]) -> int:
+        """把这些目录键的目录指纹置脏（`dir_mtime = 0`），返回置脏的键数。
+
+        **不删行、不删子项、不动祖先**：行没了会让子项表失去父引用，整棵子树从视图里
+        消失且再也轮不到核对；置 0 之后下一次核对必然把它们报成 changed，由展开重新确认。
+        插件删除 / 移动文件后调用：内容变了但目录集合没变时，按路径精确置脏比整棵重来
+        便宜一个数量级。
+        """
+        return self.dir_index.invalidate(list(paths or ()))
 
     # ----- 对外状态 -----
 
@@ -756,6 +928,8 @@ class FreshnessEngine:
             'ttl_remaining': 0.0,
             'fresh_until': 0.0,
             'last_report': self._last_report,
+            # 最近一趟核对/展开的规模（只读内存，不会建库、不会走盘）
+            'last_pass': self._last_pass(),
         }
         if not self.store.db_path.exists():
             return base
@@ -792,6 +966,15 @@ class FreshnessEngine:
         finally:
             conn.close()
         return base
+
+    def _last_pass(self) -> Dict[str, Any]:
+        """最近一趟"核对 / 展开"的规模（`DirIndex.last_pass`）；拿不到时给空字典。
+
+        只读内存：`state()` 不许因为"看一眼状态"就建库或走盘（与 `ThumbCache.stats`
+        同一条理由）。
+        """
+        info = getattr(self.dir_index, 'last_pass', None)
+        return dict(info) if isinstance(info, dict) else {}
 
     def _source(self) -> Optional['FsSource']:
         """现取来源；规格求值失败（根声明非法、设置还没就绪）时返回 None。"""
@@ -955,6 +1138,8 @@ class FreshnessEngine:
             conn = self.store.connect()
             try:
                 self._ensure_key_layout(conn)
+                if self.store.ensure_dir_index(conn, DIR_INDEX_VERSION):
+                    log.info(f'[{self.name}] 目录索引 schema 升级：指纹库整份重建')
                 known = self.store.dirs(conn)
                 self._mark_sync_started()
                 # 解析规则变了 → 逐目录判定"这个目录要按新规则重算"（不是把全部条目
@@ -1043,6 +1228,8 @@ class FreshnessEngine:
         conn = self.store.connect()
         try:
             self._ensure_key_layout(conn)
+            if self.store.ensure_dir_index(conn, DIR_INDEX_VERSION):
+                log.info(f'[{self.name}] 目录索引 schema 升级：指纹库整份重建')
             known = self.store.dirs(conn)
             # 解析规则变了：逐目录在 `_pass` 里被判定为"要按新规则重算"，处理完即盖章
             report = self._pass(conn, '', None, known, max_dirs=None, task=task,
@@ -1222,38 +1409,42 @@ class FreshnessEngine:
               known: Dict[str, Tuple[float, int, int, float, int, str]], *,
               max_dirs: Optional[int], task: Optional[BackgroundTask], audit: bool,
               start_prefix: str = '', scope: str = '') -> Dict[str, Any]:
-        """一趟遍历：广度优先，目录级短路，变了才逐条比对。
+        """一趟：A 核对 → B 展开 → C 收集（契约见 `shell/backend/dirs.py`）。
 
-        `max_dirs=None` 表示不限（校验）；否则到预算就停，返回 `partial=True`。
-        `audit=True` 时额外做"目录消失"的清理与派生缓存对账（需要整趟走完才算数，
-        所以部分遍历不做）。
+        三段各只做一件事，这是"未变的目录一个字节都不读"的落地点：
 
-        内容版本按**目录**推进（`dirs.version`）：某个目录落后于当前
-        `spec.content_version` 就不再走目录级短路，重算它的条目与派生数据并盖上章。
-        于是版本升级不再需要整趟 `force_all` —— 预算用尽的那一趟只盖走到的目录，
-        下一趟跳过已盖章的目录继续，直到全部盖完。落后目录的条目**不算新增**：
-        `added`/`changed` 仍只报真实变化，插件只是额外收到"这些条目要按新规则重算"；
-        只因为落后才追加的条目在 `derive` 的入参里带 `restamp: True`，真实增删改不带。
+        * **A 核对**（`DirIndex.verify`）：对快照里的已知目录逐个 `stat`，只比目录
+          mtime（精确）。未变的目录到此为止 —— 它既不再 scandir，也不逐条 stat 文件。
+        * **B 展开**（`DirIndex.expand`）：只对"需要读取的目录"`scandir`，拿到纳入索引
+          的 `(name, mtime, size)` 记录，并把新增子树展开到叶子。
+        * **C 收集**：把这份记录与库里旧条目比对，写回 `entries` 与目录指纹，再把增删改
+          交给插件钩子（`derive` / `prune` / `on_dirs_changed`）。
 
-        不可达的根（`Path.is_dir()` 为假）只进 `unreachable_roots`，既不算读取错误、
-        也不播种，因此不产生它的目录行；"目录消失"也不会清理属于这些根的目录。
+        **需要读取的目录集合由引擎算**，`DirIndex` 不判断该扫哪些：
+        `verify.changed` ∪ `restamp_targets`（`dirs.version` 落后于当前解析规则）∪
+        （`stat_entries=True` 或 `audit` 时）作用域内全部目录 ∪ 首次运行 `walk_full`
+        之后的全部目录。
 
-        `track_entries=False` 时不逐条 stat、不写 `entries`：只按目录指纹
-        （mtime / 名字数 / 平台顺带给出的 size_sum）推进，条目级钩子全部不调。
+        `audit=True`（手动校验）走独立路径：**不**调用 `verify`，取全部目录直接展开并
+        逐条收集 —— "校验"的定义就是逐项 stat，不能让一趟核对的结果决定扫哪些目录。
 
-        报告里的 `scope`（本次传给 `sync` 的原始作用域，空串 = 全部根）与
-        `scoped`（是否只走了子目录）在调用任何插件钩子**之前**就已写入：插件的
-        `on_pass_end` 等钩子要靠它判断"这一趟是不是覆盖了全部根"，否则子目录作用域
-        的同步会被当成整趟，宣布自己给出的索引是权威的。
+        `content_version` 仍按目录推进：落后目录不再走短路，重算完即盖章；只因为落后
+        才追加的条目在 `derive` 入参里带 `restamp: True`（真实增删改不带）。
 
-        报告里的 `new_dirs` / `vanished_dirs` 是本趟观察到的新增与消失的目录（各自
-        截断到 `_DIR_LIST_CAP` 条，其余只给 `*_truncated` 计数）；两者任一非空时调
-        `on_dirs_changed`（目录集合变化与条目变化是两件事）。
+        `max_dirs_per_sync` 现在约束"需要重算的目录数"（旧语义是"走过的目录数"）：
+        核对的成本由 `DirIndex` 自己的 stat 预算与续跑游标控制，与重算成本差一到两个
+        数量级，共用一个预算会把"一个目录都没变"的常态切成几十趟。
+
+        报告里的 `dirs` 是**核对过的目录数**（不含命名空间节点），`skipped_dirs` 是
+        "未变化、因此只花了这一次 stat 的目录数"。`reason='dir_cap'` 保留给旧前端分支
+        兼容，新路径不再产生它。
         """
         source = self.spec.source
         version = int(self.spec.content_version)
         mapped = self.spec.key_of is not None
         track = bool(self.spec.track_entries)
+        scope_key = '' if start_dir is None else (start_key or '')
+        index = self.dir_index
         report: Dict[str, Any] = {'added': 0, 'changed': 0, 'removed': 0, 'dirs': 0,
                                   'skipped_dirs': 0, 'pruned': 0, 'errors': [],
                                   'partial': False, 'reason': '',
@@ -1262,204 +1453,74 @@ class FreshnessEngine:
                                   'new_dirs_truncated': 0, 'vanished_dirs_truncated': 0,
                                   'unreachable_roots': [],
                                   'scope': scope,
-                                  'scoped': start_dir is not None}
-        queue: deque = deque()
-        unreachable_prefixes: List[str] = []
-        if start_dir is not None:
-            queue.append((start_key, start_dir, start_prefix))
-        else:
-            for index, root in enumerate(source.roots):
-                root_path = Path(root)
-                try:
-                    reachable = root_path.is_dir()
-                except OSError:
-                    reachable = False
-                if not reachable:
-                    # 根不可达（外接盘没挂载、目录被删）不是读取错误：记进报告，
-                    # 不播种、也不让它的目录行在"目录消失"里被清掉。
-                    report['unreachable_roots'].append(str(root))
-                    unreachable_prefixes.append(
-                        source.prefixes[index] if index < len(source.prefixes) else '')
-                    continue
-                queue.append((source.key_of(index, ''), root_path, source.prefixes[index]))
-        seen: Set[str] = set()
+                                  'scoped': start_dir is not None,
+                                  'expanded': 0,
+                                  'cursor': None}
         changed_entries: List[Dict[str, Any]] = []
         removed_keys: List[str] = []
-        # 预算按**干了活的目录**算，不按走过的目录算：短路目录只花一次 scandir，
-        # 而"还有活没干"才是 `partial` 要表达的意思。按走过的目录算会让"目录数 >
-        # max_dirs"的库**永远**报 partial（每次进视图都弹一次"未覆盖全部目录"），
-        # 而稳态下其实一个目录都没变。
-        work_dirs = 0
-        visited_cap = None if max_dirs is None else max_dirs * _VISITED_DIR_FACTOR
+        unreachable_paths, unreachable_prefixes = self._root_reachability(source)
+        # 不可达根的对外形状只有这一处口径（`VerifyReport.unreachable_roots` 同义）：
+        # 校验路径也要给出来 —— 拔盘后用户看到的是"某个根现在读不到"，不是"文件被删了"。
+        report['unreachable_roots'] = list(unreachable_paths)
 
-        while queue:
-            if task is not None and task.cancelled:
-                report['partial'] = True
-                report['reason'] = 'cancelled'
-                break
-            if max_dirs is not None and work_dirs >= max_dirs:
-                report['partial'] = True
-                report['reason'] = 'budget'
-                break
-            if visited_cap is not None and report['dirs'] >= visited_cap:
-                # 硬上限：一次同步请求不能无限走。这里只是"没走完"，不代表还有活
-                # 在排队（走到的目录都校对过），因此前端不该为它自动起全量校验
-                report['partial'] = True
-                report['reason'] = 'dir_cap'
-                break
-            dir_key, dir_path, dir_prefix = queue.popleft()
-            if dir_key in seen:
-                continue
-            seen.add(dir_key)
-            report['dirs'] += 1
-            # 进度对**每个走过的目录**推进：只在"条目有增删改"的分支里更新，
-            # 会让稳态下的校验整趟停在 0/0（用户看到进度条不动，以为卡死）
-            if task is not None:
-                task.update(processed=report['dirs'],
-                            total=report['dirs'] + len(queue),
-                            current=dir_key or '/')
-
-            try:
-                with os.scandir(dir_path) as it:
-                    subdirs: List[Tuple[str, Path]] = []
-                    names: List[str] = []
-                    size_sum: Optional[int] = 0 if _STAT_SIZE_IN_SCANDIR else None
-                    for entry in it:
-                        try:
-                            if entry.is_dir(follow_symlinks=False):
-                                if not source.skips(entry.name):
-                                    subdirs.append((entry.name, Path(entry.path)))
-                            elif source.wants(entry.name):
-                                names.append(entry.name)
-                                if size_sum is not None:
-                                    # 枚举顺带给出大小（Windows），为零额外系统调用
-                                    size_sum += entry.stat().st_size
-                        except OSError:
+        # 预算显式 0 = 被动同步不处理任何目录（全部交给校验），与旧语义一致
+        if max_dirs is not None and max_dirs <= 0:
+            report['partial'] = True
+            report['reason'] = 'budget'
+        else:
+            plan = self._read_plan(
+                conn, index, source, known, scope_key, version=version, audit=audit,
+                max_dirs=max_dirs, start_prefix=start_prefix, report=report,
+                unreachable_prefixes=unreachable_prefixes,
+                removed_keys=removed_keys, mapped=mapped)
+            files: Dict[str, List[Any]] = plan['files']
+            # 新增目录 = "这一趟读到过、但库里还没有行"的键。用展开结果而不是快照差集：
+            # 新目录的 `dirs` 行要等收集段才写，快照在两个阶段之间看不到它们。
+            new_keys: List[str] = plan['new_dirs']
+            report['new_dirs'] = list(new_keys[:_DIR_LIST_CAP])
+            report['new_dirs_truncated'] = max(0, len(new_keys) - _DIR_LIST_CAP)
+            # 新增目录**本趟全收集**、不受预算约束：它的 `dirs` 行一旦落库、mtime 又不再
+            # 变，漏收集就永远不会再被核对捞回来（这是"新增目录的文件必须同趟进 entries"
+            # 的实现口径）。
+            targets = list(plan['read'])
+            seen: Set[str] = set(targets)
+            for key in new_keys:
+                if key not in seen:
+                    targets.append(key)
+                    seen.add(key)
+            vanished_keys: List[str] = plan['vanished']
+            self._collect_dirs(conn, source, known, targets, files, plan['prefixes'],
+                               report, changed_entries, removed_keys, version=version,
+                               track=track, mapped=mapped, task=task,
+                               vanished=set(vanished_keys),
+                               unreachable=set(unreachable_prefixes))
+            # 整份重建时，库里那些"这一趟根本没读到"的键才是真消失（前缀漂移、换根）；
+            # 展开路径下的消失由 `DirIndex` 自己删行，并把键交回 `removed_entries`。
+            if start_dir is None and not report['partial'] and not report['errors']:
+                if plan['full']:
+                    for dir_key in vanished_keys:
+                        prefix = known[dir_key][5]
+                        keys = self.store.drop_dir(conn, dir_key)
+                        if not keys:
                             continue
-            except OSError as e:
-                self._add_error(report, f'{dir_key}: {e}')
-                continue
-
-            for name, path in subdirs:
-                queue.append((f'{dir_key}/{name}' if dir_key else name, path, dir_prefix))
-
-            stored = known.get(dir_key)
-            if stored is None:
-                # 指纹库里没有这个目录：新增目录（空目录也会走到这里，它没有条目）
-                if len(report['new_dirs']) < _DIR_LIST_CAP:
-                    report['new_dirs'].append(dir_key)
-                else:
-                    report['new_dirs_truncated'] += 1
-            # 该目录落后于当前解析规则 → 本趟必须重算它的派生数据并重新盖章。
-            # 判定在**目录**粒度上：升级 content_version 不会再让每个目录都被算成
-            # "有活"，也就不会出现"预算永远用尽、永远从头重算前 max_dirs 个目录"。
-            restamp = stored is not None and int(stored[4]) != version
-            if restamp:
-                # 诊断用：本趟有多少目录因为解析规则升级被重算（`force_all` 的判据）
-                report['restamped'] += 1
-
-            if not track:
-                # 只维护目录指纹：没有条目可比，短路判据就是目录 mtime + 名字数
-                # （+ 平台能给的大小之和）。校验这一趟不比条目光，但指纹仍要重算。
-                try:
-                    dir_mtime = dir_path.stat().st_mtime
-                except OSError as e:
-                    self._add_error(report, f'{dir_key}: {e}')
-                    continue
-                if not audit and stored is not None and not restamp \
-                        and self._fingerprint_matches(stored, dir_mtime, len(names),
-                                                      size_sum):
-                    report['skipped_dirs'] += 1
-                    continue
-                work_dirs += 1
-                fingerprint = (dir_mtime, len(names), int(size_sum or 0), 0.0)
-                self.store.replace_dir(conn, dir_key, fingerprint, [],
-                                       version=version, prefix=dir_prefix)
-                continue
-
-            # 目录级短路：目录 mtime、"纳入索引的名字个数"（以及平台能顺带取到时的大小
-            # 之和）都没变，且该目录已按当前 content_version 盖过章 → 整目录跳过。
-            # **校验不做短路**（audit=True）：它的定义就是"逐项 stat 一遍"，短路会让
-            # 原地写入永远查不出来。stat_entries=True 的插件放弃这条快路。
-            if not audit and stored is not None and not self.spec.stat_entries \
-                    and not restamp and self._unchanged(dir_path, stored, len(names),
-                                                        size_sum):
-                report['skipped_dirs'] += 1
-                continue
-
-            old = self.store.entries_of(conn, dir_key) if stored is not None else {}
-            entries, fingerprint, error = self._collect(dir_key, dir_path, names,
-                                                        prefix=dir_prefix, previous=old)
-            work_dirs += 1        # 这一趟真花了钱：算进预算（短路目录不算）
-            if error:
-                self._add_error(report, f'{dir_key}: {error}')
-
-            added = [k for k in entries if k not in old]
-            changed = [k for k in entries if k in old and old[k] != entries[k][1:]]
-            gone = [k for k in old if k not in entries]
-            # 存储键带根的命名空间前缀，交给插件前还原成它自己的条目键
-            removed_keys.extend(
-                [source.plugin_key(key, dir_prefix) for key in gone] if mapped else gone)
-            report['added'] += len(added)
-            report['changed'] += len(changed)
-            report['removed'] += len(gone)
-            if not (added or changed or gone or restamp):
-                # 指纹变了但条目没变（例如只是 touched / 子目录增删）：只更新指纹与章
-                self.store.replace_dir(conn, dir_key, fingerprint,
-                                       [(k, v[1], v[2]) for k, v in entries.items()],
-                                       version=version, prefix=dir_prefix)
-                continue
-
-            # 交给插件"重活"的条目：真实新增/变化的项，加上"本目录落后于解析规则"
-            # 时整目录的条目（后者要重算派生数据，但已经计入 added/changed 的不重复给）。
-            # 只因为 restamp 追加的条目带 `restamp: True`：插件据此区分"这份派生数据
-            # 要按新规则重算"与"文件真的变了"（image-viewer 的纯 restamp 批次只丢
-            # 目录节点，不删整份相册索引）。同时是真实 changed 的条目不算 restamp-only。
-            dirty: List[str] = added + changed
-            restamped_only: List[str] = []
-            if restamp:
-                reported = set(dirty)
-                restamped_only = [k for k in entries if k not in reported]
-            marked = set(restamped_only)
-            for key in dirty + restamped_only:
-                path, mtime, size = entries[key]
-                item: Dict[str, Any] = {
-                    'key': source.plugin_key(key, dir_prefix) if mapped else key,
-                    'path': path, 'mtime': mtime, 'size': size, 'dir': dir_key}
-                if key in marked:
-                    item['restamp'] = True
-                changed_entries.append(item)
-            self.store.replace_dir(conn, dir_key, fingerprint,
-                                   [(k, v[1], v[2]) for k, v in entries.items()],
-                                   version=version, prefix=dir_prefix)
-
-        # 目录消失：全部根、整趟走完、无读取错误才做。
-        # 为什么同步也要做（不只是校验）：目录改名/整目录删除时，新目录的条目是
-        # "新增"，旧目录的条目只会在这一步被清掉 —— 少了它，被动同步会报"新增了 3 个"
-        # 却把旧的 3 个永远留在库里。部分遍历（预算用尽）与子目录作用域都不能做：
-        # "没见到"不等于"没了"。
-        if start_dir is None and not report['partial'] and not report['errors']:
-            unreachable = set(unreachable_prefixes)
-            vanished: List[str] = []
-            for key in known:
-                if key in seen:
-                    continue
-                stored_prefix = known[key][5]
-                # 归属不可达根的目录"这一趟没见到"不代表没了：根根本没走进去。
-                # 旧库的行没有 prefix 列（空串），再用目录键反推一次兜底。
-                if stored_prefix in unreachable or source.prefix_of(key) in unreachable:
-                    continue
-                vanished.append(key)
-            dropped_entries = 0
-            for dir_key in vanished:
-                keys = self.store.drop_dir(conn, dir_key)
-                prefix = known[dir_key][5]
-                removed_keys.extend(
-                    [source.plugin_key(key, prefix) for key in keys] if mapped else keys)
-                dropped_entries += len(keys)
-            report['removed'] += dropped_entries
-            report['vanished_dirs'] = list(vanished[:_DIR_LIST_CAP])
-            report['vanished_dirs_truncated'] = max(0, len(vanished) - _DIR_LIST_CAP)
+                        removed_keys.extend(
+                            [source.plugin_key(key, prefix) for key in keys]
+                            if mapped else keys)
+                        report['removed'] += len(keys)
+                    if vanished_keys:
+                        self.store.drop_children(conn, vanished_keys)
+                report['vanished_dirs'] = list(vanished_keys[:_DIR_LIST_CAP])
+                report['vanished_dirs_truncated'] = (
+                    int(plan['vanished_truncated'])
+                    + max(0, len(vanished_keys) - _DIR_LIST_CAP))
+            # **必须**丢掉 `DirIndex` 的内存视图：收集段刚把新的 `dir_mtime` 写进库，
+            # 视图里留着的还是上一趟的值。不丢的话，下一趟核对拿"视图旧值 vs 磁盘"比出
+            # "变了"，于是再展开、再收集、再写同一行 —— 每个目录被永久判成"变了"，
+            # 每趟全量重扫：不报错、不告警，只烧 CPU 与磁盘，看起来像"同步永远优化不掉"。
+            # 位置只能在这里（`_collect_dirs` 与消失清理之后）：`verify` 之前还没有新行
+            # 可读，展开中途丢也会被展开自己的写回覆盖。稳态一趟什么都不写，所以有条件。
+            if targets:
+                index.forget()
 
         report['pruned'] = self._call_prune(removed_keys)
         report['derived'] = self._call_derive(changed_entries, task)
@@ -1474,33 +1535,253 @@ class FreshnessEngine:
         report['pass_end'] = self._call_pass_end(report, audit, task)
         return report
 
-    @staticmethod
-    def _fingerprint_matches(stored: Sequence[Any], dir_mtime: float, name_count: int,
-                             size_sum: Optional[int] = None) -> bool:
-        """已有指纹与本次观察是否一致（无 stat 的目录级短路判据）。
+    def _walk_plan(self, index: Any, known: Dict[str, Any], scope_key: str,
+                   source: 'FsSource', report: Dict[str, Any],
+                   unreachable_prefixes: Tuple[str, ...]) -> Dict[str, Any]:
+        """整份重建：`walk_full()` 一次走盘拿到目录树与文件记录，全部目录都要收集。
 
-        - 目录 mtime 容差 0.5 秒：文件系统的时间戳粒度与"扫描与写入同时发生"；
-        - 名字个数：外部工具还原目录 mtime 时仍能发现新增/删除；
-        - size_sum：只在枚举顺带给出文件大小的平台上可用（Windows），补上
-          "同名替换内容长度变了""同秒内删一个加一个"两类盲区。
+        `walk_full` **不写 `dirs` 行**（目录行由收集段写），所以调用方必须紧接着对返回的
+        全部目录跑一次收集 —— 少这一步，`snapshot()` 会一直返回 `None`，下一趟又是全量走盘。
+
+        这是唯一"能看见真消失"的路径：库里存在、这一趟却没读到的键，只能来自换根或
+        前缀漂移（正常同步里"没读到"只说明没走到）。
         """
-        if abs(dir_mtime - stored[0]) >= 0.5 or stored[1] != name_count:
-            return False
-        return size_sum is None or int(stored[2]) == size_sum
+        walked = index.walk_full() or {}
+        snapshot = walked.get('snapshot') if isinstance(walked, dict) else None
+        raw_files = walked.get('files') if isinstance(walked, dict) else None
+        raw_unreachable = walked.get('unreachable_roots') if isinstance(walked, dict) else None
+        if isinstance(raw_unreachable, (list, tuple)):
+            # 走盘时现查的可达性才是"这一趟实际走了哪些根"的权威来源：拔盘的根在
+            # `verify` 路径上会报出来，首次走盘 / 重建这条路上同样必须报出来，
+            # 否则"首次运行 + 外接盘没插"在报告里没有任何信号。
+            report['unreachable_roots'] = [str(path) for path in raw_unreachable]
+        if not isinstance(snapshot, dict):
+            snapshot = index.snapshot() or {}
+        dirs_now = dict(snapshot.get('dirs') or {})
+        read_existing = sorted(key for key in dirs_now if _in_scope(key, scope_key))
+        prefixes = {key: str((dirs_now.get(key) or {}).get('prefix') or '')
+                    for key in read_existing}
+        files: Dict[str, List[Any]] = {}
+        if isinstance(raw_files, dict):
+            files = {str(key): list(value or []) for key, value in raw_files.items()}
+        report['dirs'] = _count_physical_dirs(source, read_existing)
+        report['skipped_dirs'] = 0
+        report['expanded'] = 0
+        repo = dict(files)
+        return {
+            'read': read_existing,
+            'files': files,
+            'prefixes': prefixes,
+            'new_dirs': sorted(key for key in repo
+                               if key not in known and _in_scope(key, scope_key)),
+            'vanished': sorted(key for key in known
+                               if key not in repo and _in_scope(key, scope_key)
+                               and source.prefix_of(key) not in unreachable_prefixes),
+            'vanished_truncated': 0,
+            'full': True,
+        }
 
-    def _unchanged(self, dir_path: Path, stored: Sequence[Any],
-                   name_count: int, size_sum: Optional[int] = None) -> bool:
-        """目录级短路判据：目录 mtime + 纳入索引的名字个数（+ 可选的文件大小之和）。
+    def _read_plan(self, conn: sqlite3.Connection, index: Any, source: 'FsSource',
+                   known: Dict[str, Tuple[float, int, int, float, int, str]],
+                   scope_key: str, *, version: int, audit: bool,
+                   max_dirs: Optional[int], start_prefix: str,
+                   report: Dict[str, Any], unreachable_prefixes: Tuple[str, ...],
+                   removed_keys: List[str], mapped: bool
+                   ) -> Dict[str, Any]:
+        """A 段 + B 段：返回本趟计划 —— 要收集哪些目录、每个目录的文件记录、新增/消失。
 
-        不 stat 任何文件 —— 这是稳态开销的全部来源。`size_sum` 只在"目录枚举顺带
-        给出文件大小"的平台上可用（见 `_STAT_SIZE_IN_SCANDIR`）；它补上了两条原判据
-        看不见的变化：同名替换（内容等长之外）与"同秒内删一个加一个"。
+        `new_dirs` / `vanished` 由**展开结果**算，不看快照：新目录的 `dirs` 行要等收集段
+        才写，快照在两个阶段之间看不到它们（这也是"新增目录的条目必须同趟进库"的判据）。
+
+        首次运行（库里没有任何目录记录）/ schema 不符 / 根集合或前缀变化时走
+        `walk_full()`：它一次走盘同时给出目录树与文件记录，因此**不需要**再 scandir 第二遍。
         """
-        try:
-            dir_mtime = dir_path.stat().st_mtime
-        except OSError:
-            return False
-        return self._fingerprint_matches(stored, dir_mtime, name_count, size_sum)
+        prefixes: Dict[str, str] = {}
+        # 根前缀漂移（`extra_roots` 改过）后，库里会留下"归属前缀已不在当前根集合里"的
+        # 行。它们不能靠核对修正（前缀不是目录事实的一部分），必须整份重建，否则额外根
+        # 顶层的文件会被索引成第一根下的条目：不报错、只在相册里多出一个重复相册。
+        drifted = any(str(row[5]) not in source.prefixes for row in known.values())
+        if index.snapshot() is None or drifted:
+            if drifted:
+                log.info(f'[{self.name}] 根前缀变化：目录索引整份重建')
+            return self._walk_plan(index, known, scope_key, source, report,
+                                       unreachable_prefixes)
+
+        if audit or self.spec.stat_entries:
+            # 校验与 stat_entries=True 的定义就是"逐项 stat"，不走 mtime 短路。
+            # 不可达根下的目录要排掉：它们这一趟根本扫不到，`expand` 不会给记录，
+            # 留下来只会被收集段判成"读取错误"，进而让 `on_verified` 整趟被跳过。
+            snapshot = index.snapshot() or {}
+            read_existing = sorted(
+                key for key in (snapshot.get('dirs') or {})
+                if _in_scope(key, scope_key)
+                and source.prefix_of(key) not in unreachable_prefixes)
+            report['dirs'] = _count_physical_dirs(source, read_existing)
+            report['skipped_dirs'] = 0
+        else:
+            cursor = str(self.store.meta_get(conn, 'verify_cursor', '') or '')
+            verify_report = index.verify(scope_key=scope_key, budget=None,
+                                         start=cursor or None) or {}
+            if verify_report.get('roots_changed'):
+                # 根集合变了（换根 / 额外根增删）：没有可比的指纹，整份重建
+                log.info(f'[{self.name}] 根集合变化：目录索引整份重建')
+                return self._walk_plan(index, known, scope_key, source, report,
+                                       unreachable_prefixes)
+            statted = int(verify_report.get('statted') or 0)
+            changed = [str(key) for key in verify_report.get('changed') or []
+                       if _in_scope(str(key), scope_key)]
+            vanished = [str(key) for key in verify_report.get('vanished') or []]
+            report['dirs'] = statted
+            report['skipped_dirs'] = max(0, statted - len(changed) - len(vanished))
+            for message in verify_report.get('errors') or []:
+                self._add_error(report, str(message))
+            if verify_report.get('complete', True):
+                # 走完就清游标：下一趟从头核对
+                self.store.meta_set(conn, 'verify_cursor', '')
+            else:
+                report['partial'] = True
+                report['reason'] = 'budget'
+                report['cursor'] = verify_report.get('cursor')
+                self.store.meta_set(conn, 'verify_cursor', report['cursor'] or '')
+            # 落后于解析规则的目录必须重算派生数据：它们的 mtime 没变，核对不会把它们
+            # 报成 changed，这里按 `dirs.version` 补上。不可达根下的目录不算 —— 那趟
+            # 根本没走进去，按"落后"重算只会反复扫不存在的路径。
+            restamp_targets = [key for key, stored in known.items()
+                               if int(stored[4]) != version
+                               and _in_scope(key, scope_key)
+                               and source.prefix_of(key) not in unreachable_prefixes]
+            read_existing = sorted(set(changed) | set(restamp_targets))
+
+        plan: Dict[str, Any] = {'read': read_existing, 'files': {}, 'prefixes': prefixes,
+                                'new_dirs': [], 'vanished': [], 'vanished_truncated': 0,
+                                'full': False}
+        if max_dirs is not None and len(read_existing) > max(0, int(max_dirs)):
+            plan['read'] = read_existing[:max(0, int(max_dirs))]
+            report['partial'] = True
+            report['reason'] = 'budget'
+        if not plan['read']:
+            return plan
+        expand_report = index.expand(list(plan['read'])) or {}
+        report['expanded'] = int(expand_report.get('expanded') or 0)
+        for message in expand_report.get('errors') or []:
+            self._add_error(report, str(message))
+        # 展开段在删掉消失的子树时**连 entries 行一起删**（目录事实归它所有），把删掉的
+        # 条目键交回来。这里必须消费它：漏掉就是"文件删了、插件的缩略图与索引永远留着"。
+        # 键已随行删除，引擎不能再调 `drop_dir` 去取（那时已经查不到了）。
+        raw_removed = expand_report.get('removed_entries') or []
+        removed = [str(key) for key in raw_removed]
+        if removed:
+            removed_keys.extend(
+                [source.plugin_key(key) for key in removed] if mapped else removed)
+            report['removed'] += len(removed)
+        raw_files = expand_report.get('files') or {}
+        if isinstance(raw_files, dict):
+            plan['files'] = {str(key): list(value or [])
+                             for key, value in raw_files.items()}
+        raw_prefixes = expand_report.get('prefixes') or {}
+        if isinstance(raw_prefixes, dict):
+            plan['prefixes'] = {str(key): str(value or '')
+                                for key, value in raw_prefixes.items()}
+        if start_prefix and scope_key and scope_key not in plan['prefixes']:
+            plan['prefixes'][scope_key] = start_prefix
+        plan['new_dirs'] = sorted(key for key in plan['files']
+                                  if key not in known and _in_scope(key, scope_key))
+        plan['vanished'] = [str(key) for key in expand_report.get('vanished_dirs') or []
+                            if _in_scope(str(key), scope_key)]
+        plan['vanished_truncated'] = int(expand_report.get('vanished_dirs_truncated') or 0)
+        return plan
+
+
+    def _collect_dirs(self, conn: sqlite3.Connection, source: Any,
+                      known: Dict[str, Tuple[float, int, int, float, int, str]],
+                      targets: List[str], files: Dict[str, List[Any]],
+                      prefixes: Dict[str, str], report: Dict[str, Any],
+                      changed_entries: List[Dict[str, Any]], removed_keys: List[str],
+                      *, version: int, track: bool, mapped: bool,
+                      task: Optional[BackgroundTask],
+                      vanished: Optional[Set[str]] = None,
+                      unreachable: Optional[Set[str]] = None) -> None:
+        """C 段：逐目录比对 `files` 记录与库里旧条目，写回指纹与 entries。
+
+        不再 scandir、不再对单个文件 stat —— 文件记录由 B 段一次给全（Windows 上
+        `DirEntry.stat()` 的字段由目录枚举顺带给出，为零额外系统调用）。
+        """
+        total = len(targets)
+        for done, dir_key in enumerate(targets, start=1):
+            if task is not None and task.cancelled:
+                report['partial'] = True
+                report['reason'] = 'cancelled'
+                break
+            stored = known.get(dir_key)
+            prefix = (stored[5] if stored is not None
+                      else str(prefixes.get(dir_key) or source.prefix_of(dir_key)))
+            records = files.get(dir_key)
+            if records is None:
+                if vanished and dir_key in vanished:
+                    # 展开时它已经不存在了：消失由 `removed_entries` 处理，这里不记错
+                    continue
+                if unreachable and prefix in unreachable:
+                    # 不可达根下的目录这一趟根本没被展开（拔盘 / 断网）：既不是读取
+                    # 错误，也不能判消失。记成错误会让 `on_verified` 整趟被跳过 ——
+                    # 用户拔着外接盘点「校验」，缩略图孤儿对账就白跑了。
+                    continue
+                # 展开没给这条记录：不判"消失"（下一趟会重新核对），只记错
+                self._add_error(report, f'{dir_key}: 展开阶段未返回文件记录')
+                continue
+            dir_path = _dir_path_of(source, dir_key, prefix)
+            if dir_path is None:
+                self._add_error(report, f'{dir_key}: 无法解析物理路径')
+                continue
+            try:
+                dir_mtime = dir_path.stat().st_mtime
+            except OSError as exc:
+                self._add_error(report, f'{dir_key}: {exc}')
+                continue
+            old = self.store.entries_of(conn, dir_key) if stored is not None else {}
+            entries, fingerprint, error = self._collect(
+                dir_key, dir_path, records, dir_mtime, prefix=prefix, previous=old)
+            if error:
+                self._add_error(report, error)
+            restamp = stored is not None and int(stored[4]) != version
+            if restamp:
+                report['restamped'] += 1
+            if not track:
+                # 只维护目录指纹：条目键与逐条 stat 都不参与，指纹列仅作诊断
+                self.store.replace_dir(conn, dir_key, fingerprint, [],
+                                       version=version, prefix=prefix)
+            else:
+                added = [key for key in entries if key not in old]
+                changed_keys = [key for key in entries
+                                if key in old and old[key] != entries[key][1:]]
+                gone = [key for key in old if key not in entries]
+                removed_keys.extend(
+                    [source.plugin_key(key, prefix) for key in gone] if mapped else gone)
+                report['added'] += len(added)
+                report['changed'] += len(changed_keys)
+                report['removed'] += len(gone)
+                if added or changed_keys or gone or restamp:
+                    dirty: List[str] = added + changed_keys
+                    restamped_only: List[str] = []
+                    if restamp:
+                        # 只因为落后才追加的条目带 `restamp: True`：插件据此区分
+                        # "派生数据要按新规则重算"与"文件真的变了"。
+                        reported = set(dirty)
+                        restamped_only = [key for key in entries if key not in reported]
+                    marked = set(restamped_only)
+                    for key in dirty + restamped_only:
+                        path, mtime, size = entries[key]
+                        item: Dict[str, Any] = {
+                            'key': source.plugin_key(key, prefix) if mapped else key,
+                            'path': path, 'mtime': mtime, 'size': size, 'dir': dir_key}
+                        if key in marked:
+                            item['restamp'] = True
+                        changed_entries.append(item)
+                self.store.replace_dir(conn, dir_key, fingerprint,
+                                       [(key, value[1], value[2])
+                                        for key, value in entries.items()],
+                                       version=version, prefix=prefix)
+            if task is not None:
+                task.update(processed=done, total=total, current=dir_key)
 
     def _entry_key(self, abs_path: Path, virtual: str, prefix: str = '') -> str:
         """条目键：插件的 `key_of(绝对路径)` 优先，默认用虚拟路径。
@@ -1519,50 +1800,53 @@ class FreshnessEngine:
             return virtual
         return f'{prefix}/{plugin_key}' if prefix and plugin_key else (prefix or plugin_key)
 
-    def _collect(self, dir_key: str, dir_path: Path, names: Sequence[str],
-                 prefix: str = '',
-                 previous: Optional[Dict[str, Tuple[float, int]]] = None,
-                 ) -> Tuple[Dict[str, Tuple[str, float, int]], Tuple[float, int, int, float], str]:
-        """逐条 stat（只在目录短路失败后发生）。
+    def _collect(self, dir_key: str, dir_path: Path, records: Sequence[Any],
+                 dir_mtime: float, prefix: str = '',
+                 previous: Optional[Dict[str, Tuple[float, int]]] = None
+                 ) -> Tuple[Dict[str, Tuple[str, float, int]],
+                            Tuple[float, int, int, float], str]:
+        """把展开阶段给出的 `(name, mtime, size)` 记录变成条目与目录指纹。
+
+        **不做任何 I/O**：记录由 `DirIndex.expand` / `walk_full` 一次给全 —— 目录枚举
+        顺带给出 `DirEntry.stat()` 的字段（Windows 上零额外系统调用，POSIX 上也只由
+        `scandir` 的 `DirEntry.stat()` 承担），跨平台口径一致，不再有"平台支持才敢用
+        大小之和"的分支。
 
         键是**存储键**：默认就是虚拟路径（`目录键/文件名`），声明了 `key_of` 时是
-        `根前缀/插件键`。用裸文件名会让所有子目录的条目互相覆盖。
-        `prefix` 是该目录所属根的虚拟前缀，只有声明 `key_of` 时参与拼键。
+        `根前缀/插件键`。`prefix` 是该目录所属根的虚拟前缀，只有声明 `key_of` 时参与拼键。
 
-        单个文件 stat 失败（被独占、被删在枚举与 stat 之间）**不判成"消失"**：
-        有旧指纹就沿用旧值，没有就只报错误 —— 否则插件会按"这个文件没了"丢掉
-        派生缓存。目录指纹的 `file_count` 用"纳入索引的名字个数"而不是 stat
-        成功数：用成功数会让这个目录的指纹永远对不上、每趟都重扫。
+        **单个文件读不到（记录里 `(mtime, size) == (0, 0)`）时沿用旧指纹并回一个错误**：
+        展开段对 stat 失败的文件仍然列出它（否则无从区分"读不到"与"删掉了"），而把零点
+        当成真实指纹会让插件收到一条 `mtime=0` 的"变化"，与"文件真的是 1970 年"无法区分。
+        没有旧指纹可用时只能记 0 —— 但那时它本来就是首次入库，也不该报文消失。
 
         返回 ({存储键: (物理路径, mtime, size)}, 目录指纹, 最后一个错误)。
+        指纹里的 `file_count` / `size_sum` / `max_mtime` 是诊断列，**不参与新鲜度判据**
+        （判据只有目录 mtime）。
         """
         entries: Dict[str, Tuple[str, float, int]] = {}
-        previous = previous or {}
         size_sum = 0
         max_mtime = 0.0
         error = ''
-        for name in names:
+        for record in records:
+            try:
+                name, mtime, size = record
+            except (TypeError, ValueError):
+                continue
+            name = str(name)
             path = dir_path / name
             virtual = f'{dir_key}/{name}' if dir_key else name
             key = self._entry_key(path, virtual, prefix)
-            try:
-                st = path.stat()
-            except OSError as e:
-                error = str(e)
-                kept = previous.get(key)
+            stamp, length = float(mtime), int(size)
+            if stamp == 0.0 and length == 0:
+                kept = (previous or {}).get(key)
                 if kept is not None:
-                    entries[key] = (str(path), kept[0], kept[1])
-                    size_sum += kept[1]
-                    max_mtime = max(max_mtime, kept[0])
-                continue
-            entries[key] = (str(path), st.st_mtime, st.st_size)
-            size_sum += st.st_size
-            max_mtime = max(max_mtime, st.st_mtime)
-        try:
-            dir_mtime = dir_path.stat().st_mtime
-        except OSError:
-            dir_mtime = 0.0
-        return entries, (dir_mtime, len(names), size_sum, max_mtime), error
+                    stamp, length = float(kept[0]), int(kept[1])
+                    error = f'{key}: 读不到文件指纹，沿用旧值'
+            entries[key] = (str(path), stamp, length)
+            size_sum += length
+            max_mtime = max(max_mtime, stamp)
+        return entries, (dir_mtime, len(entries), size_sum, max_mtime), error
 
     def _call_derive(self, items: List[Dict[str, Any]],
                      task: Optional[BackgroundTask]) -> Dict[str, Any]:

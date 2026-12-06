@@ -38,6 +38,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from shell.backend.auth import TOKEN_HEADER, get_or_create_token
+from shell.backend.dirs import DIR_INDEX_VERSION, DirIndex
 from shell.backend.file_server import create_app
 from shell.backend.freshness import (
     DEFAULT_MAX_DIRS,
@@ -161,8 +162,13 @@ class FreshnessEngineTests(unittest.TestCase):
         self.assertEqual(self.engine.sync('')['reason'], 'throttled')
         self.assertEqual(self.engine.sync('', force=True)['action'], 'sync')
 
-    def test_new_file_is_caught_even_if_dir_mtime_is_restored(self):
-        """目录 mtime 被外部工具还原时，靠"纳入索引的名字个数"仍然发现新增。"""
+    def test_restored_dir_mtime_is_a_documented_blind_spot_for_sync(self):
+        """目录 mtime 被外部工具还原时，被动同步**看不见**这个新增（契约 §5 的盲区）。
+
+        旧实现还比"纳入索引的名字个数"与"文件大小之和"，所以能发现它；核对改成只 stat
+        目录、只比目录 mtime 之后，这类变化只剩一条权威路径：手动校验（它逐目录重新
+        枚举，新增文件必然出现在记录里）。
+        """
         self._write('a.jpg')
         self._sync()
         stamp = self.root.stat()
@@ -172,7 +178,11 @@ class FreshnessEngineTests(unittest.TestCase):
 
         report = self._sync()
 
-        self.assertEqual(report['added'], 1)
+        self.assertEqual(report['added'], 0, '目录 mtime 没变：核对发现不了这个新增')
+        self.assertEqual(self.plugin.derived, [])
+
+        self.assertEqual(self._fresh_engine().verify()['added'], 1,
+                         '手动校验逐目录重枚举，必然发现')
         self.assertEqual(self._derive_keys(), ['b.jpg'])
 
     def test_removed_file_is_pruned(self):
@@ -219,62 +229,26 @@ class FreshnessEngineTests(unittest.TestCase):
                          '校验的判据也只有 mtime + size')
         self.assertEqual(self.plugin.derived, [])
 
-    def test_short_circuit_compares_size_sum_where_the_scan_provides_it(self):
-        """目录枚举顺带给出文件大小的平台上，短路还要比大小之和。
-
-        补的是两条原判据的盲区：原地写入换了长度、同一秒里"删一个加一个"（个数不变）。
-        POSIX 上取大小要真 stat 每个文件，与"稳态零 stat"冲突，因此只在枚举顺带
-        给出时启用 —— 这里显式打开开关来验证判据本身。
-        """
-        path = self._write('a.jpg', b'x' * 16)
-        self._write('b.jpg')
-        self._sync()
-        stamp = path.stat()
-        self.plugin.derived.clear()
-        path.write_bytes(b'x' * 64)                 # 长度变了，但目录 mtime 没变
-        os.utime(path, (stamp.st_atime, stamp.st_mtime))
-
-        with mock.patch('shell.backend.freshness._STAT_SIZE_IN_SCANDIR', True):
-            report = self._sync()
-
-        self.assertEqual(report['changed'], 1, '大小之和变了，同步要发现它')
-        self.assertEqual(self._derive_keys(), ['a.jpg'])
-
-    def test_short_circuit_skips_size_sum_when_the_scan_does_not_provide_it(self):
-        """取不到目录内文件大小的平台上，判据保持"目录 mtime + 个数"两条。"""
-        path = self._write('a.jpg', b'x' * 16)
-        self._sync()
-        stamp = path.stat()
-        path.write_bytes(b'x' * 64)
-        os.utime(path, (stamp.st_atime, stamp.st_mtime))
-
-        with mock.patch('shell.backend.freshness._STAT_SIZE_IN_SCANDIR', False):
-            report = self._sync()
-
-        self.assertEqual(report['changed'], 0)
-        self.assertEqual(report['skipped_dirs'], report['dirs'])
-
     def test_steady_state_sync_is_not_partial_when_dirs_exceed_budget(self):
         """目录数超过 `max_dirs` 时，稳态同步**不得**报 partial。
 
         回归对象：预算原先按"走过的目录数"算，于是任何目录数 > max_dirs 的库
         **每次**进视图都会报 partial，界面每次都弹"同步未覆盖全部目录"并轮询 ——
-        而稳态下一个目录都没变。预算要按"真正干了活的目录"算。
+        而稳态下一个目录都没变。现在预算只约束"需要重算的目录"，首次走盘（全是新增）
+        与稳态（零变化）都不该被它切成 partial。
         """
         for i in range(5):
             self._write(f'album{i}/a.jpg')
         self.engine.spec.max_dirs_per_sync = 2
 
         first = self._sync()
-        self.assertTrue(first['partial'])
-        self.assertEqual(first['reason'], 'budget', ' 还有目录要处理 → 预算型 partial')
-
-        self.engine.verify()                      # 全量走完，指纹齐了
+        self.assertFalse(first['partial'], '新增目录本趟全收集，不受重算预算约束')
+        self.assertEqual(first['dirs'], 6)
 
         report = self._sync()
 
         self.assertEqual(report['action'], 'sync', f'稳态不该是 partial: {report}')
-        self.assertGreater(report['dirs'], 2, '这趟确实走过了超过预算的目录数')
+        self.assertGreater(report['dirs'], 2, '这趟确实核对过超过预算的目录数')
         self.assertEqual(report['skipped_dirs'], report['dirs'], '全部走的是短路快路')
 
     def test_progress_advances_on_every_visited_dir(self):
@@ -392,7 +366,11 @@ class FreshnessEngineTests(unittest.TestCase):
         engine = self._fresh_engine()
         self._library(450)
         engine.spec.max_dirs_per_sync = 400
-        self.assertTrue(self._sync()['partial'], '铺底这一趟必然超预算')
+        first_cold = self._sync()
+        self.assertFalse(first_cold['partial'],
+                         '首次走盘不受重算预算约束（新增目录本趟全收集）')
+        self.assertEqual(first_cold['dirs'], 451)
+        self.assertEqual(first_cold['added'], 450)
         engine.verify()                            # 全量走完：版本 1 的章齐了
         state = engine.state()
         self.assertEqual(state['stale_dirs'], 0)
@@ -625,17 +603,29 @@ class FreshnessEngineTests(unittest.TestCase):
                          '钩子开始时进度已满，基建要先写收尾文案')
 
     def test_budget_marks_partial_and_leaves_no_half_state(self):
+        """预算按"需要重算的目录数"切：超预算的部分下一趟接着做，不写半份指纹。
+
+        旧语义的预算是"这一趟走过多少个目录"，所以冷启动必然超预算；现在核对只 stat、
+        重算才贵，预算只管"这一趟真正读几个目录"。超预算的目录保持旧指纹（= 仍然
+        "变了"），下一趟核对自然把它再报出来 —— 这就是"不留半份状态"。
+        """
         self._write('d1/a.jpg')
         self._write('d2/b.jpg')
+        self._sync()                                  # 首次走盘：新增目录本趟全收集
+        now = time.time()
+        os.utime(self.root / 'd1', (now + 5, now + 5))
+        os.utime(self.root / 'd2', (now + 6, now + 6))
         self.engine.spec.max_dirs_per_sync = 1
 
         report = self._sync()
 
         self.assertTrue(report['partial'])
         self.assertEqual(report['action'], 'partial')
-        # 落库的目录数不超过这一趟处理的目录数（不写"半份指纹"）
-        state = self.engine.state()
-        self.assertLessEqual(state['dirs'], 1)
+        self.assertEqual(report['expanded'], 1, '预算内只展开一个变化目录')
+
+        left = self._sync()
+        self.assertFalse(left['partial'], f'剩下的目录在预算内，应当走完: {left}')
+        self.assertEqual(left['expanded'], 1, '没处理的那个下一趟仍被核对捞到')
 
     def test_scope_limits_walk_and_rejects_escape(self):
         self._write('sub/a.jpg')
@@ -730,16 +720,266 @@ class FreshnessEngineTests(unittest.TestCase):
         self.assertEqual(sorted(self.plugin.pruned), ['sub/a.jpg', 'sub/b.jpg'])
 
     def test_partial_pass_never_drops_unseen_directories(self):
-        """部分遍历（预算用尽）不得清理：没见到不等于没了。"""
+        """部分遍历（预算用尽）不得清理没走到的那部分：没见到不等于没了。
+
+        预算只切"需要重算的目录"，所以要先铺底再改动两个目录：这一趟只处理其中一个，
+        另一个的条目必须原样留在库里。
+        """
         self._write('d1/a.jpg')
         self._write('d2/b.jpg')
+        self._sync()                                  # 铺底：两个目录都进索引
         self.engine.spec.max_dirs_per_sync = 1
+        (self.root / 'd1' / 'a.jpg').unlink()
+        (self.root / 'd2' / 'b.jpg').unlink()
+        now = time.time()
+        os.utime(self.root / 'd1', (now + 5, now + 5))
+        os.utime(self.root / 'd2', (now + 6, now + 6))
 
         report = self._sync()
 
         self.assertTrue(report['partial'])
+        self.assertEqual(sorted(self.plugin.pruned), ['d1/a.jpg'],
+                         '只清理真的看见了的目录')
+        conn = self.engine.store.connect()
+        try:
+            self.assertIn('d2/b.jpg', self.engine.store.entry_keys(conn),
+                          '没走到的目录，条目必须原样保留')
+        finally:
+            conn.close()
+
+    def test_first_run_reports_unreachable_root_without_pruning(self):
+        """首次走盘时缺一个根：报告要给出 `unreachable_roots`，且不报错、不 prune。
+
+        走盘分支与核对分支必须给同一个信号。缺了它，"首次运行 + 外接盘没插"会静默建立
+        一个缺一个根的索引 —— 用户看到的是"相册少了一半"，而报告里什么都没有。
+        """
+        missing = Path(self._tmp.name) / 'gone'
+        self._write('a.jpg')
+        self.plugin._spec = _spec(self.plugin, self.root,
+                                  roots=lambda: [self.root, missing])
+        self.plugin._freshness_engine = None
+        engine = _require_engine(self.plugin)
+
+        report = engine.sync('', force=True)
+
+        self.assertIn(str(missing), report['unreachable_roots'])
+        self.assertEqual(report['errors'], [])
+        self.assertEqual(report['added'], 1)
         self.assertEqual(report['removed'], 0)
+        self.assertEqual(report['vanished_dirs'], [])
         self.assertEqual(self.plugin.pruned, [])
+
+    def test_store_children_and_dirty_markers_round_trip(self):
+        """数据面的两个新薄方法：全量读子项、批量置脏（`dir_mtime=0` 表示行在但过期）。"""
+        store = self._fresh_engine().store
+        conn = store.connect()
+        try:
+            store.replace_children(conn, '', ['a', 'b'])
+            store.replace_children(conn, 'a', ['c'])
+            self.assertEqual({key: sorted(names) for key, names
+                              in store.all_children(conn).items()},
+                             {'': ['a', 'b'], 'a': ['c']})
+            self.assertEqual(sorted(store.children_of(conn, '')), ['a', 'b'])
+
+            for key in ('a', 'b'):
+                store.replace_dir(conn, key, (1.0, 0, 0, 0.0), [], version=1, prefix='')
+            self.assertEqual(store.mark_dirs_dirty(conn, ['a', 'b']), 2)
+            self.assertEqual(store.dirs(conn)['a'][0], 0.0, '置 0 而不是删行')
+            self.assertEqual(store.mark_dirs_dirty(conn, []), 0)
+            self.assertEqual(store.mark_dirs_dirty(conn, ['missing']), 0)
+        finally:
+            conn.close()
+
+    def test_fresh_store_stamps_the_index_version_without_reporting_an_upgrade(self):
+        """全新库只盖版本章、**不**报"重建"：新装用户不该看到一条不存在的升级日志。
+
+        `ensure_dir_index` 的返回值是调用方打日志的依据：全新库没有可清的东西，返回
+        False；只有"marker 存在且与当前版本不同"才是真的升级（返回 True）。
+        """
+        store = self._fresh_engine().store
+        conn = store.connect()
+        try:
+            store.clear(conn)                       # 清成全新库（含 meta）
+            self.assertFalse(store.ensure_dir_index(conn, DIR_INDEX_VERSION))
+            self.assertEqual(store.meta_get(conn, 'dir_index_version'),
+                             str(DIR_INDEX_VERSION))
+
+            store.meta_set(conn, 'dir_index_version', str(DIR_INDEX_VERSION - 1))
+            self.assertTrue(store.ensure_dir_index(conn, DIR_INDEX_VERSION),
+                            'marker 存在且不同 = 真的升级')
+            self.assertEqual(store.meta_get(conn, 'dir_index_version'),
+                             str(DIR_INDEX_VERSION))
+        finally:
+            conn.close()
+
+    def test_legacy_rows_without_a_marker_are_rebuilt_once(self):
+        """存量安装真正的升级路径：旧库有 `dirs` / `entries`、**没有** `dir_index_version`。
+
+        这是本次改动对现有用户唯一不可逆的一次清空重建，必须由用例钉住：返回 True
+        （调用方据此打"整份重建"日志）、两张表清空、版本章写入，且第二趟不再报重建。
+        "全新空库返回 False"由 `test_fresh_store_stamps_the_index_version_without_reporting_an_upgrade` 守。
+        """
+        store = self._fresh_engine().store
+        conn = store.connect()
+        try:
+            store.clear(conn)                              # 清成全新库（含 meta）
+            store.replace_dir(conn, '', (1.0, 1, 8, 1.0), [('a.jpg', 1.0, 8)],
+                              version=1, prefix='')
+            self.assertIsNone(store.meta_get(conn, 'dir_index_version'), '播种的是无标记的旧库')
+            self.assertTrue(store.entry_keys(conn), '旧库里有条目行')
+
+            self.assertTrue(store.ensure_dir_index(conn, DIR_INDEX_VERSION),
+                            '有行却缺 marker = 真的升级，必须报重建')
+            self.assertEqual(store.dirs(conn), {}, '目录行整份清空')
+            self.assertEqual(store.entry_keys(conn), set(), '条目行一起清空')
+            self.assertEqual(store.meta_get(conn, 'dir_index_version'),
+                             str(DIR_INDEX_VERSION))
+            self.assertFalse(store.ensure_dir_index(conn, DIR_INDEX_VERSION),
+                             '第二趟不该再报重建')
+        finally:
+            conn.close()
+
+    def test_dir_index_version_bump_clears_once_without_restamping(self):
+        """目录索引 schema 升级只清一次，且不被当成"解析规则变了"（两个版本号不串味）。
+
+        `meta.dir_index_version`（目录事实的 schema）与 `spec.content_version`（解析规则）
+        必须各管一边：混用会让"升级 schema"触发整库 `restamp`，症状恰好是"升级后第一次
+        启动重扫整库" —— 和这次要修的病一模一样。
+        """
+        self._write('a.jpg')
+        self._sync()
+        engine = self._fresh_engine()
+        self.plugin.derived.clear()
+        conn = engine.store.connect()
+        try:
+            engine.store.meta_set(conn, 'dir_index_version',
+                                  str(DIR_INDEX_VERSION - 1))
+        finally:
+            conn.close()
+
+        first = self._sync()
+
+        self.assertEqual(first['restamped'], 0, 'schema 升级不是"解析规则变了"')
+        self.assertEqual(first['removed'], 0, '重建不是"文件消失了"')
+        self.assertEqual(self.plugin.pruned, [])
+        self.assertEqual(first['added'], 1, '清空重建后这一趟按首次入库')
+        conn = engine.store.connect()
+        try:
+            self.assertEqual(engine.store.meta_get(conn, 'dir_index_version'),
+                             str(DIR_INDEX_VERSION))
+            self.assertIn('a.jpg', engine.store.entry_keys(conn))
+        finally:
+            conn.close()
+
+        steady = self._sync()
+        self.assertEqual(steady['expanded'], 0, '重建只发生一次')
+        self.assertEqual(steady['restamped'], 0)
+
+    def test_verify_cursor_resumes_until_the_whole_tree_is_checked(self):
+        """核对预算用尽 → `partial` + 游标落库；下一趟从游标继续，走完清空。
+
+        核对走 `verify_cursor` 续跑（而不是从头重来）是"库比 `max_stat` 还大"时唯一的
+        前进方式：否则同一个前缀永远被反复 stat、后面的目录永远轮不到。
+        """
+        for index in range(4):
+            self._write(f'd{index}/a.jpg')
+        self._sync()                                  # 首次走盘：放行全部目录
+        engine = self._fresh_engine()
+        os.utime(self.root / 'd0', (time.time() + 5, time.time() + 5))
+        engine.dir_index._max_stat = 2                # 单趟只核对 2 个目录
+
+        first = self._sync()
+
+        self.assertTrue(first['partial'])
+        self.assertEqual(first['reason'], 'budget')
+        self.assertIsNotNone(first['cursor'], '核对没走完时必须给出续跑游标')
+
+        for _ in range(10):
+            report = self._sync()
+            if not report['partial']:
+                break
+        self.assertFalse(report['partial'], f'续跑应当最终走完全树: {report}')
+        conn = engine.store.connect()
+        try:
+            self.assertEqual(engine.store.meta_get(conn, 'verify_cursor'), '',
+                             '走完要清游标')
+        finally:
+            conn.close()
+
+    def test_walk_full_is_followed_by_a_full_collect(self):
+        """`walk_full()` 只写 `dir_children`：同一趟必须紧接着把全部目录收集进 `dirs`。
+
+        这是"首次走盘 + 一次收集"那条不变量：少一次收集，`snapshot()` 会一直返回
+        None，下一趟又是全量走盘（用户看到的就是"每次重启都要重扫"）。
+        """
+        self._write('a.jpg')
+        self._write('sub/b.jpg')
+
+        report = self._sync()
+
+        snapshot = self._fresh_engine().snapshot()
+        self.assertIsNotNone(snapshot, 'walk_full 之后必须落下目录行')
+        assert snapshot is not None
+        self.assertEqual(sorted(snapshot['dirs']), ['', 'sub'])
+        self.assertEqual(report['added'], 2)
+
+        steady = self._sync()
+        self.assertEqual(steady['expanded'], 0, '第二趟只 stat，不再走盘')
+        self.assertEqual(steady['restamped'], 0)
+
+    def test_removed_file_disappears_from_entries(self):
+        """文件被删后 `entries` 里的行必须消失（由收集段负责，`invalidate` 不再代劳）。"""
+        self._write('a.jpg')
+        self._write('b.jpg')
+        self._sync()
+        (self.root / 'b.jpg').unlink()
+        os.utime(self.root, (time.time() + 5, time.time() + 5))
+
+        report = self._sync()
+
+        self.assertEqual(report['removed'], 1)
+        engine = self._fresh_engine()
+        conn = engine.store.connect()
+        try:
+            self.assertNotIn('b.jpg', engine.store.entries_of(conn, ''))
+            self.assertIn('a.jpg', engine.store.entries_of(conn, ''))
+        finally:
+            conn.close()
+
+    def test_extra_root_prefix_change_rebuilds_under_the_new_prefix(self):
+        """改 `extra_roots` 导致前缀变化后，额外根顶层的文件必须落在新前缀下。
+
+        前缀漂移是"不报错、只在相册里多出一个重复相册"的那类故障：旧的 `__extra/*`
+        行归属的前缀已不在当前根集合里，核对无法修正它（前缀不是目录事实），必须整份
+        重建并把旧键当"消失"清掉。
+        """
+        extra = Path(self._tmp.name) / 'extra'
+        extra.mkdir()
+        (extra / 'b.jpg').write_bytes(b'x' * 8)
+        (self.root / 'a.jpg').write_bytes(b'x' * 8)
+        self.plugin._spec = _spec(self.plugin, self.root,
+                                  roots=lambda: [self.root, extra],
+                                  prefixes=('', '__extra'))
+        self.plugin._freshness_engine = None
+        engine = _require_engine(self.plugin)
+        engine.sync('', force=True)
+
+        self.plugin.derived.clear()
+        engine.spec.prefixes_decl = ('', '__renamed')
+        engine.mark_stale()
+        engine.reset_throttle()
+        report = engine.sync('', force=True)
+
+        conn = engine.store.connect()
+        try:
+            keys = engine.store.entry_keys(conn)
+            self.assertIn('a.jpg', keys)
+            self.assertIn('__renamed/b.jpg', keys, '新前缀下的条目必须出现')
+            self.assertNotIn('__extra/b.jpg', keys, '旧前缀的行必须被清掉，否则会重复')
+        finally:
+            conn.close()
+        self.assertIn('__extra/b.jpg', self.plugin.pruned, '旧键要交给插件清派生缓存')
+        self.assertEqual(report['errors'], [])
 
     def test_valid_keys_exposes_the_full_entry_set(self):
         """派生数据不按条目算的插件靠它反推（pixiv-sync 的"已下载作品集合"）。"""
@@ -1099,37 +1339,113 @@ class FreshnessEngineTests(unittest.TestCase):
 
     # ----- 单文件 stat 失败不是"文件消失"（A6②） -----
 
-    def test_failed_file_stat_keeps_the_entry_and_the_directory_short_circuits(self):
-        """stat 失败不判成消失（不 prune），指纹的名字数用枚举到的个数而不是成功数。"""
+    def test_unreadable_file_keeps_its_old_fingerprint_and_reports_an_error(self):
+        """单文件读不到（展开记录是 `(0, 0)`）时沿用旧指纹并记错，**不算"变了"**。
+
+        旧实现逐条 `Path.stat()`，失败沿用旧值；新链路里记录由展开段一次给全，读不到的
+        文件以 `(0, 0)` 出现。直接把它当指纹会让插件收到一条 `mtime=0` 的"变化"（与
+        "文件真的是 1970 年"无法区分），所以这里保持旧语义：条目不动、只记一条错误。
+        """
         engine = self._fresh_engine()
         self._write('a.jpg')
         self._write('b.jpg')
         self._sync()
         self.plugin.pruned.clear()
+        conn = engine.store.connect()
+        try:
+            before = engine.store.entries_of(conn, '')['b.jpg']
+        finally:
+            conn.close()
         engine.spec.content_version = 2      # 强制这一趟重算该目录
-        real_stat = Path.stat
+        real_scan = DirIndex._scan
 
-        def fake_stat(path_self, *args, **kwargs):
-            if Path(path_self).name == 'b.jpg':
-                raise PermissionError('locked')
-            return real_stat(path_self, *args, **kwargs)
+        def fake_scan(source: FsSource, path: Path):
+            names, mtimes, files = real_scan(source, path)
+            return names, mtimes, [(name, 0.0, 0) if name == 'b.jpg'
+                                   else (name, mtime, size)
+                                   for name, mtime, size in files]
 
-        with mock.patch('pathlib.Path.stat', fake_stat):
+        with mock.patch.object(DirIndex, '_scan', staticmethod(fake_scan)):
             report = engine.sync('', force=True)
-            self.assertTrue(report['errors'], report)
-            self.assertEqual(report['removed'], 0, '读不到 ≠ 没了')
-            self.assertEqual(self.plugin.pruned, [])
-            conn = engine.store.connect()
-            try:
-                self.assertIn('b.jpg', engine.store.entries_of(conn, ''),
-                              '读不到的文件要沿用旧指纹')
-                self.assertEqual(engine.store.dirs(conn)[''][1], 2,
-                                 '指纹的名字数用枚举到的名字数，不用 stat 成功数')
-            finally:
-                conn.close()
-            steady = engine.sync('', force=True)
-            self.assertEqual(steady['skipped_dirs'], steady['dirs'], steady)
-            self.assertEqual(steady['errors'], [])
+        self.assertTrue(report['errors'], report)
+        self.assertEqual(report['changed'], 0, '读不到 ≠ 变了')
+        self.assertEqual(report['removed'], 0, '读不到 ≠ 没了')
+        self.assertEqual(self.plugin.pruned, [])
+        conn = engine.store.connect()
+        try:
+            self.assertIn('b.jpg', engine.store.entries_of(conn, ''),
+                          '读不到的文件必须留在 entries 里')
+            self.assertEqual(engine.store.entries_of(conn, '')['b.jpg'], before,
+                             '读不到的文件沿用旧指纹，不能被写成 (0, 0)')
+            self.assertEqual(engine.store.dirs(conn)[''][1], 2,
+                             '指纹的名字数用枚举到的名字数，不用 stat 成功数')
+        finally:
+            conn.close()
+        steady = engine.sync('', force=True)
+        self.assertEqual(steady['skipped_dirs'], steady['dirs'], steady)
+        self.assertEqual(steady['errors'], [])
+
+    # ----- 不可达根不能污染校验与 stat_entries（M1） -----
+
+    def test_unreachable_root_does_not_pollute_verify_or_stat_entries(self):
+        """拔着外接盘点「校验」：不可达根不能变成读取错误，`on_verified` 必须照常跑。
+
+        回归：`audit` / `stat_entries` 把快照里的全部目录当收集目标，而不可达根下的目录
+        不会被展开（没有文件记录）→ 之前每个都记一条"展开阶段未返回文件记录"，而
+        `on_verified` 的触发条件（无 partial、无 errors）因此整趟落空：用户拔着外接盘
+        点「校验」，缩略图孤儿对账白跑，界面上却只显示"校验有错误"。
+        """
+        extra = Path(self._tmp.name) / 'extra_lib'
+        extra.mkdir()
+        (extra / 'b.jpg').write_bytes(b'x' * 8)
+        self._write('a.jpg')
+        self.plugin._spec = _spec(self.plugin, self.root,
+                                  roots=lambda: [self.root, extra])
+        self.plugin._freshness_engine = None
+        engine = _require_engine(self.plugin)
+        engine.sync('', force=True)              # 铺底：两个根都在
+        self.plugin.audits.clear()
+
+        (extra / 'b.jpg').unlink()
+        extra.rmdir()                            # 拔盘
+        report = engine.verify()
+
+        self.assertIn(str(extra), report['unreachable_roots'])
+        self.assertEqual(report['errors'], [])
+        self.assertEqual(len(self.plugin.audits), 1, '拔盘不影响孤儿对账')
+
+        engine.spec.stat_entries = True
+        engine.reset_throttle()
+        sync_report = engine.sync('', force=True)
+
+        self.assertEqual(sync_report['errors'], [],
+                         f'stat_entries 路径同样不能被拔盘污染: {sync_report}')
+        self.assertIn(str(extra), sync_report['unreachable_roots'])
+
+    # ----- restamp 与新增目录同一趟（S6） -----
+
+    def test_restamp_and_new_dirs_are_collected_in_the_same_pass(self):
+        """`restamp_targets`（版本落后）与新增目录出现在同一趟：两条都要被收集。
+
+        两个来源都是"需要读取的目录"，合并成一趟时最容易只剩一个：版本落后是"mtime 没变
+        但要重算"，新增目录是"库里还没有行"，判据完全不同。
+        """
+        self._write('a.jpg')
+        self._sync()
+        engine = self._fresh_engine()
+        self.plugin.derived.clear()
+        engine.spec.content_version = 2
+        (self.root / 'newdir').mkdir()
+        (self.root / 'newdir' / 'b.jpg').write_bytes(b'x' * 8)
+
+        report = engine.sync('', force=True)
+
+        self.assertEqual(report['new_dirs'], ['newdir'])
+        self.assertEqual(report['added'], 1)
+        self.assertGreaterEqual(report['restamped'], 1, '根目录要按新规则重算')
+        keys = self._derive_keys()
+        self.assertIn('a.jpg', keys, '落后目录的条目要重算')
+        self.assertIn('newdir/b.jpg', keys, '新增目录的条目要同趟入库')
 
     # ----- 插件键本身以别根前缀开头（A6③） -----
 

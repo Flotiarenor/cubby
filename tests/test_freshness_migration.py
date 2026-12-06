@@ -28,6 +28,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from shell.backend.dirs import DIR_INDEX_VERSION
 from shell.backend.freshness import (
     FreshnessEngine,
     FreshnessSpec,
@@ -95,7 +96,12 @@ def _require_engine(plugin: _FakePlugin) -> FreshnessEngine:
 
 def _seed_old_database(db: Path, dirs: list, entries: list,
                        meta: dict | None = None) -> None:
-    """按升级前的表结构（无 `dirs.version` / `dirs.prefix`）播种一个旧指纹库。"""
+    """按升级前的表结构（无 `dirs.version` / `dirs.prefix`）播种一个旧指纹库。
+
+    同时写入当前 `dir_index_version`：这些用例要验证的是**键格式**迁移与不可达根语义，
+    不是目录索引 schema 的升级；少了这个标记，`ensure_dir_index` 会把播种的行当成
+    "上一代目录索引"整份清掉，用例就测不到原来那件事了。
+    """
     db.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db))
     try:
@@ -105,7 +111,9 @@ def _seed_old_database(db: Path, dirs: list, entries: list,
             ' VALUES (?,?,?,?,?)', dirs)
         conn.executemany(
             'INSERT INTO entries(key, dir_key, mtime, size) VALUES (?,?,?,?)', entries)
-        for key, value in (meta or {}).items():
+        seeded = dict(meta or {})
+        seeded.setdefault('dir_index_version', str(DIR_INDEX_VERSION))
+        for key, value in seeded.items():
             conn.execute('INSERT INTO meta(key, value) VALUES (?,?)', (key, str(value)))
         conn.commit()
     finally:
@@ -301,6 +309,7 @@ class UnreachableRootTests(unittest.TestCase):
             engine.store.replace_dir(conn, '__gone', (1.0, 1, 8, 1.0),
                                      [('__gone/c.jpg', 1.0, 8)],
                                      version=version, prefix='__gone')
+            engine.store.meta_set(conn, 'dir_index_version', str(DIR_INDEX_VERSION))
         finally:
             conn.close()
 
