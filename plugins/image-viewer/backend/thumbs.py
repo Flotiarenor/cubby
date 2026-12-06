@@ -159,22 +159,45 @@ class ThumbStore:
         """标记尺寸元数据需要落盘（调用方改过缓存内容但没有新增条目时用）。"""
         self._dirty = True
 
+    def _meta_snapshot(self) -> Dict[str, Any]:
+        """尺寸元数据的浅拷贝快照：交给序列化的对象，**不是**活字典。
+
+        为什么不能直接交活字典：`fill_image_sizes` 用 8 个线程往 `self._meta` 里插新条目
+        （`get_image_size` 命中未缓存的文件就写一条），而 `json.dump` 要遍历它 —— 遍历
+        途中变长会抛 `RuntimeError: dictionary changed size during iteration`，于是触发
+        落盘的那一次 `list_folder_items` 整个变成异常，前端网格拿不到数据（现场表现是
+        "图片打不开"）。批量下载新图时命中率最高，所以是必现而非偶发。
+
+        `dict(...)` 在 GIL 内一次取走键值，序列化随后只碰这份快照：途中新增的条目最多
+        晚一趟落盘，不会损坏已写出的内容。**锁只保护落盘这一段，不覆盖写侧**（写侧靠
+        GIL 保证单次插入的完整性），所以快照必须在这里自己拿，不能指望"加了锁就没有
+        竞态"。
+        """
+        return dict(self._meta)
+
     def flush(self) -> None:
-        """把新增的尺寸元数据落盘一次（列表/重建/刷新钩子的收尾调用）。"""
+        """把新增的尺寸元数据落盘一次（列表/重建/刷新钩子的收尾调用）。
+
+        序列化的是 `_meta_snapshot()` 的快照：活字典同时被 8 个尺寸读取线程写入，直接
+        `json.dump` 会在遍历中途抛 `RuntimeError`（见 `_meta_snapshot` 的说明）。
+        """
         if not self._dirty:
             return
         with self._lock:
             if not self._dirty:
                 return
-            if not write_json(self._paths.meta_file, self._meta, indent=2):
+            if not write_json(self._paths.meta_file, self._meta_snapshot(), indent=2):
                 log.error('[ImageViewer] 保存元数据失败: %s', self._paths.meta_file)
                 return
             self._dirty = False
 
     def save_meta(self) -> None:
-        """强制落盘一次（定向重建缩略图后用，此时确实改过缓存内容）。"""
+        """强制落盘一次（定向重建缩略图后用，此时确实改过缓存内容）。
+
+        同样交快照：这里虽然由重建任务调用，`fill_image_sizes` 的线程池仍可能同时在写。
+        """
         with self._lock:
-            if not write_json(self._paths.meta_file, self._meta, indent=2):
+            if not write_json(self._paths.meta_file, self._meta_snapshot(), indent=2):
                 log.error('[ImageViewer] 保存元数据失败: %s', self._paths.meta_file)
                 return
             self._dirty = False
