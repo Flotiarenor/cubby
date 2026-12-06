@@ -100,7 +100,11 @@ class RecentImages:
         except (TypeError, ValueError):
             page, per_page = 1, 40
 
-        albums = self._albums.list_albums().get('albums') or []
+        album_result = self._albums.list_albums()
+        albums = album_result.get('albums') or []
+        # 目录索引还没建立（真·首次安装）：整库单元数未知，返回空页 + warming，
+        # 前端显示"正在建立相册索引…"而不是"最近没有图片"。
+        warming = bool(album_result.get('warming'))
         by_path = {album.get('path') or '': album for album in albums}
         root = by_path.get('')
         image_total = int(root.get('image_count') or 0) if root else 0
@@ -110,7 +114,7 @@ class RecentImages:
                 'items': [], 'all_images': [], 'page': page, 'per_page': per_page,
                 'total': 0, 'reach': 0, 'image_total': image_total,
                 'has_next': False, 'has_prev': page > 1,
-                'scanned_dirs': 0, 'partial': False,
+                'scanned_dirs': 0, 'partial': False, 'warming': warming,
             }
 
         # 只把"子树里确实有图片"的目录放进队列：没有图片的目录上界恒为 0，
@@ -168,7 +172,7 @@ class RecentImages:
             # 下一页存在与否只看"这一页有没有被预算截断"：填满了（reach >= end）就还能
             # 往后翻一页，没填满就是列表边界。partial 只表示排序依据不完整，不表示到边界。
             'has_next': end < total and reach >= end, 'has_prev': page > 1,
-            'scanned_dirs': scanned, 'partial': partial,
+            'scanned_dirs': scanned, 'partial': partial, 'warming': warming,
         }
 
     def _expand(self, rel: str, by_path: Dict[str, Any],

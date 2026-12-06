@@ -2,7 +2,8 @@
 
 为什么必须有这个文件：相册的慢有两次都出在"离线复现不出来"的地方 ——
 
-1. 第一次：`list_albums` 走全树 os.walk。零件级探针（`tools/bench_gallery.py`）
+1. 第一次：`list_albums` 走全树 os.walk。零件级探针（当时的 `tools/bench_gallery.py`，
+   现由 `tools/debug/bench_dir_index.py` 承担）
    用同一份代码量到 0.1s，真实壳进程里 8s，因为真进程里还有统一刷新基建在抢盘。
 2. 第二次：`_build_albums` 对全树每个目录查一次设置（`SettingsStore.get()` 无缓存、
    每次读盘）。离线用假 SettingsStore 量到 0.019s，真实壳进程里 7.4s，并且它算出的
@@ -168,23 +169,23 @@ class ImageViewerBrowserE2ETestCase(unittest.TestCase):
         "每次进相册页重扫 9000 多个目录"。
         """
         # 页面加载会触发一次被动同步（可能在上一用例的浏览器里还没落定）；等它结束，
-        # 再预热一次让目录快照就位。被测的是"快照已存在时的下一次 list_albums"。
+        # 再预热一次让目录索引就位。被测的是"索引已存在时的下一次 list_albums"。
         self._wait_freshness_idle()
         self._list_albums()
         self._wait_freshness_idle()
         before = self._diagnose()
-        self.assertTrue(before.get('dirs_cache_file_exists'),
-                        '目录快照文件不存在：先跑一次会让它生成（下面的调用就会生成）')
+        self.assertGreater(before.get('dirs_cache_entries') or 0, 0,
+                           '目录集合是空的：被动同步还没把索引建立起来')
 
-        _albums, ms = self._list_albums()
+        albums, ms = self._list_albums()
         after = self._diagnose()
 
-        walk_delta = (after['album_dirs_walk_count']
-                      - before['album_dirs_walk_count'])
-        self.assertEqual(
-            walk_delta, 0,
-            f'列相册时走了 {walk_delta} 次全树（{after["album_dirs_walk_ms"]:.0f}ms）：'
-            f'索引可用时不该走盘')
+        # 旧断言看 `album_dirs_walk_count == 0`，但那个计数在插件里已恒为 0（全树枚举入口
+        # 已删除），断言恒真、不再有信息量。改判"目录集合确实已核对可用"：它既是"索引可用"
+        # 的前提，也随核对结果变化（未核对 / 无索引时为 false）。
+        self.assertTrue(after['dirs_snapshot_usable'],
+                        '目录集合尚未核对可用：这条用例的前提不成立')
+        self.assertTrue(albums.get('albums'), '索引可用时应当直接返回相册树')
         self.assertLess(
             after['list_albums_last_ms'], LIST_ALBUMS_BUDGET_MS,
             f'list_albums 耗时 {after["list_albums_last_ms"]}ms，超出预算 '
@@ -198,21 +199,18 @@ class ImageViewerBrowserE2ETestCase(unittest.TestCase):
 
         判据读 `last_build_scans`（每次重建都重写、TTL 命中时保留），不读
         `list_albums_stages_ms`：后者在 TTL 命中分支里是空 dict，`build_scan_count`
-        读出来恒为 0，断言永远成立。先做一次**无缓存重建**的对照，确认这个计数器
-        确实在数。
+        读出来恒为 0，断言永远成立。
+
+        **不再做"清空后重建"的对照**：`refresh` 现在不删落盘索引、也不清条目（改一处
+        就重扫全量正是要消灭的行为），公开 API 里已经没有"强制全量重建相册索引"的入口。
+        计数器是否真的在数，由单测
+        `test_image_viewer_mixed.DerivedCacheTrustTestCase.test_restart_after_sync_rescans_only_the_changed_dir`
+        钉住（它断言精确等于 1）。
         """
         self._wait_freshness_idle()
-        # 对照：清空派生缓存后重建必须把整棵树扫一遍 —— 证明 last_build_scans 不是恒 0
-        self.server.call('image-viewer__refresh')
         self._list_albums()
-        control = self._diagnose()
-        entries = control['album_index_entries']
+        entries = self._diagnose()['album_index_entries']
         self.assertGreater(entries, 10, '相册索引条目太少，用例没有意义')
-        control_scans = float(control.get('last_build_scans') or 0)
-        self.assertGreaterEqual(
-            control_scans, entries * 0.9,
-            f'无缓存重建只重扫了 {control_scans:.0f} / {entries} 个目录 —— '
-            f'last_build_scans 没有反映真实工作，稳态断言会恒真')
 
         # 稳态：TTL 过期后的重建复用条目缓存，重扫数必须远小于条目数
         time.sleep(ALBUM_INDEX_TTL_S + 2)

@@ -164,6 +164,15 @@ Object.assign(ImageViewer.prototype, {
             this._sequencePath = null;
             this._sequenceFull = null;
             this.filteredSeqIndexes = null;
+            // 目录索引还没建立（真·首次安装）：显示加载态而不是"最近没有图片"。
+            if (data && data.warming && !this.currentItems.length) {
+                this._statusText = '正在建立相册索引…';
+                this._statusState = 'idle';
+                grid.innerHTML = '<div class="loading">正在建立相册索引…</div>';
+                grid.style.height = 'auto';
+                this._pushChrome();
+                return;
+            }
             // total 是单元数（作品 + 单图），image_total 才是图片张数：两者不同时必须
             // 分开说，否则"共 3 张"会让人以为本页只有 3 张图。
             const total = data && data.total != null ? data.total : this.currentItems.length;

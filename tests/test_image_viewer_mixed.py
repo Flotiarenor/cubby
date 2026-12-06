@@ -31,6 +31,8 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from PIL import Image
 
+from tests.harness.image_viewer import seed_dir_index
+
 
 def _load_plugin_module():
     main_path = PROJECT_ROOT / 'plugins' / 'image-viewer' / 'backend' / 'main.py'
@@ -44,6 +46,7 @@ def _load_plugin_module():
 def _make_image(path: Path, w: int, h: int):
     path.parent.mkdir(parents=True, exist_ok=True)
     Image.new('RGB', (w, h), (200, 120, 40)).save(path)
+
 
 
 class ImageViewerMixedTestCase(unittest.TestCase):
@@ -74,6 +77,7 @@ class ImageViewerMixedTestCase(unittest.TestCase):
             {'name': 'image-viewer'},
             {'directories': {'data_root': str(cls.root)}},
         )
+        seed_dir_index(cls.plugin)
 
     @classmethod
     def tearDownClass(cls):
@@ -764,6 +768,7 @@ class DerivedInvalidationTestCase(unittest.TestCase):
             {'name': 'image-viewer'},
             {'directories': {'data_root': str(self.root)}},
         )
+        seed_dir_index(self.plugin)
 
     def _album(self, path: str) -> dict:
         albums = self.plugin.albums.list_albums()['albums']
@@ -772,15 +777,15 @@ class DerivedInvalidationTestCase(unittest.TestCase):
     def test_delete_files_updates_album_counts_immediately(self):
         self.assertEqual(self._album('albumA')['image_count'], 5)
         self.assertTrue(self.plugin.albums.albums_cached, '先让相册索引进 TTL 缓存')
-        self.assertIsNotNone(self.plugin.dirs_snapshot.snapshot(time.time()))
+        self.assertIsNotNone(self.plugin.dirs_snapshot.view())
 
         result = self.plugin.file_ops.delete_files(['albumA/img0.png', 'albumA/img1.png'])
 
         self.assertEqual(len(result['deleted']), 2)
         self.assertEqual(result['errors'], [])
         self.assertFalse(self.plugin.albums.albums_cached, '删除成功后不许再命中旧索引')
-        self.assertIsNotNone(self.plugin.dirs_snapshot.snapshot(time.time()),
-                             '删除图片不改目录集合：目录快照必须保留，否则下一次重建走全树')
+        self.assertIsNotNone(self.plugin.dirs_snapshot.view(),
+                             '删除图片不改目录集合：目录事实必须保留，下一帧直接可用')
         self.assertEqual(self._album('albumA')['image_count'], 3,
                          '删除后立刻重新读相册树：计数必须是新的')
         self.assertEqual(self._album('')['image_count'], 4,
@@ -791,7 +796,7 @@ class DerivedInvalidationTestCase(unittest.TestCase):
         self.plugin.albums.list_albums()                     # 建索引缓存 + 目录快照
         self.plugin.listing.list_folder_items('albumA', 1, 40)
         self.assertTrue(self.plugin.albums.albums_cached)
-        self.assertIsNotNone(self.plugin.dirs_snapshot.snapshot(time.time()))
+        self.assertIsNotNone(self.plugin.dirs_snapshot.view())
         self.assertGreater(self.plugin.listing.cache_entries, 0)
 
         result = self.plugin.invalidate_derived(
@@ -799,9 +804,8 @@ class DerivedInvalidationTestCase(unittest.TestCase):
 
         self.assertEqual(result, {'reason': 'image-viewer:test'})
         self.assertFalse(self.plugin.albums.albums_cached, '相册索引仍要立即失效')
-        # `snapshot(now)` 要显式传时间：它是"这个时刻能否复用快照"的判定
-        self.assertIsNotNone(self.plugin.dirs_snapshot.snapshot(time.time()),
-                             '文件级失效不能作废目录快照')
+        self.assertIsNotNone(self.plugin.dirs_snapshot.view(),
+                             '文件级失效不能动目录事实')
         self.assertNotIn('albumA', self.plugin.entries.entries, '动过的目录要丢条目')
         self.assertIn('albumB', self.plugin.entries.entries, '没动过的目录继续复用')
         self.assertEqual(self.plugin.listing.cache_entries, 0)
@@ -809,25 +813,31 @@ class DerivedInvalidationTestCase(unittest.TestCase):
     def test_invalidate_derived_without_dirs_drops_all_entries(self):
         """不知道动过哪些目录时整份丢条目：仍保留快照（比走全盘枚举便宜）。"""
         self.plugin.albums.list_albums()
-        self.assertIsNotNone(self.plugin.dirs_snapshot.snapshot(time.time()))
+        self.assertIsNotNone(self.plugin.dirs_snapshot.view())
 
         self.plugin.invalidate_derived('image-viewer:unknown', keep_snapshot=True)
 
         self.assertEqual(self.plugin.entries.entries, {}, '不知道动过哪些目录就不能复用任何条目')
-        self.assertIsNotNone(self.plugin.dirs_snapshot.snapshot(time.time()),
-                             '整份丢条目时目录快照仍要保留')
+        self.assertIsNotNone(self.plugin.dirs_snapshot.view(),
+                             '整份丢条目时目录事实仍要保留')
 
-    def test_invalidate_derived_default_drops_dir_snapshot(self):
-        """目录级失效（新建 / 删除目录、下载器落盘）保持整份失效。"""
+    def test_invalidate_derived_default_marks_dir_facts_stale(self):
+        """目录级失效（新建 / 删除目录、下载器落盘）：丢索引 + 把目录事实标脏。
+
+        标脏不是"丢快照"：目录集合由共享原语持有，插件只标记"这份集合还没被本轮核对
+        确认过"，`list_albums` 照常出图（`stale=True`），由壳的被动同步去核对。
+        """
         self.plugin.albums.list_albums()
-        self.assertIsNotNone(self.plugin.dirs_snapshot.snapshot(time.time()))
+        self.assertFalse(self.plugin.dirs_snapshot.stale(), '铺底之后目录事实是新鲜的')
 
         result = self.plugin.invalidate_derived('image-viewer:dirs')
 
         self.assertEqual(result, {'reason': 'image-viewer:dirs'})
         self.assertFalse(self.plugin.albums.albums_cached)
-        self.assertIsNone(self.plugin.dirs_snapshot.snapshot(time.time()),
-                          '目录集合可能变化时必须作废目录快照')
+        self.assertTrue(self.plugin.dirs_snapshot.stale(),
+                        '目录集合可能变化时必须标脏目录事实')
+        self.assertIsNotNone(self.plugin.dirs_snapshot.view(),
+                             '标脏不丢集合：相册树照常能建，只是标记为待核对')
 
     def test_move_files_updates_both_ends(self):
         self.assertEqual(self._album('albumA')['image_count'], 5)
@@ -837,8 +847,8 @@ class DerivedInvalidationTestCase(unittest.TestCase):
 
         self.assertEqual(result['moved'], ['albumA/img0.png'])
         self.assertEqual(result['errors'], [])
-        self.assertIsNotNone(self.plugin.dirs_snapshot.snapshot(time.time()),
-                             '移动图片不改目录集合：目录快照必须保留')
+        self.assertIsNotNone(self.plugin.dirs_snapshot.view(),
+                             '移动图片不改目录集合：目录事实必须保留')
         self.assertEqual(self._album('albumA')['image_count'], 4, '源目录少一张')
         self.assertEqual(self._album('albumB')['image_count'], 2, '目标目录多一张')
         src_urls = [item.get('url') for item in
@@ -850,11 +860,12 @@ class DerivedInvalidationTestCase(unittest.TestCase):
 
 
 class DerivedCacheTrustTestCase(unittest.TestCase):
-    """落盘快照与相册索引的信任判据。
+    """落盘相册索引的信任判据，以及目录事实的归属。
 
-    覆盖四件事：目录快照按**落盘那次走盘**计 TTL（重启不从读盘时刻重新计时）；落盘
-    索引在被作废时删除；重建被打断时按代次丢弃结果；目录集合信号单独作废快照，而
-    条目级失效保留它。
+    目录集合由共享原语（壳的 `DirIndex`）持有，插件不再落盘 `dirs_index.json`、不再
+    自己判 TTL、也不再走全树。这组用例钉四件事：插件不写目录快照文件；新实例复用
+    共享索引且零重扫；标脏只影响"是否已核对"这一标记、不影响集合本身；落盘相册索引
+    在被作废时删除。
     """
 
     def setUp(self):
@@ -870,70 +881,102 @@ class DerivedCacheTrustTestCase(unittest.TestCase):
 
     def _new_plugin(self):
         """同一根上的新实例：等价于重启（落盘缓存会在这个实例里被读回）。"""
-        return self.module.ImageViewerPlugin(
+        plugin = self.module.ImageViewerPlugin(
             {'name': 'image-viewer'},
             {'directories': {'data_root': str(self.root)}},
         )
+        seed_dir_index(plugin)
+        return plugin
 
     def _cache_file(self, name):
         return self.root / '.cache' / name
 
-    def test_dirs_snapshot_records_walk_time(self):
-        self.plugin.albums.list_albums()                    # 走盘 + 落盘
-        payload = json.loads(self._cache_file('dirs_index.json').read_text(encoding='utf-8'))
-        self.assertIn('walked_at', payload)
-        self.assertGreater(payload['walked_at'], 0)
-        self.assertIn('roots_mtime', payload, '根 mtime 要一起落盘，读回时才能核对')
-
-        # 刚走完的快照在"重启"后仍然可用，且不触发第二次走盘
-        reopened = self._new_plugin()
-        self.assertIsNotNone(reopened.dirs_snapshot.snapshot(time.time()))
-        reopened.albums.list_albums()
-        self.assertEqual(
-            reopened.dirs_snapshot.diagnostics()['album_dirs_walk_count'], 0,
-            '重启后要复用刚走完的落盘快照')
-
-    def test_stale_walked_at_is_not_trusted_after_restart(self):
+    def test_list_albums_never_writes_a_dir_snapshot_file(self):
+        """插件不再落盘目录快照：目录集合的唯一来源是共享原语的指纹库。"""
         self.plugin.albums.list_albums()
-        cache_file = self._cache_file('dirs_index.json')
-        payload = json.loads(cache_file.read_text(encoding='utf-8'))
-        ttl = self.module._const.LIMITS.dirs_ttl
-        payload['walked_at'] = time.time() - ttl - 60      # 摆了一分多钟的老快照
-        cache_file.write_text(json.dumps(payload), encoding='utf-8')
+        self.assertFalse(self._cache_file('dirs_index.json').exists(),
+                         '插件不该再写 dirs_index.json：目录集合已收进 freshness.db')
+        diagnostics = self.plugin.dirs_snapshot.diagnostics()
+        self.assertGreater(diagnostics['dirs_cache_entries'], 0,
+                           '目录集合要从共享原语读得到')
+        self.assertTrue(diagnostics['dirs_snapshot_usable'], '刚铺好的索引应当可用')
+        self.assertEqual(diagnostics['album_dirs_walk_count'], 0,
+                         '插件自己不再有任何全树枚举')
 
-        reopened = self._new_plugin()
-        self.assertIsNone(reopened.dirs_snapshot.snapshot(time.time()),
-                          'TTL 要从落盘那次走盘算起，不能从读盘时刻重新计时')
+    def test_restarted_instance_reuses_the_shared_dir_index(self):
+        self.plugin.albums.list_albums()                    # 铺底：条目 + 落盘索引
+        self.assertTrue(self._cache_file('albums_index.json').exists())
+
+        reopened = self._new_plugin()                       # 等价于重启
+        self.assertIsNotNone(reopened.dirs_snapshot.view(),
+                             '新实例直接复用共享原语里已建立的目录集合')
         reopened.albums.list_albums()
-        self.assertGreater(
-            reopened.dirs_snapshot.diagnostics()['album_dirs_walk_count'], 0,
-            '快照过期后要重新走一趟')
+        self.assertEqual(reopened.albums.diagnostics()['last_build_scans'], 0,
+                         '目录集合与条目都命中的重启不应重扫任何目录')
 
-    def test_snapshot_is_rejected_when_root_mtime_changed(self):
+    def test_mark_stale_keeps_the_tree_and_flags_it(self):
+        """标脏是"待核对"标记：集合保留、相册树照常出、零重扫。"""
         self.plugin.albums.list_albums()
-        cache_file = self._cache_file('dirs_index.json')
-        payload = json.loads(cache_file.read_text(encoding='utf-8'))
-        # 根内顶层增删会改根 mtime：落盘时记下的值与当前磁盘不一致 → 快照不可复用
-        changed = os.stat(self.root).st_mtime + 10
-        os.utime(self.root, (changed, changed))
-        reopened = self._new_plugin()
-        self.assertIsNone(reopened.dirs_snapshot.snapshot(time.time()),
-                          '根 mtime 变过的落盘快照不能复用')
-        self.assertTrue(payload['roots_mtime'])
+        self.assertFalse(self.plugin.dirs_snapshot.stale())
 
-    def test_invalidate_drops_persisted_album_index(self):
+        self.plugin.dirs_snapshot.mark_stale()
+
+        self.assertIsNotNone(self.plugin.dirs_snapshot.view(), '标脏不丢目录集合')
+        self.assertTrue(self.plugin.dirs_snapshot.stale())
+        result = self.plugin.albums.list_albums()
+        self.assertTrue(result['stale'], '相册列表要把 stale 透给前端')
+        self.assertFalse(result['warming'])
+        self.assertIn('albumA', {album['path'] for album in result['albums']},
+                      '标脏后照常返回完整相册树')
+        self.assertIn('albumB', {album['path'] for album in result['albums']},
+                      '标脏不该让任何相册消失')
+        self.assertTrue(result.get('cached'), '标脏不该让相册索引重建：它只影响"是否已核对"')
+
+    def test_restart_after_sync_rescans_only_the_changed_dir(self):
+        """落盘索引在同步后保留：重启时只重扫变过的目录。
+
+        这是"改一处 → 重启"那条路径的判据。旧实现在失效时删掉落盘索引，于是重启后
+        条目为空、首屏重扫全量（真实库实测 28706 ms / 10278 个目录）；条目本来就按
+        目录 mtime 逐条校验，留着只会命中没变的目录。
+        """
+        self.plugin.albums.list_albums()                    # 铺底 + 落盘索引
+        index_file = self._cache_file('albums_index.json')
+        self.assertTrue(index_file.exists())
+
+        _make_image(self.root / 'albumA' / '001_p3.png', 120, 90)
+        self.plugin.freshness.engine().sync('', force=True)  # 引擎看见新增，条目被精确丢掉
+        self.assertTrue(index_file.exists(), '同步不删落盘索引')
+
+        reopened = self.module.ImageViewerPlugin(
+            {'name': 'image-viewer'},
+            {'directories': {'data_root': str(self.root)}},
+        )
+        result = reopened.albums.list_albums()
+        self.assertEqual(reopened.albums.diagnostics()['last_build_scans'], 1,
+                         '重启后只重扫变过的那一个目录，不是整棵树')
+        album = next(item for item in result['albums'] if item['path'] == 'albumA')
+        self.assertEqual(album['image_count'], 4, '变过的目录要按新内容重建')
+
+    def test_reset_index_drops_persisted_album_index(self):
         self.plugin.albums.list_albums()
         index_file = self._cache_file('albums_index.json')
         self.assertTrue(index_file.exists(), '重建后应当落盘索引')
 
         self.plugin.albums.invalidate()
 
-        self.assertFalse(index_file.exists(), '作废索引时要删掉落盘的那份，否则重启读到旧条目')
+        self.assertTrue(index_file.exists(),
+                        '普通失效不删落盘索引：条目按目录 mtime 逐条校验，留着只会命中'
+                        '没变的目录；删掉会把"改一处 → 重启"变成首屏重扫全量')
         self.assertFalse(self.plugin.albums.albums_cached)
+
+        self.plugin.albums.reset_index()
+
+        self.assertFalse(index_file.exists(),
+                         'reset_index 才删：那里条目整体作废，留着只会让重启读到无意义的旧条目')
 
     def test_keep_snapshot_invalidate_only_drops_entries(self):
         self.plugin.albums.list_albums()
-        self.assertIsNotNone(self.plugin.dirs_snapshot.snapshot(time.time()))
+        self.assertIsNotNone(self.plugin.dirs_snapshot.view())
         self.plugin.listing.list_folder_items('', 1, 40)
         self.assertGreater(self.plugin.listing.cache_entries, 0)
 
@@ -942,26 +985,31 @@ class DerivedCacheTrustTestCase(unittest.TestCase):
         self.assertFalse(self.plugin.albums.albums_cached)
         self.assertNotIn('albumA', self.plugin.entries.entries)
         self.assertNotIn('', self.plugin.entries.entries, '祖先与合成根要一起丢')
-        self.assertIsNotNone(self.plugin.dirs_snapshot.snapshot(time.time()),
-                             '条目级失效必须保留目录快照')
+        self.assertIsNotNone(self.plugin.dirs_snapshot.view(),
+                             '条目级失效必须保留目录事实')
         self.assertEqual(self.plugin.listing.cache_entries, 0)
-        self.assertFalse(self._cache_file('albums_index.json').exists())
+        self.assertTrue(self._cache_file('albums_index.json').exists(),
+                        '条目级失效不删落盘索引：重启后只重扫变过的目录')
 
-    def test_dirs_changed_hook_resets_snapshot(self):
+    def test_dirs_changed_hook_keeps_dir_facts_fresh(self):
         hook = self.plugin.freshness_spec().get('on_dirs_changed')
         self.assertTrue(callable(hook), 'freshness 规格要声明目录集合钩子')
         self.plugin.albums.list_albums()
-        self.assertIsNotNone(self.plugin.dirs_snapshot.snapshot(time.time()))
+        self.assertFalse(self.plugin.dirs_snapshot.stale())
 
-        # 没有目录集合变化：不动快照（条目级失效已经由 derive 处理）
+        # 没有目录集合变化：什么都不动
         self.assertEqual(hook({'new_dirs': 0, 'vanished_dirs': 0}),
                          {'new_dirs': 0, 'vanished_dirs': 0})
-        self.assertIsNotNone(self.plugin.dirs_snapshot.snapshot(time.time()))
+        self.assertFalse(self.plugin.dirs_snapshot.stale())
 
-        # 新增/消失目录：快照作废，下一次相册重建重新枚举
+        # 新增/消失目录：丢掉相册索引 + 列表缓存，但**不**宣称目录集合未核实 ——
+        # 引擎刚刚核对并展开过它（新增目录的子项已写进 dir_children）。
         self.assertEqual(hook({'new_dirs': ['albumC'], 'vanished_dirs': []}),
                          {'new_dirs': 1, 'vanished_dirs': 0})
-        self.assertIsNone(self.plugin.dirs_snapshot.snapshot(time.time()))
+        self.assertFalse(self.plugin.dirs_snapshot.stale(),
+                         '调用点刚核对过目录集合，不该再标脏')
+        self.assertIsNotNone(self.plugin.dirs_snapshot.view())
+        self.assertFalse(self.plugin.albums.albums_cached)
 
     def test_rebuild_invalidated_midway_is_discarded(self):
         index = self.plugin.albums
@@ -1055,6 +1103,7 @@ class CoverVersionTestCase(unittest.TestCase):
             {'name': 'image-viewer'},
             {'directories': {'data_root': str(self.root)}},
         )
+        seed_dir_index(self.plugin)
 
     def _cover_mtime(self, rel_path):
         return (self.root / rel_path).stat().st_mtime
@@ -1167,6 +1216,7 @@ class FreshnessTimingTestCase(unittest.TestCase):
             {'name': 'image-viewer'},
             {'directories': {'data_root': str(self.root)}},
         )
+        seed_dir_index(self.plugin)
         from shell.backend.freshness import engine_for
 
         self.engine: Any = engine_for(self.plugin)
@@ -1219,23 +1269,25 @@ class FreshnessTimingTestCase(unittest.TestCase):
         self.assertEqual(report['changed'], 1, '校验要逐项比对指纹，看见原地改写')
 
 
-    def test_incremental_sync_keeps_dir_snapshot(self):
+    def test_incremental_sync_keeps_dir_facts(self):
         self.engine.sync('', force=True)                 # 铺底
         self.plugin.albums.list_albums()
-        self.assertIsNotNone(self.plugin.dirs_snapshot.snapshot(time.time()))
+        self.assertIsNotNone(self.plugin.dirs_snapshot.view())
 
         _make_image(self.root / 'workA' / '111_p2.png', 300, 200)   # 只有条目变化
 
         report = self.engine.sync('', force=True)
 
         self.assertFalse(report.get('new_dirs'), '目录集合没变')
-        self.assertIsNotNone(self.plugin.dirs_snapshot.snapshot(time.time()),
-                             '条目级变化不能把目录快照一起丢掉，否则每次同步都走全树')
+        self.assertIsNotNone(self.plugin.dirs_snapshot.view(),
+                             '条目级变化不能动目录集合')
+        self.assertFalse(self.plugin.dirs_snapshot.stale(),
+                         '条目级变化也不算"本轮未核对"')
 
-    def test_new_directory_signal_resets_snapshot(self):
+    def test_new_directory_signal_rebuilds_without_marking_stale(self):
         self.engine.sync('', force=True)                 # 铺底：建指纹
-        self.plugin.albums.list_albums()                 # 建目录快照
-        self.assertIsNotNone(self.plugin.dirs_snapshot.snapshot(time.time()))
+        self.plugin.albums.list_albums()                 # 建相册索引
+        self.assertIsNotNone(self.plugin.dirs_snapshot.view())
 
         (self.root / 'albumC').mkdir()                   # 新建空目录：没有任何条目变化
 
@@ -1244,13 +1296,13 @@ class FreshnessTimingTestCase(unittest.TestCase):
         self.assertEqual(report.get('new_dirs'), ['albumC'], '引擎要报告新增目录')
         self.assertEqual(report.get('dirs_changed'),
                          {'new_dirs': 1, 'vanished_dirs': 0})
-        self.assertIsNone(self.plugin.dirs_snapshot.snapshot(time.time()),
-                          '目录集合变化要作废目录快照')
+        self.assertFalse(self.plugin.dirs_snapshot.stale(),
+                         '引擎刚核对并展开过目录集合，不该再标脏')
         self.assertIn('albumC',
                       [album['path'] for album in self.plugin.albums.list_albums()['albums']],
-                      '新目录要在这一次重建里就可见，不必等快照 TTL')
+                      '新目录要在这一次重建里就可见：引擎展开时已写入子项表')
 
-    def test_vanished_directory_signal_resets_snapshot(self):
+    def test_vanished_directory_signal_rebuilds_without_marking_stale(self):
         _make_image(self.root / 'albumC' / '1.png', 100, 100)
         self.engine.sync('', force=True)
         self.plugin.albums.list_albums()
@@ -1260,7 +1312,8 @@ class FreshnessTimingTestCase(unittest.TestCase):
         report = self.engine.sync('', force=True)
 
         self.assertIn('albumC', report.get('vanished_dirs') or [])
-        self.assertIsNone(self.plugin.dirs_snapshot.snapshot(time.time()))
+        self.assertFalse(self.plugin.dirs_snapshot.stale(),
+                         '消失目录同样已经被引擎核对过，不该标脏')
         self.assertNotIn('albumC',
                          [album['path'] for album in self.plugin.albums.list_albums()['albums']])
 
@@ -1287,6 +1340,7 @@ class RestampBatchTestCase(unittest.TestCase):
             {'name': 'image-viewer'},
             {'directories': {'data_root': str(self.root)}},
         )
+        seed_dir_index(self.plugin)
         self.index_file = self.root / '.cache' / 'albums_index.json'
 
     def _restamp(self, dirs):
@@ -1329,7 +1383,8 @@ class RestampBatchTestCase(unittest.TestCase):
         ])
 
         self.assertFalse(self.plugin.albums.albums_cached)
-        self.assertFalse(self.index_file.exists(), '有真实增删改时仍要作废落盘索引')
+        self.assertTrue(self.index_file.exists(),
+                        '真实增删改丢内存缓存，但不删落盘索引：条目按 mtime 逐条校验')
 
     def test_engine_without_restamp_field_still_invalidates(self):
         """引擎还没带 `restamp` 时按"有变化"处理：宁可多失效一次，也不漏。"""
@@ -1338,7 +1393,7 @@ class RestampBatchTestCase(unittest.TestCase):
         self.plugin.freshness.derive([{'dir': 'albumA', 'key': 'albumA/001_p0.png'}])
 
         self.assertFalse(self.plugin.albums.albums_cached)
-        self.assertFalse(self.index_file.exists())
+        self.assertTrue(self.index_file.exists())
 
 
 class MultiRootFreshnessTestCase(unittest.TestCase):
@@ -1361,6 +1416,7 @@ class MultiRootFreshnessTestCase(unittest.TestCase):
             {'name': 'image-viewer'},
             {'directories': {'data_root': str(self.primary)}},
         )
+        seed_dir_index(self.plugin)
         from shell.backend.freshness import engine_for
 
         self.engine: Any = engine_for(self.plugin)
@@ -1389,10 +1445,10 @@ class MultiRootFreshnessTestCase(unittest.TestCase):
         self.assertNotIn(key, self.plugin.entries.entries,
                          '插件收到的键是虚拟路径（含命名空间前缀），条目按它丢')
 
-    def test_empty_dir_in_extra_root_resets_dir_snapshot(self):
+    def test_empty_dir_in_extra_root_rebuilds_without_marking_stale(self):
         self.engine.sync('', force=True)
         self.plugin.albums.list_albums()
-        self.assertIsNotNone(self.plugin.dirs_snapshot.snapshot(time.time()))
+        self.assertIsNotNone(self.plugin.dirs_snapshot.view())
 
         (self.extra / 'albumC').mkdir()                  # 空目录：条目层没有任何变化
 
@@ -1400,8 +1456,8 @@ class MultiRootFreshnessTestCase(unittest.TestCase):
 
         self.assertIn(f'{self.namespace}/albumC', report.get('new_dirs') or [],
                       '目录集合信号要带命名空间前缀')
-        self.assertIsNone(self.plugin.dirs_snapshot.snapshot(time.time()),
-                          '额外根的空目录新增同样要作废目录快照')
+        self.assertFalse(self.plugin.dirs_snapshot.stale(),
+                         '额外根的新增目录同样已被引擎核对过，不该标脏')
         self.assertIn(f'{self.namespace}/albumC',
                       [album['path'] for album in self.plugin.albums.list_albums()['albums']],
                       '新目录要在这一次重建里就可见')
@@ -1434,6 +1490,7 @@ class UnreachableRootTestCase(unittest.TestCase):
             {'name': 'image-viewer'},
             {'directories': {'data_root': str(self.primary)}},
         )
+        seed_dir_index(self.plugin)
         from shell.backend.freshness import engine_for
 
         self.engine: Any = engine_for(self.plugin)

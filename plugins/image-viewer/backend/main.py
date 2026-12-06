@@ -59,7 +59,8 @@ class ImageViewerPlugin(PluginBase):
             self.settings_schema, _const.HARD_DEFAULTS, self._invalidate_albums)
         self.thumbs = _thumbs.ThumbStore(self.paths, limits.scan_workers)
         self.scanner = _scanner.DirScanner(self.paths, self.naming, extensions)
-        self.dirs_snapshot = _dirs.DirSnapshot(self.paths, limits)
+        self.dirs_snapshot = _dirs.DirSnapshot(
+            self.paths, lambda: self.freshness.engine())
         self.album_config = _album_config.AlbumConfig(self.paths, self._invalidate_albums)
         self.entries = _entries.DirEntryCache(
             self.paths, self.scanner, self.settings, self.naming)
@@ -88,8 +89,6 @@ class ImageViewerPlugin(PluginBase):
         self.freshness = _freshness.FreshnessProvider(
             self.paths, self.thumbs, self.albums, self.entries, self.listing,
             self.books, extensions, limits, lambda: engine_for(self))
-        if self._resolved_config.get('dirs_prewarm'):
-            self.dirs_snapshot.prewarm()
 
     def register_api(self) -> dict:
         return {
@@ -158,8 +157,8 @@ class ImageViewerPlugin(PluginBase):
         return data
 
     def _invalidate_albums(self) -> None:
-        """派生数据失效的统一出口（设置写入、可见性变更都走这里）。"""
-        self.albums.invalidate()
+        """派生数据失效的统一出口（设置写入、可见性变更）：两类都不改目录集合，不标脏。"""
+        self.albums.invalidate(keep_snapshot=True)
 
     # ===== 壳按名调用的钩子：名字与签名与迁移前完全一致 =====
 
@@ -211,22 +210,31 @@ class ImageViewerPlugin(PluginBase):
             if rooted:
                 # 缓存/缩略图库/命名空间都挂在第一根下，换根后全部重来
                 self.thumbs.rebind()
+            # 换根后目录索引的落点也要跟着换（顺序：先 rebind 再丢引擎，见 rebind_engine）
+            _freshness.rebind_engine(self)
             self.albums.reset_index()
             self.listing.clear_cache()
+            # 目录集合可能变了：把目录事实标脏（保留集合、`list_albums` 以 stale 出图），
+            # 真正的重建由下一趟被动同步做。这里**不**触发全树枚举。
             self.albums.invalidate()
         if _const.SORT_KEYS & changed:
             self.listing.clear_cache()
-            self.albums.invalidate()
+            # 排序 / 封面规则变化不影响目录集合，只丢条目与相册索引
+            self.albums.invalidate(keep_snapshot=True)
         self.settings.invalidate()
         engine = getattr(self, '_freshness_engine', None)
         if engine is not None:
             engine.reset_throttle()
 
+    def on_load(self) -> None:
+        """后台预热目录索引（把首次读 `freshness.db` 藏到首屏之前），实现见 `DirSnapshot`。"""
+        self.dirs_snapshot.prewarm()
+
     def on_unload(self) -> None:
         self.rebuild.shutdown()
 
     def diagnose(self, method: str = '') -> dict:
-        """诊断钩子：报缓存与走盘状态（走盘次数、各阶段耗时、重建重扫目录数）。"""
+        """诊断钩子：报目录事实的来源与规模、各阶段耗时与重建重扫目录数。"""
         report: Dict[str, Any] = {
             'method': method,
             'root_dir': str(self.paths.root),

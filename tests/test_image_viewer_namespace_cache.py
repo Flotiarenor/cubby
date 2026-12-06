@@ -76,12 +76,18 @@ class NamespaceCacheTests(unittest.TestCase):
         return plugin
 
     def _count_walk_scans(self, extra_dirs: int):
-        """量一次全树枚举里对第一根目录的扫描次数与目录总数。"""
+        """量一次全树枚举里对第一根目录的扫描次数与目录总数。
+
+        全树枚举现在由共享原语（`shell/backend/dirs.py` 的 `DirIndex`）做，不再是插件
+        自己的 `DirSnapshot.walk()`：这里直接驱动引擎的 `walk_full`，量的仍然是同一件
+        事 —— 命名空间 token 的推导会不会让"额外根下每个目录都重扫一次第一根"。
+        """
         first_root, extra = _make_tree(self.base / f'case{extra_dirs}', 30, extra_dirs)
         plugin = self._plugin(first_root, extra)
-        # 冷缓存：让命名空间映射与目录快照都从零开始算，才量得到"重算一次"的代价
+        # 冷缓存：让命名空间映射从零开始算，才量得到"重算一次"的代价
         plugin.paths.invalidate()
-        plugin.dirs_snapshot.reset()
+        engine = plugin.freshness.engine()
+        self.assertIsNotNone(engine, 'image-viewer 必须声明 freshness_spec()')
 
         scanned: list[str] = []
         real_scandir = os.scandir
@@ -91,12 +97,13 @@ class NamespaceCacheTests(unittest.TestCase):
             return real_scandir(path)
 
         with mock.patch('os.scandir', side_effect=counting_scandir):
-            dirs = plugin.dirs_snapshot.walk()
+            walked = engine.dir_index.walk_full()
+        dirs = walked['snapshot']['dirs']
 
         first_scans = sum(1 for path in scanned if path == str(first_root))
-        # 目录枚举本身必须仍然正确：合成根 + 第一根 30 个子目录 + 额外根的命名空间节点
-        # + 额外根下 extra_dirs 个子目录
-        self.assertEqual(len(dirs), 2 + 30 + extra_dirs)
+        # 目录枚举本身必须仍然正确：第一根（合成根即第一根）+ 30 个子目录 + 额外根的
+        # 命名空间节点 + 额外根下 extra_dirs 个子目录
+        self.assertEqual(len(dirs), 1 + 30 + 1 + extra_dirs)
         self.assertEqual(plugin.paths.namespace_for(extra), '额外图库')
         return first_scans, len(scanned), plugin
 

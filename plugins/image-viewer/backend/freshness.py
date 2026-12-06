@@ -20,6 +20,8 @@
 import logging
 from typing import Any, Callable, Dict, List, Optional
 
+from shell.backend.freshness import drop_engine
+
 log = logging.getLogger(__name__)
 
 
@@ -34,6 +36,20 @@ def _dir_signal(report: Any, key: str) -> int:
         return int(value or 0)
     except (TypeError, ValueError):
         return 0
+
+
+def rebind_engine(plugin: Any) -> None:
+    """换根后丢掉缓存的刷新引擎，让下一次 `engine_for` 按新根重建。
+
+    为什么需要：引擎在创建时按 `plugin.get_cache_dir()` 算定 `freshness.db` 的路径，而
+    `engine_for` 把引擎缓存在插件实例上、`drop_engine` 只清模块级注册表。只重绑 paths
+    的话，整个会话仍在写旧盘的那份库（重启后才切到新库）；换到一块新盘上、或旧盘被
+    拔掉，就会直接变成写入失败。
+
+    调用顺序不能反：先让 `paths.rebind` 把 `get_cache_dir()` 指向新根，再调本函数。
+    """
+    drop_engine(plugin.name)
+    plugin._freshness_engine = None
 
 
 class FreshnessProvider:
@@ -51,6 +67,18 @@ class FreshnessProvider:
         self._extensions = extensions
         self._limits = limits
         self._engine = engine_provider
+
+    def engine(self) -> Optional[Any]:
+        """当前刷新引擎（壳按需创建并挂在插件上）；不可用时返回 `None`。
+
+        目录事实（有哪些目录、各自的 mtime）由引擎持有，本插件的 `DirSnapshot` 只经它
+        读快照、标脏与失效 —— 插件不自己走盘，也不自己判 TTL。
+        """
+        try:
+            return self._engine()
+        except Exception as exc:                 # 规格求值失败等：按"没有引擎"处理
+            log.debug('[ImageViewer] 取刷新引擎失败: %s', exc)
+            return None
 
     # ===== 规格 =====
 
@@ -148,17 +176,20 @@ class FreshnessProvider:
         return pruned
 
     def dirs_changed(self, report: Any = None) -> Dict[str, Any]:
-        """目录集合发生变化（新增 / 消失目录）：作废目录快照，下一次重建重新枚举。
+        """目录集合发生变化（新增 / 消失目录）：丢掉相册索引并保留目录事实。
 
         引擎在整趟遍历后把目录集合的变化放进报告（`new_dirs` / `vanished_dirs`，
-        计数或目录列表）。没有这条信号时，新目录只能等快照 TTL 到期才可见 —— 因为
-        条目级失效按"文件"定位，新增目录里还没有任何条目。
+        计数或目录列表）。它自己已经把变化的目录展开、写好 `dir_children`，所以这里
+        只需要让插件的相册索引重算（下一帧重建即可看到新目录）；**不走盘、也不标脏**
+        —— 调用这一刻目录集合刚被核对过。
         """
         new = _dir_signal(report, 'new_dirs')
         vanished = _dir_signal(report, 'vanished_dirs')
         if not new and not vanished:
             return {'new_dirs': 0, 'vanished_dirs': 0}
-        self._albums.invalidate()
+        # 引擎刚刚核对并展开过目录集合（新增 / 消失的目录已写进 `dir_children`），所以
+        # 这里不能再宣称"目录集合未核实"：传 `keep_snapshot=True` 只丢相册索引与列表缓存。
+        self._albums.invalidate(keep_snapshot=True)
         self._listing.clear_cache()
         return {'new_dirs': new, 'vanished_dirs': vanished}
 
@@ -168,10 +199,11 @@ class FreshnessProvider:
 
         相册索引的 TTL、列表缓存与漫画根解析各有判据，只清一处会留下陈旧窗口。
         `keep_snapshot=True` 给**只改文件**的写入方（删除 / 移动图片）：目录集合没变，
-        按 `dirs`（动过的目录）精确丢条目，下一次相册重建就不必重走全树（机械盘
-        6-23s）；不知道动过哪些目录时整份丢条目 —— 仍比走全盘枚举便宜。可能增删目录
-        的写入方（新建 / 删除目录、下载器落盘）保持默认 False，让目录快照与命名空间
-        映射一起重来。`reason` 原样回传，供写入方区分来源。
+        按 `dirs`（动过的目录）精确丢条目，下一次相册重建就不必重扫未变的目录；
+        不知道动过哪些目录时整份丢条目。可能增删目录的写入方（新建 / 删除目录、下载器
+        落盘）保持默认 False：额外把目录事实标脏（保留集合、`list_albums` 以
+        `stale=True` 出图），等壳的被动同步核对 —— **本入口不再触发全树枚举**。
+        `reason` 原样回传，供写入方区分来源。
         """
         if keep_snapshot:
             if dirs:
@@ -225,9 +257,16 @@ class FreshnessProvider:
         engine = self._engine()
         if engine is not None:
             report = engine.sync('', force=True)
+            self._listing.clear_cache()
+            # 同步的钩子（`derive` / `prune` / `on_dirs_changed`）已经按"变化的目录"精确
+            # 丢过条目，目录集合也刚被核对过：这里只丢内存缓存，不 `reset_index`、也不
+            # 标脏。`reset_index` 会清空条目，让下一次重建重扫整棵树 —— 真实库实测
+            # 28706 ms / 10278 个目录，而"保存设置"每次都走本入口。
+            self._albums.invalidate(keep_snapshot=True)
+            return {'success': True, **report}
+        # 引擎不可用（规格非法 / 未接入）：退化成"整份丢掉重来"，至少让刷新不只是空动作
         self._listing.clear_cache()
         self._albums.reset_index()
-        # 落盘的索引由 invalidate 一并删掉，不必在这里再删一次
         self._albums.invalidate()
         return {'success': True, **report}
 

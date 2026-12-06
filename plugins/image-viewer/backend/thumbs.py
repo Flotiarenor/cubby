@@ -9,8 +9,8 @@
 几个方法，锁只保护"落盘"这一段（读尺寸时对 dict 的写依赖 GIL，与旧实现一致）。
 
 **写盘走共享基建**：`shell/backend/json_cache.py` 的临时文件 + `os.replace`，进程被杀
-不会留下半截 JSON。旧实现的 `image_meta.json` 是直接 `open(w)`，同目录的
-`dirs_index.json` 却是原子写 —— 同一插件里两种口径，前者损坏后的表现只是"打开变慢"。
+不会留下半截 JSON。旧实现的 `image_meta.json` 是直接 `open(w)`，同一插件里的相册索引
+却是原子写 —— 两种口径并存过，前者损坏后的表现只是"打开变慢"。
 
 缩略图字节走 `ThumbCache`（SQLite）：`/thumbs` 路由每次请求调 `get_thumb_data`，
 命中库就直接返回字节；库外的散文件目录只剩"旧版兼容入口"`ensure_thumb`。

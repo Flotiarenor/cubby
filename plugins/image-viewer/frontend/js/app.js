@@ -43,6 +43,13 @@ class ImageViewer {
         this.currentSettings = {};
         this.currentRowHeight = 200;
         this.albums = [];
+        // 目录索引还没建立（真·首次安装）：后端返回 warming，内容页显示加载态而不是空态。
+        // 索引由壳的被动同步在后台建立，完成后经既有 cubby:action: refresh 回到这里重载。
+        this.albumsWarming = false;
+        this._warmingTimer = null;
+        this._warmingTries = 0;
+        // 重试用尽仍未建立索引：显示"点顶栏刷新"的可行动文案，不再显示加载态
+        this._indexMissing = false;
         this.albumConfig = { collapsed: [], promoted: [], expanded: [], visible_empty_dirs: [] };
         this.rootsPicker = null;         // 图片根目录列表（共享组件，主目录 + 额外目录）
         this.albumSortBy = 'mtime';      // 作者页面二次排序：mtime | name | count（设置项 album_sort_by）
@@ -377,6 +384,9 @@ class ImageViewer {
                 this._slideshowResumeIndex = this.lightbox.getIndex();
             }
             this._stopSlideshow();
+            // 隐藏期间没有任何理由继续换图或继续等索引：本文件既有原则是"停视觉与轮询类
+            // 工作"。重新可见时由 `loadAlbums` 自然重排（它读到 warming 会再排一次）。
+            this._clearWarmingRetry();
             // 后台不必继续加载/渲染大图
             if (this.mode === 'images' && this.lightbox) {
                 this.lightbox.hide();
@@ -387,6 +397,10 @@ class ImageViewer {
             if (this._slideshowWanted && !this.slideshowTimer && this.currentAllImages.length) {
                 this.toggleSlideshow(this._slideshowResumeIndex || 0);
             }
+            // `onHide` 会把等待索引的定时器停掉，重新可见时若仍处于 warming 必须重新排上：
+            // `_syncFreshness(true)` 在"被去抖 / 引擎忙 / 没有变化"时不会重载，否则页面
+            // 会停在"正在建立相册索引…"而没有任何出口。
+            if (this.albumsWarming) this._scheduleWarmingRetry();
             // 重新可见是用户切回本插件时唯一可靠的时机：同步一次当前作用域，报告里有
             // 变化才重载（`_syncFreshness(true)`）。注册时若已可见，生命周期会立刻补一次
             // —— 那次就是首帧同步，所以 `init()` 不必再单独调。
@@ -394,6 +408,7 @@ class ImageViewer {
         });
         lifecycle.onDispose(() => {
             this._cancelSlideshow();
+            this._clearWarmingRetry();
             if (this._onResize) {
                 window.removeEventListener('resize', this._onResize);
                 this._onResize = null;

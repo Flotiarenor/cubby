@@ -6,6 +6,9 @@
 // app.js 之后、实例化之前（见 index.html），契约由 tests/js/image_viewer_app_split.mjs 把关。
 // ============================================================
 
+// 等待"目录索引建立"的最大重试次数（每次 3 秒）。用尽后不再显示加载态，改给可行动文案。
+const IV_WARMING_MAX_TRIES = 20;
+
 Object.assign(ImageViewer.prototype, {
 
 
@@ -16,15 +19,59 @@ Object.assign(ImageViewer.prototype, {
         try {
             const result = await Bridge.call('list_albums');
             this.albums = (result && result.albums) || [];
+            // warming：目录索引还没建立（真·首次安装）。后端返回的是空集合，
+            // 内容是"正在建立相册索引…"而不是"暂无相册"——后者会被读成数据丢了。
+            this.albumsWarming = !!(result && result.warming);
             if (result && result.config) this.albumConfig = result.config;
         } catch (e) {
             this.albums = [];
+            this.albumsWarming = false;
+        }
+        if (this.albumsWarming) this._scheduleWarmingRetry();
+        else {
+            this._warmingTries = 0;
+            this._indexMissing = false;
+            this._clearWarmingRetry();
         }
         // 只刷新相册数据，不改变当前层级：`showAlbums()` 会把 mode 强制切回 albums，
         // 并清空当前目录与图片列表；在图片层点「校验」或保存设置时调用本方法，
         // 用户会被弹回全部相册，随后的 `loadImages` 也因 mode 已变而永不执行。
         if (this.mode === 'images') return;
         this.showAlbums();
+    },
+
+    /** 取消"等待索引建立"的定时重试。 */
+    _clearWarmingRetry() {
+        if (this._warmingTimer) {
+            clearTimeout(this._warmingTimer);
+            this._warmingTimer = null;
+        }
+    },
+
+    /**
+     * 索引建立期间做有限次定时重试。
+     *
+     * 为什么需要：索引由壳的被动同步在后台建立，绝大多数情况下它会发回
+     * `cubby:action: refresh` 触发重载；但同步可能因去抖（`min_sync_interval`）被跳过，
+     * 那时页面会一直停在加载态。有限次（20 × 3s）重试把这种情形兜住，不引入轮询通道。
+     *
+     * 用尽之后不能再无限停在"正在建立相册索引…"：那是一条没有任何出口的加载态。改成
+     * 清掉 warming 与定时器、置 `_indexMissing`，由 `showAlbums` 渲染"点顶栏「刷新」
+     * 重试"的可行动文案 —— 刷新按钮走的就是统一刷新的同步链路。
+     */
+    _scheduleWarmingRetry() {
+        if (this._warmingTimer) return;
+        if (this._warmingTries >= IV_WARMING_MAX_TRIES) {
+            this.albumsWarming = false;
+            this._indexMissing = true;
+            if (this.mode !== 'images') this.showAlbums();
+            return;
+        }
+        this._warmingTries += 1;
+        this._warmingTimer = setTimeout(() => {
+            this._warmingTimer = null;
+            this.loadAlbums();
+        }, 3000);
     },
 
     showAlbums() {
@@ -80,6 +127,26 @@ Object.assign(ImageViewer.prototype, {
         } else {
             this._chromeTitle = '全部相册';
             this._chromeSub = keyword ? `搜索 “${this.searchQuery}”` : `${albums.length} 个相册`;
+        }
+
+        if (!albums.length && this.albumsWarming) {
+            // 目录索引还没建立（真·首次安装）：显示加载态而不是空态。空态在首次安装
+            // 期间会被读成"数据丢了"，而这一刻实际上是后端在后台建立索引。
+            this._chromeSub = '正在建立索引…';
+            content.innerHTML = '<div class="loading">正在建立相册索引…</div>';
+            this._updateStats();
+            this._pushChrome();
+            return;
+        }
+
+        if (!albums.length && this._indexMissing) {
+            // 重试用尽仍未建立索引：给出可行动文案，而不是留在没有出口的加载态。
+            this._chromeSub = '索引尚未建立';
+            content.innerHTML = this._emptyHtml(
+                'icon:images', '索引尚未建立', '点顶栏「刷新」重试');
+            this._updateStats();
+            this._pushChrome();
+            return;
         }
 
         if (!albums.length) {

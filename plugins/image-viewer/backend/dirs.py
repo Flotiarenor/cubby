@@ -1,272 +1,207 @@
-"""全树目录枚举与它的落盘快照。
+"""目录事实的读取面（薄壳）。
 
-为什么值得单独一个组件：相册索引按目录名索引，回答不了"有没有新增目录"，而那份答案
-只能靠 `os.walk` 拿 —— 机械盘上 9167 个目录实测 6-23s。所以目录集合被当成一份独立
-的、可落盘复用的快照：进程内用缓存，跨进程用 `dirs_index.json`，两者都靠"根集合一致
-+ 各根 mtime 未变 + 距那次走盘不超过 TTL"三条判据决定能不能复用。
+目录集合的唯一持有者是壳的 `shell/backend/dirs.py`（`DirIndex`）：它由 `FreshnessEngine`
+持有，并按约定只暴露 `snapshot()` / `mark_stale()` / `invalidate(paths)` 三个委托。本组件
+因此只剩三件职责：
 
-三条缺一不可（缺任何一条都会给出**错**的目录集合）：
+1. **形状转换**：把引擎快照的 `{目录键: {'mtime': …, 'children': …}}` 转成相册树构建
+   （`tree.AlbumTreeBuilder.build`）需要的 `{虚拟路径: mtime}`。`mtime == 0` 表示"这一行
+   是合成的、还没有可信指纹"，构建时该项目录必然被当成"变了"重扫，这正是想要的。
+2. **两套根的区分**：核对与展开用 `paths.freshness_roots()`（配置里的全部根，含暂时
+   不可达者），`/file` 允许根、`is_safe` 与展示集合用 `paths.roots()`（只含当前存在的
+   根）。本组件只读这份口径，不自己算命名空间。
+3. **诊断投影**：`diagnose()` 的字段名是既有契约（用例与真实浏览器冒烟都读它），值改从
+   引擎投影；字段一个都不删，语义变化写在各自的注释里。
 
-* **根集合一致**（含路径本身）：索引/快照可能是别的图库或别的根集合留下的，只看
-  mtime 会把"换了个库"当成"没变"；
-* **各根 mtime 未变**：根内增删顶层条目会改根 mtime，落盘时记下、读回时比对；
-* 距**那次走盘**不超过 `dirs_ttl`：落盘时记 `walked_at`，重启后从它算起，而不是从
-  读盘时刻重新计时。
+**删掉的判据**（都收进了共享原语，同一条口径只该有一处实现）：落盘 `dirs_index.json`、
+`dirs_ttl` 与 TTL 判据、`os.walk` 全树枚举、根 mtime 指纹比对、预热线程。磁盘上遗留的
+`dirs_index.json` **不再读取，也不主动删除**：它只是死文件，删它属于维护动作，不该出现在
+启动路径上（缓存目录里还有别的东西，顺手删文件是另一类风险）。
 
-目录的增删由统一刷新基建的目录集合信号与校验负责发现：它们一发现就作废本快照，因此
-常规浏览不会每 30 秒重走一次全树。
-
-状态自持：快照、时间戳、根指纹、锁、诊断计数都在这里。
+**这里没有走盘的入口**：`list_albums` 只用内存里的目录集合（引擎视图，或插件自己的条目
+集合）重建相册树；目录集合的更新由壳的被动同步在后台完成，插件不参与。
 """
 
 import logging
-import os
 import threading
-import time
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
-
-from shell.backend.json_cache import read_cached_json, write_cached_json
+from typing import Any, Callable, Dict, Optional, Tuple
 
 log = logging.getLogger(__name__)
 
 
 class DirSnapshot:
-    """全部根目录的目录集合快照（虚拟路径 → 目录 mtime）。"""
+    """目录集合的读取面：引擎视图 → `{虚拟路径: mtime}`，并给出"是否陈旧"。"""
 
-    def __init__(self, paths: Any, limits: Any) -> None:
+    def __init__(self, paths: Any, engine_provider: Callable[[], Optional[Any]]) -> None:
         self._paths = paths
-        self._ttl = limits.dirs_ttl
-        self._version = limits.album_cache_version
-        self._lock = threading.Lock()
-        self._dirs: Optional[Dict[str, float]] = None
-        self._cached_at = 0.0
-        self._roots_fp: Optional[tuple] = None
-        self._root_paths: Optional[Tuple[str, ...]] = None
-        self._prewarm_thread: Optional[threading.Thread] = None
-        # 诊断计数（`diagnose()`）：全树走盘发生了几次、各花多久
-        self._walk_count = 0
-        self._walk_ms = 0.0
-        self._restore()
+        #: 现取引擎（`FreshnessProvider.engine`）：引擎可能是懒创建的，构造顺序上也可能
+        #: 晚于本组件，所以这里只存一个可调用对象，不存引擎本身。
+        self._engine_provider = engine_provider
+        # 视图转换的缓存：10278 个目录转一遍是毫秒级，但 `list_albums`、`diagnose` 都会问，
+        # 每次重转没有必要。按**引擎快照里的 dirs 字典身份**缓存，引擎换视图就自动失效。
+        self._cached_dirs: Optional[Dict[str, Any]] = None
+        self._cached_view: Optional[Dict[str, float]] = None
+        self._cached_stale = True
+        self._cached_walked_at = 0.0
 
-    # ===== 落盘快照 =====
+    # ===== 读取 =====
 
-    def _load(self) -> Optional[Tuple[Dict[str, float], float]]:
-        """读取落盘的全树目录快照，返回 (目录集合, 走盘时刻)；不可复用时返回 None。
-
-        走盘时刻取自**落盘那一刻**，不是读盘时刻：否则每次启动都会把一份可能已经放了
-        很久的快照当成刚走完的，TTL 变成"重启后再信 10 分钟"。落盘时还记下各根的虚拟
-        前缀与 mtime，根内顶层增删会改根 mtime，读到不一致就整份作废 —— 重启后不必
-        等 TTL。
-        """
-        payload = read_cached_json(
-            self._paths.dirs_cache_file, version=self._version,
-            fingerprint={'roots': [str(path) for path in self._paths.roots()]})
-        if payload is None:
-            return None
-        dirs = payload.get('dirs')
-        if not isinstance(dirs, dict) or not dirs:
-            return None
-        walked_at = payload.get('walked_at')
-        if not isinstance(walked_at, (int, float)) or walked_at <= 0:
-            return None
-        saved_roots = payload.get('roots_mtime')
-        if not isinstance(saved_roots, dict) or saved_roots != self.roots_mtime():
-            return None
-        return ({str(key): float(value or 0.0) for key, value in dirs.items()},
-                float(walked_at))
-
-    def _restore(self) -> None:
-        """进程启动时把落盘快照读回来：有了它，"打开相册页"不必等任何走盘。"""
-        loaded = self._load()
-        if loaded is None:
-            return
-        dirs, walked_at = loaded
-        self._dirs = dirs
-        # 复用判据的起点是那次走盘，而不是本次启动
-        self._cached_at = walked_at
-        self._roots_fp = self.roots_fingerprint()
-        self._root_paths = tuple(str(path) for path in self._paths.roots())
-
-    def _save(self) -> None:
-        """把全树目录快照落盘（原子写）。
-
-        为什么值得单独存一份：重启时直接读文件即可 —— "打开相册页"不再需要等待任何
-        走盘（实测读快照 0.08s，重走 6-23s）。走盘时刻与各根 mtime 一起落盘，读回时
-        才能判断这份快照是否仍然可信。
-        """
-        # 缓存目录已经不在了就别再写：进程正在退出 / 数据根被换掉 / 测试清理临时目录
-        # 时，这一笔会把刚删掉的目录重新创建出来（Windows 上 rmtree 会因此报 145）。
-        if not self._paths.cache_dir.is_dir():
-            return
-        if not write_cached_json(
-                self._paths.dirs_cache_file,
-                {'dirs': self._dirs or {},
-                 'walked_at': self._cached_at,
-                 'roots_mtime': self.roots_mtime()},
-                version=self._version,
-                fingerprint={'roots': list(self._root_paths or ())}):
-            log.error('[ImageViewer] 保存目录索引失败: %s', self._paths.dirs_cache_file)
-
-    def record(self, dirs: Dict[str, float]) -> None:
-        """把一趟走盘的结果记为当前快照并落盘。"""
-        self._dirs = dirs
-        self._roots_fp = self.roots_fingerprint()
-        self._root_paths = tuple(str(path) for path in self._paths.roots())
-        self._cached_at = time.time()
-        self._save()
-
-    # ===== 复用判据 =====
-
-    def roots_fingerprint(self) -> tuple:
-        """根集合指纹：(虚拟前缀, mtime)。前缀变化 = 换了根/命名空间 token 变了。"""
-        marks = []
-        for root in self._paths.roots():
-            try:
-                marks.append((self._paths.virtual_path(root, ''), root.stat().st_mtime))
-            except OSError:
-                marks.append((self._paths.virtual_path(root, ''), None))
-        return tuple(marks)
-
-    def roots_mtime(self) -> Dict[str, Optional[float]]:
-        """各根的 mtime（键是虚拟前缀），供落盘快照与当前磁盘比对。"""
-        return {prefix: (None if mtime is None else float(mtime))
-                for prefix, mtime in self.roots_fingerprint()}
-
-    def snapshot(self, now: float) -> Optional[Dict[str, float]]:
-        """可复用的全树目录快照；不可复用返回 None（判据见模块 docstring）。"""
-        if self._dirs is None or self._roots_fp is None:
-            return None
-        if self._root_paths != tuple(str(path) for path in self._paths.roots()):
-            return None
-        if self._roots_fp != self.roots_fingerprint():
-            return None
-        if (now - self._cached_at) > self._ttl:
-            return None
-        return self._dirs
-
-    def ensure(self) -> Dict[str, float]:
-        """取目录集合：命中快照就用它，否则当场走一趟（唯一会等走盘的路径）。"""
-        now = time.time()
-        cached = self.snapshot(now)
-        if cached is not None:
-            return cached
-        # 拿锁**走**（而不是"等飞着的那趟再复用它的结果"）：本函数被调用就说明快照
-        # 不可用（刚被作废 / 换过根 / 已过期），复用只会把刚作废的旧结果填回去。
-        # 持锁还有个好处：机械盘上避免两趟并发走盘互相抢磁头（实测 6s 被拖到 13s），
-        # 后来的调用者在这趟结束后直接命中它写下的快照。
-        with self._lock:
-            cached = self.snapshot(time.time())
-            if cached is not None:
-                return cached
-            dirs = self.walk()
-            self.record(dirs)
-            return dirs
-
-    # ===== 走盘 =====
-
-    def walk(self) -> Dict[str, float]:
-        """真正走盘的全树目录枚举（缓存未命中分支），顺带记诊断计数。"""
-        started = time.perf_counter()
+    def _engine(self) -> Optional[Any]:
         try:
-            return self._walk()
-        finally:
-            self._walk_count += 1
-            self._walk_ms += (time.perf_counter() - started) * 1000
-            log.info('[ImageViewer] 全树目录枚举 #%s 完成，累计 %.0fms',
-                     self._walk_count, self._walk_ms)
+            return self._engine_provider()
+        except Exception as exc:                 # 引擎不可用 = 没有目录事实，不是错误路径
+            log.debug('[ImageViewer] 取刷新引擎失败: %s', exc)
+            return None
 
-    def _walk(self) -> Dict[str, float]:
-        """遍历全部根目录树，返回 {虚拟路径: 目录 mtime}。
+    def resolve(self) -> Tuple[Optional[Dict[str, float]], bool]:
+        """(目录集合, 是否陈旧)；目录集合为 `None` 表示**没有任何目录事实可用**。
 
-        第一根的键保持相对路径（与既有相册索引缓存、收藏路径一致），第二根起加
-        `__<命名空间>` 前缀；空字符串键是整棵相册树的合成根节点。
+        `陈旧` 为真表示这份集合还没被本轮核对确认过（引擎的 `walked_at` 为 0）：相册树
+        照常能建，但调用方要把 `stale` 透给前端，让"刚换根 / 目录可能变了"这件事可见。
         """
-        dirs: Dict[str, float] = {}
-        newest = 0.0
-        for root in self._paths.roots():
-            try:
-                newest = max(newest, root.stat().st_mtime)
-            except OSError:
+        engine = self._engine()
+        if engine is None:
+            return None, True
+        try:
+            snapshot = engine.snapshot()
+        except Exception as exc:
+            log.warning('[ImageViewer] 读取目录快照失败: %s', exc)
+            return None, True
+        if not snapshot:
+            return None, True
+        dirs = snapshot.get('dirs') or {}
+        if not dirs:
+            return None, True
+        walked_at = float(snapshot.get('walked_at') or 0.0)
+        stale = walked_at <= 0
+        # 缓存键必须带上 `walked_at`：核对成功只更新这个时间戳，`dirs` 字典本身没换。
+        # 只比字典身份会把"刚核对完"的一帧永久缓存成 stale=True。
+        if dirs is self._cached_dirs and self._cached_view is not None \
+                and walked_at == self._cached_walked_at:
+            return self._cached_view, self._cached_stale
+        view: Dict[str, float] = {}
+        for key, record in dirs.items():
+            if not isinstance(record, dict):
                 continue
-            # 额外根目录的顶层是虚拟命名空间节点，本身不在磁盘上，单独补一条：
-            # 相册索引靠它合成"子目录网格"用的容器条目
-            if not self._paths.is_primary(root):
-                dirs[self._paths.virtual_path(root, '')] = root.stat().st_mtime
-            for current, dir_names, _files in os.walk(root):
-                dir_names[:] = [name for name in dir_names
-                                if not name.startswith('.') and name != '.cache']
-                current_path = Path(current)
-                if current_path == root:
-                    continue
-                try:
-                    rel = self._paths.virtual_path(
-                        root, current_path.relative_to(root).as_posix())
-                    dirs[rel] = current_path.stat().st_mtime
-                except (OSError, ValueError):
-                    continue
-        dirs[''] = newest
-        return dirs
+            try:
+                view[str(key)] = float(record.get('mtime') or 0.0)
+            except (TypeError, ValueError):
+                continue
+        if not view:
+            return None, True
+        self._cached_dirs = dirs
+        self._cached_view = view
+        self._cached_stale = stale
+        self._cached_walked_at = walked_at
+        return view, stale
+
+    def view(self) -> Optional[Dict[str, float]]:
+        """目录集合 `{虚拟路径: mtime}`；没有任何目录事实时返回 `None`。"""
+        return self.resolve()[0]
+
+    def stale(self) -> bool:
+        """目录集合是否尚未被本轮核对确认（没有目录事实时同样为真）。"""
+        return self.resolve()[1]
+
+    # ===== 失效 =====
+
+    def mark_stale(self) -> None:
+        """把目录事实标脏：保留集合，让 `list_albums` 以 `stale=True` 出图。
+
+        换根 / 额外根增删 / 排序规则变化时调用。真正的核对由下一趟被动同步做 —— 这里
+        **不**触发任何走盘，那条路径属于引擎。
+        """
+        engine = self._engine()
+        if engine is None:
+            return
+        try:
+            engine.mark_stale()
+        except Exception as exc:
+            log.warning('[ImageViewer] 标记目录索引陈旧失败: %s', exc)
 
     # ===== 预热 =====
 
     def prewarm(self) -> None:
-        """后台先把全树目录枚举跑好（可选，`_resolved_config['dirs_prewarm'] = True`）。
+        """后台预热目录索引：把"首次读 `freshness.db`"藏到用户点开相册页之前。
 
-        常规情况不需要它：目录快照已经落盘，启动时读回来就能直接出结果。它只对"还没有
-        快照"的场景有用 —— 例如换了数据根，第一趟怎么都要走，不如挪到后台。语义上它只
-        补缓存，不影响正确性。
+        为什么值得：`DirIndex.snapshot()` 首次调用要读 `dirs` + `dir_children` 两张表
+        （真实库实测 50–60 ms），本组件的形状转换还要 10–20 ms；这段成本落在
+        `list_albums` 首屏上就是肉眼可见的一顿。插件加载发生在应用启动时、用户真正点开
+        相册页之前，提前做掉即可（真实库实测首屏 163 ms → 94 ms）。
+
+        守卫：只在指纹库**已存在**时预热。`DirIndex.snapshot()` 会经由 `store.connect()`
+        建库建表，对一个从未用过目录索引的插件预热等于凭空给它造一个空库。
+
+        失败不影响任何功能：下一次调用自己重读，最差只是没省下这几十毫秒。
         """
-        if self._prewarm_thread is not None and self._prewarm_thread.is_alive():
+        engine = self._engine()
+        if engine is None:
             return
-        self._prewarm_thread = threading.Thread(
-            target=self._prewarm_worker, name='image-viewer-dirs-prewarm', daemon=True)
-        self._prewarm_thread.start()
-
-    def _prewarm_worker(self) -> None:
         try:
-            dirs = self.walk()
-        except Exception as exc:                       # 只是"提前算"，失败不影响正事
-            log.warning('[ImageViewer] 相册目录预热失败: %s', exc)
+            if not engine.store.db_path.exists():
+                return
+        except OSError:
             return
-        with self._lock:
-            self.record(dirs)
+        threading.Thread(target=self._prewarm_worker, args=(engine,),
+                         name='image-viewer-dir-index-prewarm', daemon=True).start()
 
-    # ===== 生命周期与诊断 =====
+    def _prewarm_worker(self, engine: Any) -> None:
+        """预热的实际工作：读一次引擎快照，再把形状转换做掉（都进本组件的缓存）。"""
+        try:
+            engine.snapshot()
+            self.view()
+        except Exception as exc:
+            log.debug('[ImageViewer] 目录索引预热失败（不影响功能）: %s', exc)
 
-    def reset(self) -> None:
-        """丢弃快照并删掉落盘的那份（换根、目录变动、校验、重建时调用）。"""
-        self._dirs = None
-        self._roots_fp = None
-        self._root_paths = None
-        self._cached_at = 0.0
-        with self._lock:
+    # ===== 诊断 =====
+
+    def _last_pass(self, engine: Optional[Any]) -> Dict[str, Any]:
+        """引擎最近一趟核对 / 展开的规模；引擎不可用时给空字典（只读内存，不走盘）。"""
+        if engine is None:
+            return {}
+        try:
+            state = engine.state()
+        except Exception:
+            return {}
+        info = state.get('last_pass') if isinstance(state, dict) else None
+        return dict(info) if isinstance(info, dict) else {}
+
+    def _roots_fingerprint(self) -> str:
+        """诊断用：配置里的根集合（含暂时不可达者）与它们的一级 mtime。"""
+        marks = []
+        for root in self._paths.freshness_roots():
             try:
-                if self._paths.dirs_cache_file.exists():
-                    self._paths.dirs_cache_file.unlink()
-            except OSError as exc:
-                log.warning('[ImageViewer] 删除目录索引失败: %s', exc)
-
-    @property
-    def entries(self) -> int:
-        """诊断用：当前快照的目录条目数。"""
-        return len(self._dirs or {})
-
-    @property
-    def paths(self) -> List[str]:
-        """诊断用：快照对应的根路径。"""
-        return list(self._root_paths or ())
+                marks.append(f'{root}={root.stat().st_mtime}')
+            except OSError:
+                marks.append(f'{root}=unreachable')
+        return '; '.join(marks)
 
     def diagnostics(self) -> Dict[str, Any]:
-        """诊断用：走盘次数与耗时、快照可用性。"""
+        """诊断用：目录事实来自哪里、有多新，以及引擎最近一趟核对的规模。
+
+        `album_dirs_walk_count` / `album_dirs_walk_ms` 是**既有字段名**，保留它们是为了
+        不打断已有诊断消费者；本插件不再自己走盘，所以恒为 0。真正"这一趟走了多少"看
+        `dir_index_last_pass`（引擎投影：`statted` / `expanded` / `namespaces` / `walked_at`）。
+        """
+        engine = self._engine()
+        view, stale = self.resolve()
+        walked_at = 0.0
+        if engine is not None:
+            try:
+                snapshot = engine.snapshot() or {}
+                walked_at = float(snapshot.get('walked_at') or 0.0)
+            except Exception:
+                walked_at = 0.0
         return {
-            'dirs_cache_file': str(self._paths.dirs_cache_file),
-            'dirs_cache_file_exists': self._paths.dirs_cache_file.exists(),
-            'dirs_cache_entries': self.entries,
-            'dirs_snapshot_usable': self.snapshot(time.time()) is not None,
-            'dirs_walked_at': round(self._cached_at, 3),
-            'roots_fingerprint': repr(self.roots_fingerprint()),
-            'dirs_paths': self.paths,
-            'album_dirs_walk_count': self._walk_count,
-            'album_dirs_walk_ms': round(self._walk_ms, 1),
+            'dirs_cache_entries': len(view or {}),
+            'dirs_snapshot_usable': view is not None and not stale,
+            'dirs_snapshot_stale': bool(view is not None and stale),
+            'dirs_snapshot_absent': view is None,
+            'dirs_walked_at': round(walked_at, 3),
+            'dirs_paths': [str(root) for root in self._paths.freshness_roots()],
+            'roots_fingerprint': self._roots_fingerprint(),
+            'album_dirs_walk_count': 0,
+            'album_dirs_walk_ms': 0.0,
+            'dir_index_engine': engine is not None,
+            'dir_index_last_pass': self._last_pass(engine),
         }

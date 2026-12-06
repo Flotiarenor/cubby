@@ -33,6 +33,7 @@ from PIL import Image
 from shell.backend.auth import TOKEN_HEADER, get_or_create_token
 from shell.backend.file_server import create_app
 from shell.backend.media_catalog import DRIVES_SENTINEL, list_system_roots
+from tests.harness.image_viewer import seed_dir_index
 
 
 def _has_network_drive() -> bool:
@@ -160,6 +161,7 @@ class ImageViewerMultiRootTestCase(unittest.TestCase):
             module.ImageViewerPlugin._resolved_config = original
         if with_store:
             plugin._settings_store = SettingsStore(str(self.settings_dir))
+        seed_dir_index(plugin)
         return plugin
 
     def _multi(self, **extra):

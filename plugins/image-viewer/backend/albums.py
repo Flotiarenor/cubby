@@ -46,22 +46,33 @@ class AlbumIndex:
     # ===== 生命周期 =====
 
     def reset_index(self) -> None:
-        """丢掉整个相册索引（换根、全量重建、校验重建时用）。"""
+        """丢掉整个相册索引（换根、全量重建、校验重建时用）。
+
+        条目**整体作废**，所以落盘的那份也一起删：留着它只会让重启后读到一份没有意义的
+        旧条目（目录集合已经换过了）。
+        """
         self._generation += 1
         self._entries.clear()
         self._cached = None
         self._cached_at = 0.0
+        self._drop_index_file()
 
     def invalidate(self, keep_snapshot: bool = False) -> None:
         """让下一次 `list_albums` 强制重算（刷新/重建/相册配置变更时调用）。
 
-        `keep_snapshot=False`（默认）连目录快照一起作废：调用点都是"目录集合可能变了"
-        或"有已知的整份变化"（改根目录、删除/移动、校验、重建），此时重走一次目录
-        枚举正是需要的，落盘的那份快照一并删掉，否则下次启动又会读到它。
+        `keep_snapshot=True`：目录集合没变（条目级失效、纯 restamp 批次、以及调用点自己
+        刚刚核对过目录集合的那几处），只丢内存缓存 —— 下一次重建时未变的目录仍按 mtime
+        命中，不重扫。
 
-        `keep_snapshot=True` 只丢条目级缓存与落盘索引：被动同步已经按"变化的目录 +
-        祖先"精确丢过条目，目录集合本身没变，保住快照就不必重走全树；目录集合真变了
-        由引擎的目录集合钩子单独调一次完整作废。
+        `keep_snapshot=False`（默认）：目录集合**可能**变了（改根、删除 / 移动、下载器
+        落盘），额外把目录事实标脏（`DirSnapshot.mark_stale`）。注意标脏只影响"这份集合
+        是否已被本轮核对确认过"，不会触发任何走盘：真正的新增 / 消失目录由壳的被动同步
+        在后台核对，本插件不参与全树枚举。
+
+        **不删落盘的 `albums_index.json`**（除非 `reset_index`）。条目是按目录 mtime 与
+        pixiv 标记逐条校验的，留着它只会命中没变的目录；删掉反而把"改一个目录 → 重启"
+        变成首屏重扫全量（真实库实测 28706 ms / 重扫 10278 个目录）。落盘索引的删除权
+        只属于 `reset_index`（条目整体作废的那一处）。
 
         顺带作废路径组件的根集合缓存：命名空间 token 要避开第一根的一级子目录名，
         目录集合变了 token 可能跟着变，否则缩略图库的键会与新 token 对不上。
@@ -70,8 +81,7 @@ class AlbumIndex:
         self._cached = None
         self._cached_at = 0.0
         if not keep_snapshot:
-            self._snapshot.reset()
-        self._drop_index_file()
+            self._snapshot.mark_stale()
         self._paths.invalidate()
 
     # ===== 落盘 =====
@@ -122,19 +132,21 @@ class AlbumIndex:
     # ===== 相册树 =====
 
     def list_albums(self) -> Dict:
-        """相册列表：**有目录快照就用它，没有才走盘**。
+        """相册列表：**只读内存里的目录集合，不走盘**。
 
-        走盘（全树 os.walk）在机械盘图库上实测 6-23s，而它换来的只是"有哪些目录 +
-        各自 mtime"。所以策略是：
+        四种状态（优先级从高到低）：
 
-        - 进程内有结果 → 直接返回（TTL 内）；
-        - 有全树目录快照（本进程走过盘，或启动时从 `dirs_index.json` 读回来的）→
-          用它重建，**纯内存**，不碰磁盘；
-        - 没有快照（首次运行 / 刚被作废 / 换过根）→ 当场走一趟再重建。这是唯一会
-          等走盘的路径，而它只在"确实有变化"（被动同步作废、校验、删除移动）时出现。
+        1. 引擎有目录集合、且本轮已核对过 → 用它建树，`stale=False`；
+        2. 引擎有目录集合、但被标脏（换根、目录集合信号） → 仍用它建树，`stale=True`；
+        3. 引擎没有目录事实（首次运行、刚升级、刚换根、或引擎不可用），但落盘
+           `albums_index.json` 里有条目 → **用条目集合成目录集合**建树，
+           `stale=True, warming=False`。条目自带 `path` 与 `mtime`，条目集本身就是一份
+           目录集合；这条是"升级 / 换根之后不该出现加载态"的落点。
+        4. 连条目都没有（真·首次安装） → `warming=True` 与空列表，前端显示
+           "正在建立相册索引…"，等壳的被动同步建好索引后由既有刷新链路重载。
 
-        实测：正常启动进相册页 0.08-0.15s（读落盘快照）；只有"索引刚被作废"那一帧
-        要等走盘。
+        四个分支都**不在请求线程里枚举目录树**：全树枚举只在共享原语的首次建立时发生，
+        由壳的后台同步驱动。
         """
         now = time.time()
         self._calls += 1
@@ -149,7 +161,10 @@ class AlbumIndex:
 
             tick = time.perf_counter()
             if self._cached is not None and (now - self._cached_at) < self._ttl:
-                return {**self._cached, 'cached': True}
+                # `stale` 每次现读：核对的"可信时刻"可以在两次调用之间被更新或被标脏，
+                # 而相册树本身没变（不进失效链路），缓存下来的标志会一直说谎。
+                return {**self._cached, 'cached': True,
+                        'stale': self._snapshot.stale()}
             tick = mark('ttl_check', tick)
 
             if self._config.prune():
@@ -157,14 +172,19 @@ class AlbumIndex:
                 self._entries.clear()
             tick = mark('prune_marks', tick)
 
-            dirs = self._snapshot.snapshot(now)
-            tick = mark('dirs_snapshot', tick)
+            dirs, stale = self._snapshot.resolve()
             if dirs is None:
-                # 没有可用快照：当场走一趟（唯一会等走盘的路径）
-                dirs = self._snapshot.ensure()
-            tick = mark('dirs_resolve', tick)
+                dirs = self._dirs_from_entries()
+                if dirs is None:
+                    # 真·首次安装：不建树、不走盘、也不缓存 —— 下一次请求立刻重试，
+                    # 索引建好后由既有刷新链路把相册树带回来。
+                    stages['warming'] = 1.0
+                    return {'albums': [], 'config': self._config.data, 'changed': 0,
+                            'stale': True, 'warming': True}
+                stale = True
+            tick = mark('dirs_snapshot', tick)
 
-            result = self._finish(dirs, now)
+            result = self._finish(dirs, now, stale)
             mark('finish_albums', tick)
             stages['build_scan_count'] = float(self._last_build_scans)
             stages['build_changed'] = float(self._last_build_changed)
@@ -172,8 +192,27 @@ class AlbumIndex:
         finally:
             self._last_ms = (time.perf_counter() - started) * 1000
 
-    def _finish(self, dirs: dict, now: float) -> Dict:
-        """跑 `_build` 并落缓存（`list_albums` 的两条分支共用）。
+    def _dirs_from_entries(self) -> Optional[Dict[str, float]]:
+        """把条目集合成目录集合（状态 3）：`{虚拟路径: mtime}`；没有条目返回 `None`。
+
+        每个条目都带 `path`（虚拟路径）与 `mtime`（目录自身的 mtime），所以条目集**就是**
+        一份目录集合 —— 这条路径不需要任何磁盘读，也不需要引擎先把目录行建好。
+        """
+        entries = self._entries.entries
+        if not entries:
+            return None
+        dirs: Dict[str, float] = {}
+        for key, record in entries.items():
+            if not isinstance(record, dict):
+                continue
+            try:
+                dirs[str(key)] = float(record.get('mtime') or 0.0)
+            except (TypeError, ValueError):
+                continue
+        return dirs or None
+
+    def _finish(self, dirs: dict, now: float, stale: bool) -> Dict:
+        """跑 `_build` 并落缓存（四条状态分支共用）。
 
         取条目与回写之间不放锁：加锁会让同步线程阻塞在一次目录枚举上。代价是这段里
         可能被 `invalidate()` / `reset_index()` 打断 —— 那时代次已经变了，本次算出的
@@ -189,7 +228,8 @@ class AlbumIndex:
         build_ms = (time.perf_counter() - started) * 1000
         self._last_build_scans = self._entries.misses
         self._last_build_changed = changed
-        result = {'albums': albums, 'config': self._config.data, 'changed': changed}
+        result = {'albums': albums, 'config': self._config.data, 'changed': changed,
+                  'stale': bool(stale), 'warming': False}
         if generation != self._generation:
             self._stage_ms.update({'build': round(build_ms, 1), 'stale': 1.0})
             return result

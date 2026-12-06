@@ -33,6 +33,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from PIL import Image
 
 from shell.backend.settings_store import SettingsStore
+from tests.harness.image_viewer import seed_dir_index
 
 
 def _load_plugin_module():
@@ -94,6 +95,7 @@ class ImageViewerPixivCoverTestCase(unittest.TestCase):
             module.ImageViewerPlugin._resolved_config = original
         if with_store:
             plugin._settings_store = SettingsStore(str(self.settings_dir))
+        seed_dir_index(plugin)
         return plugin
 
     def _covers(self, config: dict) -> dict:

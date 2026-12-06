@@ -39,6 +39,8 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from PIL import Image
 
+from tests.harness.image_viewer import seed_dir_index
+
 
 def _load_plugin_module():
     main_path = PROJECT_ROOT / 'plugins' / 'image-viewer' / 'backend' / 'main.py'
@@ -81,10 +83,12 @@ class RecentImagesTests(unittest.TestCase):
         if manga_root is not None:
             config['manga_root'] = str(manga_root)
         self.module.ImageViewerPlugin._resolved_config = config
-        return self.module.ImageViewerPlugin(
+        plugin = self.module.ImageViewerPlugin(
             {'name': 'image-viewer'},
             {'directories': {'data_root': str(self.root)}},
         )
+        seed_dir_index(plugin)
+        return plugin
 
     # ---------- 分组：一个作品一张卡 ----------
 
@@ -513,6 +517,7 @@ class RecentImagesTests(unittest.TestCase):
             {'name': 'image-viewer'},
             {'directories': {'data_root': str(main_root)}},
         )
+        seed_dir_index(plugin)
 
         data = plugin.recent.list_recent_images(1, 40)
 

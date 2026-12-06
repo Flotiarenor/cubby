@@ -36,6 +36,8 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from PIL import Image
 
+from tests.harness.image_viewer import seed_dir_index
+
 
 def _load_plugin_module():
     main_path = PROJECT_ROOT / 'plugins' / 'image-viewer' / 'backend' / 'main.py'
@@ -101,10 +103,12 @@ class ImageViewerPixivFuzzyTestCase(unittest.TestCase):
         original = getattr(module.ImageViewerPlugin, '_resolved_config', None)
         module.ImageViewerPlugin._resolved_config = config
         try:
-            return module.ImageViewerPlugin(
+            plugin = module.ImageViewerPlugin(
                 {'name': 'image-viewer'},
                 {'directories': {'data_root': str(self.root)}},
             )
+            seed_dir_index(plugin)
+            return plugin
         finally:
             module.ImageViewerPlugin._resolved_config = original
 
