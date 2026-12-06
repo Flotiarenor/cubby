@@ -744,26 +744,57 @@ class FreshnessStore:
         with conn:
             conn.executemany('DELETE FROM dir_children WHERE parent_key = ?', rows)
 
-    def ensure_dir_index(self, conn: sqlite3.Connection, version: int) -> bool:
-        """目录索引的 schema 版本不符时整份清空重建，返回是否发生过重建。
+    def ensure_dir_index(self, conn: sqlite3.Connection, version: int, *,
+                         namespace_prefixes: Optional[Sequence[str]] = None) -> bool:
+        """目录索引的 schema 版本检查与迁移；返回是否做过**整份重建**。
 
-        清的是**目录事实与条目指纹**：`dir_children` → `dirs` → `entries` →
+        四条判据，顺序即优先级：
+
+        1. `meta.dir_index_version` 与 `version` 相同 → 什么都不做，返回 False。
+        2. **marker 缺失、`dirs` 有行**（存量安装升级）→ 从既有目录键**就地反推**
+           `dir_children`，与写 marker 同一事务，`entries` 原样保留。返回 False：
+           子表是纯派生数据，能从 `dirs` 反推出来，没有理由让用户等一次全树重扫
+           （实测 12 MB 的库第一次同步要 2–3 分钟，日志表现是"schema 升级：整份重建"）。
+           `namespace_prefixes is None`（前缀不确定）时**跳过反推、不写 marker**，
+           下一趟重试 —— 不确定时宁可不动，也不能把错行写进库再盖章。
+           **默认值就是 None（fail-closed）**：`DirIndex` 自己在 `_ensure_schema` 里也会
+           调本方法，而它拿不到根来源；默认给 `()` 会让那次调用带着"没有命名空间"的
+           错误假设去反推并盖章，把错行永久写进库。真的没有命名空间时由调用方显式
+           传 `()`（单根库就是这种情况）。
+        3. marker 缺失、两张表都空（全新库）→ 只盖版本章，返回 False。返回 False 才不会
+           让调用方给新装用户打一条不存在的升级日志。
+        4. marker 缺失但 `dirs` 空、`entries` 有行（半状态），或 marker 存在且与当前版本
+           不同（真的 schema 形状变化，无法反推）→ 整份清空重建，返回 True。
+
+        整份重建清的是**目录事实与条目指纹**：`dir_children` → `dirs` → `entries` →
         `meta.content_version` / `meta.verify_cursor`。`entries` 必须一起清 —— 留下
         "有 entries、无 dirs"的行会让 `entry_prefix_pairs` 的 LEFT JOIN 读到空前缀，
         额外根下的条目归属就错了。`meta.key_layout` **保留**（它是另一条迁移线的章）。
 
-        调用点在 `sync` / `verify` 取 `known` 之前，与 `_ensure_key_layout` 并列。
+        调用点在 `sync` / `verify` 取 `known` 之前，与 `_ensure_key_layout` 并列；
         返回 True 时那一趟会走 `walk_full()` 重新建立目录索引。
         """
         marker = self.meta_get(conn, 'dir_index_version')
         if marker is not None and str(marker).strip() == str(int(version)):
             return False
         counts = self.counts(conn)
-        if marker is None and not (counts['entries'] or counts['dirs']):
-            # 全新库：没有可清的东西，不算"重建"，只盖版本章。返回 False 才不会让
-            # 调用方给新装用户打一条"schema 升级：指纹库整份重建"的假日志。
+        if marker is None and counts['dirs']:
+            if namespace_prefixes is None:
+                # 前缀未知（根来源求值失败）：**放弃**本次反推。反推把 `__<token>` 挂到
+                # 合成根下，而 marker 一旦写上，那批错行就被永久固化，直到下一次展开合成
+                # 根才以"额外根判消失 + prune 掉派生数据"的形式延迟现身。
+                # 不能返回 True：那是把一次瞬时失败放大成 2–3 分钟的全量重建。
+                log.warning('freshness: 根来源求值失败，跳过本次目录子表反推（下一趟重试）')
+                return False
+            self._derive_children(conn, version,
+                                  namespace_prefixes=namespace_prefixes)
+            return False
+        if marker is None and not counts['entries']:
             self.meta_set(conn, 'dir_index_version', str(int(version)))
             return False
+        if marker is None:
+            log.warning('freshness: 目录索引缺 marker 但只剩 %d 条条目行，按半状态整份重建',
+                        counts['entries'])
         with conn:
             conn.execute('DELETE FROM dir_children')
             conn.execute('DELETE FROM dirs')
@@ -772,6 +803,57 @@ class FreshnessStore:
             conn.execute('INSERT OR REPLACE INTO meta(key, value) VALUES (?,?)',
                          ('dir_index_version', str(int(version))))
         return True
+
+    def _derive_children(self, conn: sqlite3.Connection, version: int, *,
+                         namespace_prefixes: Optional[Sequence[str]] = None) -> int:
+        """从既有 `dirs` 行反推 `dir_children`（存量库升级用，不重扫磁盘）。
+
+        父键与名字就是目录键按**最后一个** `/` 切出来的两段：`a/b` → (`a`, `b`)、
+        `abc` → (``, `abc`)。根键 `''` 是虚拟的合成根，不是任何目录的子项，跳过。
+
+        **命名空间节点（`__<token>`）不挂到合成根下**：它们不是合成根的子目录，而是额外根
+        在视图里的顶层载体，`expand` 靠 `source.prefixes` 单独入队。错挂会让下一次核对
+        把"额外根"判成合成根下消失的子目录，进而 `prune` 掉插件里那份派生数据 —— 单根库
+        看不出来，多根库静默丢一次缓存。判据是"键**本身**等于某个前缀"，不是看最后一段
+        名字：`__extra_lib/album` 仍然要产生 (`__extra_lib`, `album`)。
+
+        先清后插：marker 缺失时表里的行不可能属于当前 schema（可能来自中断的展开），
+        留着会与新反推的结果混在一起。`entries` 一个都不动 —— 条目指纹与目录事实无关。
+
+        **降级是有意的**：`SELECT` 失败时返回 0 且**不写 marker**，于是每一趟都会重试同一条
+        查询；核对与展开照常工作（只是每次都多一次失败的 SELECT）。不要"顺手"在这里写
+        marker —— 那会把"没反推成功"永久固化成"已完成迁移"。
+
+        `namespace_prefixes=None`（前缀不确定）时同样**什么都不做**：不清子表、不写 marker、
+        返回 0。把 `__<token>` 错挂到合成根下的代价是"marker 写上 → 错行永久固化 → 下一次
+        展开合成根时额外根被判消失、插件的派生数据被 prune 掉"，比多跑一趟糟糕得多。
+        """
+        if namespace_prefixes is None:
+            log.warning('freshness: 前缀未知，放弃本次目录子表反推')
+            return 0
+        namespaces = {str(prefix) for prefix in namespace_prefixes if prefix}
+        try:
+            keys = [str(row[0]) for row in conn.execute('SELECT key FROM dirs').fetchall()]
+        except sqlite3.Error:
+            return 0
+        rows: List[Tuple[str, str]] = []
+        for key in keys:
+            if not key or key in namespaces:
+                continue
+            parent, _sep, name = key.rpartition('/')
+            if name:
+                rows.append((parent, name))
+        with conn:
+            conn.execute('DELETE FROM dir_children')
+            if rows:
+                conn.executemany(
+                    'INSERT OR REPLACE INTO dir_children(parent_key, name) VALUES (?,?)',
+                    rows)
+            conn.execute('INSERT OR REPLACE INTO meta(key, value) VALUES (?,?)',
+                         ('dir_index_version', str(int(version))))
+        log.info('freshness: 目录索引缺 marker，已从 %d 条目录行就地生成子表（未重建）',
+                 len(rows))
+        return len(rows)
 
     def entry_keys(self, conn: sqlite3.Connection) -> Set[str]:
         try:
@@ -967,6 +1049,18 @@ class FreshnessEngine:
             conn.close()
         return base
 
+    def _namespace_prefixes(self) -> Optional[Tuple[str, ...]]:
+        """当前根集合里命名空间节点的前缀（第一根是空串，不算）；**求值失败时返回 None**。
+
+        存量库反推子表时要用它把 `__<token>` 挑出来：那些键是额外根的顶层载体，不是
+        合成根的子目录。返回 None 而不是 `()` 是 fail-closed 的一部分 —— 空元组会让反推
+        把 `__<token>` 挂回合成根下并盖章，而那次错行之后很难再被纠正。
+        """
+        source = self._source()
+        if source is None:
+            return None
+        return tuple(str(prefix) for prefix in source.prefixes if prefix)
+
     def _last_pass(self) -> Dict[str, Any]:
         """最近一趟"核对 / 展开"的规模（`DirIndex.last_pass`）；拿不到时给空字典。
 
@@ -1138,7 +1232,9 @@ class FreshnessEngine:
             conn = self.store.connect()
             try:
                 self._ensure_key_layout(conn)
-                if self.store.ensure_dir_index(conn, DIR_INDEX_VERSION):
+                if self.store.ensure_dir_index(
+                        conn, DIR_INDEX_VERSION,
+                        namespace_prefixes=self._namespace_prefixes()):
                     log.info(f'[{self.name}] 目录索引 schema 升级：指纹库整份重建')
                 known = self.store.dirs(conn)
                 self._mark_sync_started()
@@ -1228,7 +1324,9 @@ class FreshnessEngine:
         conn = self.store.connect()
         try:
             self._ensure_key_layout(conn)
-            if self.store.ensure_dir_index(conn, DIR_INDEX_VERSION):
+            if self.store.ensure_dir_index(
+                    conn, DIR_INDEX_VERSION,
+                    namespace_prefixes=self._namespace_prefixes()):
                 log.info(f'[{self.name}] 目录索引 schema 升级：指纹库整份重建')
             known = self.store.dirs(conn)
             # 解析规则变了：逐目录在 `_pass` 里被判定为"要按新规则重算"，处理完即盖章
@@ -1619,6 +1717,14 @@ class FreshnessEngine:
             report['dirs'] = _count_physical_dirs(source, read_existing)
             report['skipped_dirs'] = 0
         else:
+            # 上一代引擎只写目录指纹、不写根集合（`meta.roots`）：存量库升级时这里空着，
+            # `verify` 会判成"根集合变了"而逼我们全树重扫 —— 可 `ensure_dir_index` 刚刚
+            # 就地反推出了子表，正是为了避免那次重扫。既有目录键与当前根集合来自同一份
+            # 配置，直接登记即可；真换了根的那些目录会在接下来的核对里被判消失并清掉。
+            snapshot = index.snapshot() or {}
+            if known and not (snapshot.get('roots') or []):
+                self.store.meta_set(conn, 'roots', index.roots_payload(source))
+                index.forget()
             cursor = str(self.store.meta_get(conn, 'verify_cursor', '') or '')
             verify_report = index.verify(scope_key=scope_key, budget=None,
                                          start=cursor or None) or {}
@@ -1650,7 +1756,16 @@ class FreshnessEngine:
                                if int(stored[4]) != version
                                and _in_scope(key, scope_key)
                                and source.prefix_of(key) not in unreachable_prefixes]
-            read_existing = sorted(set(changed) | set(restamp_targets))
+            # 每个根自己的顶层键（第一根 `''`、额外根 `__<token>`）在旧库里可能根本没有
+            # 行（早期版本不写它）。核对只能看见"库里有的行"，补进读取集合才是它拿到
+            # 行的唯一机会 —— 否则整棵根永远不被收集，子项表也就永远建不起来。
+            top_keys = [source.key_of(index, '')
+                        for index in range(len(source.roots))
+                        if (source.prefixes[index] if index < len(source.prefixes) else '')
+                        not in unreachable_prefixes]
+            read_existing = sorted(set(changed) | set(restamp_targets)
+                                   | {key for key in top_keys
+                                      if key not in known and _in_scope(key, scope_key)})
 
         plan: Dict[str, Any] = {'read': read_existing, 'files': {}, 'prefixes': prefixes,
                                 'new_dirs': [], 'vanished': [], 'vanished_truncated': 0,

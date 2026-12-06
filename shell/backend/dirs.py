@@ -559,8 +559,7 @@ class DirIndex:
                 now = time.time() if generation == self._generation else 0.0
                 if now:
                     self._store.meta_set(conn, 'walked_at', now)
-                    self._store.meta_set(conn, 'roots',
-                                         json.dumps(self._roots_of(source), ensure_ascii=False))
+                    self._store.meta_set(conn, 'roots', self.roots_payload(source))
                     self._store.meta_set(conn, 'verify_cursor', '')
             finally:
                 conn.close()
@@ -648,6 +647,16 @@ class DirIndex:
     @staticmethod
     def _roots_of(source: 'FsSource') -> List[str]:
         return [str(Path(root)) for root in source.roots]
+
+    @staticmethod
+    def roots_payload(source: 'FsSource') -> str:
+        """根集合 → `meta.roots` 的落盘字符串（**唯一**序列化口径）。
+
+        `walk_full` 与"存量库升级时就地登记根集合"两处都必须调它：两边各写一份逐字
+        相同的表达式，谁写歪一个字符，`verify` 就会把"同一份根集合"判成变了，再逼一次
+        全树枚举 —— 而那个症状是无声的，只表现为升级后第一次同步要几分钟。
+        """
+        return json.dumps(DirIndex._roots_of(source), ensure_ascii=False)
 
     @staticmethod
     def _path_of(source: 'FsSource', key: str) -> Optional[Path]:

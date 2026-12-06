@@ -812,30 +812,191 @@ class FreshnessEngineTests(unittest.TestCase):
         finally:
             conn.close()
 
-    def test_legacy_rows_without_a_marker_are_rebuilt_once(self):
-        """存量安装真正的升级路径：旧库有 `dirs` / `entries`、**没有** `dir_index_version`。
+    def test_legacy_rows_without_a_marker_derive_the_children_table(self):
+        """存量安装升级：缺 marker 但有 `dirs` 行 → 就地反推子表，**不重建、不走盘**。
 
-        这是本次改动对现有用户唯一不可逆的一次清空重建，必须由用例钉住：返回 True
-        （调用方据此打"整份重建"日志）、两张表清空、版本章写入，且第二趟不再报重建。
-        "全新空库返回 False"由 `test_fresh_store_stamps_the_index_version_without_reporting_an_upgrade` 守。
+        这是每个存量安装真正会走的那一步。旧实现把它当"schema 形状变了"整份清空，于是
+        第一趟只能 `walk_full` + 全量收集（实测 12 MB 的库要 2–3 分钟，日志表现为
+        "目录索引 schema 升级：指纹库整份重建"）。子表是纯派生数据，从目录键就能反推，
+        `entries` 一行都不该动。
         """
-        store = self._fresh_engine().store
+        extra = Path(self._tmp.name) / 'extra_lib'
+        (self.root / 'pixiv' / '100').mkdir(parents=True)
+        (extra / 'album').mkdir(parents=True)
+        self.plugin._spec = _spec(self.plugin, self.root,
+                                  roots=lambda: [self.root, extra])
+        self.plugin._freshness_engine = None
+        engine = _require_engine(self.plugin)
+        store = engine.store
         conn = store.connect()
         try:
             store.clear(conn)                              # 清成全新库（含 meta）
-            store.replace_dir(conn, '', (1.0, 1, 8, 1.0), [('a.jpg', 1.0, 8)],
-                              version=1, prefix='')
-            self.assertIsNone(store.meta_get(conn, 'dir_index_version'), '播种的是无标记的旧库')
-            self.assertTrue(store.entry_keys(conn), '旧库里有条目行')
+            seeded = (
+                ('', '', self.root),
+                ('pixiv', '', self.root / 'pixiv'),
+                ('pixiv/100', '', self.root / 'pixiv' / '100'),
+                ('__extra_lib', '__extra_lib', extra),
+                ('__extra_lib/album', '__extra_lib', extra / 'album'),
+            )
+            for key, prefix, path in seeded:
+                store.replace_dir(conn, key, (path.stat().st_mtime, 0, 0, 0.0),
+                                  [], version=1, prefix=prefix)
+            store.replace_dir(conn, 'pixiv/100',
+                              ((self.root / 'pixiv' / '100').stat().st_mtime, 1, 8, 1.0),
+                              [('pixiv/100/a.jpg', 1.0, 8)], version=1, prefix='')
+            self.assertIsNone(store.meta_get(conn, 'dir_index_version'),
+                              '播种的是无标记的旧库')
+            self.assertEqual(sorted(store.entry_keys(conn)), ['pixiv/100/a.jpg'])
+            self.assertFalse(
+                store.ensure_dir_index(conn, DIR_INDEX_VERSION,
+                                       namespace_prefixes=('__extra_lib',)),
+                '存量分支（有行、无 marker）反推完成要返回 False：不算整份重建')
 
-            self.assertTrue(store.ensure_dir_index(conn, DIR_INDEX_VERSION),
-                            '有行却缺 marker = 真的升级，必须报重建')
-            self.assertEqual(store.dirs(conn), {}, '目录行整份清空')
-            self.assertEqual(store.entry_keys(conn), set(), '条目行一起清空')
+            with mock.patch.object(DirIndex, 'walk_full',
+                                   side_effect=AssertionError('升级不该走全树枚举')):
+                report = engine.sync('', force=True)
+
+            self.assertEqual(report['added'], 0, '不需重新收集：条目与指纹都还在')
+            self.assertEqual(report['removed'], 0)
+            self.assertEqual(report['dirs'], 4, '物理目录数（命名空间节点不算）')
+        finally:
+            conn.close()
+
+        conn = store.connect()
+        try:
+            self.assertEqual(sorted(store.entry_keys(conn)), ['pixiv/100/a.jpg'],
+                             'entries 一行都不该动')
+            children = {key: sorted(names) for key, names
+                        in store.all_children(conn).items()}
+            self.assertEqual(children, {'': ['pixiv'],
+                                        'pixiv': ['100'],
+                                        '__extra_lib': ['album']},
+                             '父子关系必须与目录键的层级一致，且命名空间节点不挂在合成根下')
+            self.assertEqual(store.meta_get(conn, 'dir_index_version'),
+                             str(DIR_INDEX_VERSION), '版本章要写上')
+        finally:
+            conn.close()
+
+        snapshot = engine.snapshot()
+        assert snapshot is not None
+        self.assertEqual(sorted(snapshot['dirs']['pixiv']['children']), ['100'])
+        self.assertEqual(sorted(snapshot['dirs']['__extra_lib']['children']), ['album'])
+
+    def test_multi_root_upgrade_does_not_report_the_extra_root_as_vanished(self):
+        """多根存量库升级：额外根不能被当成"合成根下消失的子目录"。
+
+        反推子表时若把命名空间节点 `__<token>` 挂到合成根 `''` 下，下一次核对就会认为它
+        消失，`prune` 随即把插件里那份派生数据清一次（实测 `removed=1`、`pruned` 收到
+        `__extra_lib/album/b.jpg`）—— 没有数据丢失，但升级顺手干了多余的重活，而且完全
+        静默。单根库看不出这个问题。
+        """
+        extra = Path(self._tmp.name) / 'extra_lib'
+        (extra / 'album').mkdir(parents=True)
+        (extra / 'album' / 'b.jpg').write_bytes(b'x' * 8)
+        self._write('a.jpg')
+        self.plugin._spec = _spec(self.plugin, self.root,
+                                  roots=lambda: [self.root, extra])
+        self.plugin._freshness_engine = None
+        engine = _require_engine(self.plugin)
+        store = engine.store
+        conn = store.connect()
+        try:
+            store.clear(conn)
+            for key, prefix, path in (
+                    ('', '', self.root),
+                    ('__extra_lib', '__extra_lib', extra),
+                    ('__extra_lib/album', '__extra_lib', extra / 'album')):
+                store.replace_dir(conn, key, (path.stat().st_mtime, 0, 0, 0.0),
+                                  [], version=1, prefix=prefix)
+            store.replace_dir(conn, '__extra_lib/album',
+                              ((extra / 'album').stat().st_mtime, 1, 8, 1.0),
+                              [('__extra_lib/album/b.jpg', 1.0, 8)],
+                              version=1, prefix='__extra_lib')
+        finally:
+            conn.close()
+
+        # 首根 mtime 弄旧：等价于"升级后根有变化"，逼核对与展开真的动一次
+        stale = 1_600_000_000.0
+        os.utime(self.root, (stale, stale))
+        self.plugin.pruned.clear()
+
+        report = engine.sync('', force=True)
+
+        self.assertEqual(report['vanished_dirs'], [], '额外根不是合成根的子目录')
+        self.assertEqual(report['removed'], 0)
+        self.assertEqual(self.plugin.pruned, [])
+
+    def test_derive_children_is_skipped_when_the_source_is_unavailable(self):
+        """前缀未知（根来源求值失败）时**放弃**反推：不写 marker、不动子表，下一趟重做。
+
+        反推会把 `__<token>` 挂到合成根下，一旦顺手把 marker 写上，那批错行就被永久固化，
+        之后只能以"额外根判消失 + prune 掉派生数据"的形式延迟现身。这个组合是可达的：
+        反推那一刻来源求值失败、同一趟 `_pass` 重新求值却成功。
+        """
+        extra = Path(self._tmp.name) / 'extra_lib'
+        (extra / 'album').mkdir(parents=True)
+        (extra / 'album' / 'b.jpg').write_bytes(b'x' * 8)
+        self._write('a.jpg')
+        self.plugin._spec = _spec(self.plugin, self.root,
+                                  roots=lambda: [self.root, extra])
+        self.plugin._freshness_engine = None
+        engine = _require_engine(self.plugin)
+        store = engine.store
+        conn = store.connect()
+        try:
+            store.clear(conn)
+            for key, prefix, path in (
+                    ('', '', self.root),
+                    ('__extra_lib', '__extra_lib', extra),
+                    ('__extra_lib/album', '__extra_lib', extra / 'album')):
+                store.replace_dir(conn, key, (path.stat().st_mtime, 0, 0, 0.0),
+                                  [], version=1, prefix=prefix)
+        finally:
+            conn.close()
+
+        with mock.patch.object(FreshnessEngine, '_source', lambda self: None):
+            report = engine.sync('', force=True)
+
+        self.assertEqual(report['added'], 0, '一次瞬时失败不该变成真变化')
+        self.assertEqual(report['removed'], 0)
+        conn = store.connect()
+        try:
+            self.assertEqual(store.all_children(conn), {}, '子表一行都不该动')
+            self.assertIsNone(store.meta_get(conn, 'dir_index_version'),
+                              '不能盖章：下一趟必须重做')
+        finally:
+            conn.close()
+
+        report = engine.sync('', force=True)          # 来源恢复正常 → 反推成功
+
+        self.assertEqual(report['added'], 0)
+        conn = store.connect()
+        try:
             self.assertEqual(store.meta_get(conn, 'dir_index_version'),
                              str(DIR_INDEX_VERSION))
-            self.assertFalse(store.ensure_dir_index(conn, DIR_INDEX_VERSION),
-                             '第二趟不该再报重建')
+            children = {key: sorted(names) for key, names
+                        in store.all_children(conn).items()}
+            self.assertEqual(children, {'__extra_lib': ['album']},
+                             '合成根没有子目录，就只有命名空间节点那一行')
+        finally:
+            conn.close()
+
+    def test_marker_missing_with_only_entry_rows_is_rebuilt(self):
+        """半状态（`dirs` 空、`entries` 有行）无法反推：整份重建并告警。"""
+        store = self._fresh_engine().store
+        conn = store.connect()
+        try:
+            store.clear(conn)
+            with conn:
+                conn.execute("INSERT INTO entries(key, dir_key, mtime, size)"
+                             " VALUES ('a.jpg', '', 1.0, 8)")
+
+            with self.assertLogs('shell.backend.freshness', level='WARNING') as logs:
+                rebuilt = store.ensure_dir_index(conn, DIR_INDEX_VERSION)
+
+            self.assertTrue(rebuilt, '没有目录行可反推，只能整份重建')
+            self.assertEqual(store.entry_keys(conn), set())
+            self.assertIn('半状态', '\n'.join(logs.output))
         finally:
             conn.close()
 
