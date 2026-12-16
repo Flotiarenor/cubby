@@ -43,24 +43,14 @@ def audit_report(*entries) -> dict:
     return {'vulnerabilities': vulnerabilities}
 
 
-CURRENT_VITE = ('vite', 'high', 'GHSA-4w7w-66w2-5vf9', 'vite: path traversal')
-CURRENT_ESBUILD = ('esbuild', 'moderate', 'GHSA-67mh-4wv8-2f99', 'esbuild: dev server')
-FAKE = ('some-pkg', 'high', 'GHSA-0000-0000-0000', 'some new vulnerability')
+# 当前真实报告为空：前端已升到 Vite 8.4.4，旧表里的 vite / esbuild 公告全部消失。
+# 判定是两侧都管的，所以凡是断言"应当通过"的地方都必须用真实报告形状 ——
+# 这里保留空报告，另用 CURRENT_VITE 做自定义例外表的过期/拦截测试。
+CURRENT_REPORT = ()
 
-# 与真实 ACCEPTED 表逐条对应的"当前报告"：vite 八条 + esbuild 一条。
-# 判定是两侧都管的，所以凡是断言"应当通过"的地方都必须用这份完整报告 ——
-# 少一条就会触发"登记项过期"那一侧的报错（最初只造了一条 vite，用例因此失败）。
-CURRENT_REPORT = (
-    ('vite', 'high', 'GHSA-4w7w-66w2-5vf9', 'vite: optimized deps .map path traversal'),
-    ('vite', 'high', 'GHSA-v6wh-96g9-6wx3', 'launch-editor: NTLMv2 hash disclosure'),
-    ('vite', 'high', 'GHSA-fx2h-pf6j-xcff', 'vite: server.fs.deny bypass on Windows'),
-    ('vite', 'high', 'GHSA-587h-7wmj-h5pm', 'launch-editor: Windows path check bypass'),
-    ('vite', 'high', 'GHSA-698v-4r3x-3vcv', 'launch-editor: Windows argument escaping'),
-    ('vite', 'high', 'GHSA-9jrq-w75r-8gcw', 'vite: cross-origin script execution'),
-    ('vite', 'high', 'GHSA-r825-w8mm-5pxw', 'launch-editor: editor flag misinterpretation'),
-    ('vite', 'high', 'GHSA-rq7h-c2jc-7f22', 'vite: server.fs.allow bypass'),
-    ('esbuild', 'moderate', 'GHSA-67mh-4wv8-2f99', 'esbuild: dev server request'),
-)
+# 旧版 Vite 公告，仅用于测试例外表逻辑；不应再出现在真实报告中。
+CURRENT_VITE = ('vite', 'high', 'GHSA-4w7w-66w2-5vf9', 'vite: path traversal')
+FAKE = ('some-pkg', 'high', 'GHSA-0000-0000-0000', 'some new vulnerability')
 
 
 class CollectTests(unittest.TestCase):
@@ -107,16 +97,16 @@ class JudgeTests(unittest.TestCase):
 
     def test_stale_accepted_entry_is_blocked(self):
         """上游修好后，登记项必须删掉 —— 这是"例外烂成永久豁免"的唯一防线。"""
-        # 只报一条：其余登记项全部失效
-        errors = judge(collect(audit_report(CURRENT_VITE)))
-        self.assertEqual(len(errors), len(ACCEPTED) - 1, errors)
-        for error in errors:
-            self.assertIn('已不在 audit 报告里', error)
+        accepted = {CURRENT_VITE[2]: (CURRENT_VITE[0], '仅用于过期逻辑测试', 'vite 8')}
+        errors = judge([], accepted=accepted)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn('已不在 audit 报告里', errors[0])
 
     def test_empty_report_with_entries_is_blocked(self):
         """全修好时（or 网络插件不再报告）也必须报错提醒清表，不能静默 OK。"""
-        errors = judge([])
-        self.assertEqual(len(errors), len(ACCEPTED))
+        accepted = {CURRENT_VITE[2]: (CURRENT_VITE[0], '仅用于过期逻辑测试', 'vite 8')}
+        errors = judge([], accepted=accepted)
+        self.assertEqual(len(errors), 1)
         self.assertTrue(all('已不在 audit 报告里' in e for e in errors))
 
     def test_empty_report_with_empty_allowlist_passes(self):
@@ -140,10 +130,8 @@ class AllowlistShapeTests(unittest.TestCase):
                 self.assertGreater(len(reason), 8, f'{ghsa} 的理由太短，等于没写')
                 self.assertTrue(fixed_in, f'{ghsa} 未写明升级到哪个版本才能消')
 
-    def test_summary_lists_the_offending_packages(self):
-        summary = accepted_summary()
-        self.assertIn('vite', summary)
-        self.assertIn('esbuild', summary)
+    def test_summary_empty_when_no_exceptions(self):
+        self.assertEqual(accepted_summary(), '')
 
 
 class RunAuditCommandTests(unittest.TestCase):

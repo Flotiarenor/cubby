@@ -114,8 +114,8 @@ node tools/check_frontend_escape.cjs
 | `lint` | ubuntu | ruff + 插件规范 + 插件后端分层 + 打包规则 + 版本一致性 + 图标 sprite + 应用图标一致性（`build_brand.py --check-icons`，逐像素、不读字体、不比字节）+ 安装器向导图形态（`--check-banners`：存在 / 可解码 / 尺寸）+ 测试文件可运行性 + 文档引用一致性 |
 | `docs` | ubuntu | **只在变更集含 `.md` 时跑**：文档引用一致性（`tools/check_docs.py`） |
 | `typecheck` | windows | pyright 内核 + 全部插件（零错误硬门禁） |
-| `test` | windows + ubuntu，py3.11 + 3.12 | 共享测试（`tools/plugin_ci.py --core`，不含插件专属测试） |
-| `plugin` | windows + ubuntu，py3.12 | **每个插件一条 job**：`tools/plugin_ci.py --plugin <name>`；失败直接落到插件名 |
+| `test` | windows py3.15；ubuntu py3.12 + 3.15 | 共享测试（`tools/plugin_ci.py --core`，不含插件专属测试） |
+| `plugin` | windows + ubuntu，py3.15 | **每个插件一条 job**：`tools/plugin_ci.py --plugin <name>`；失败直接落到插件名 |
 | `frontend` | ubuntu | 转义门禁 + `npm ci` + `vue-tsc --noEmit` + `vite build` |
 | `shell-e2e` | ubuntu | 真实浏览器冒烟：构建前端后跑 `tools/shell_e2e_smoke.py`（真实壳 + 无头 Chrome，壳整体链路 + 分隔条，共 14 条用例）；缺环境或有用例被跳过都判失败 |
 | `package` | windows + ubuntu | 真实跑 PyInstaller + 校验产物内容；**只在 push `main` / 手动触发时跑**（日常 push 由 `package-smoke` 按路径兜底，产物仅作 artifact） |
@@ -313,28 +313,34 @@ HTTP `GET /health`、等到 200 才算过（只连端口不算数：端口通但
   基线。runner 是 `ubuntu-latest`（24.04，glibc 2.39），在它上面构建出的 tar.gz 到
   Debian 12 / Synology DSM 7 / TrueNAS SCALE（glibc 2.36）上会报
   `version 'GLIBC_2.36' not found`（本机实测）。因此 `release.yml` 与
-  `package-smoke.yml` 的 Linux 分支用 `docker run ... debian:12` 跑 PyInstaller：
-  容器里装发行版 `python3`（3.11，满足 `requires-python`）+ venv，前端由宿主机构建后
+  `package-smoke.yml` 的 Linux 分支用 `docker run ... python:3.12-slim-bookworm` 跑
+  PyInstaller：容器里的 Python 3.12.16 与 glibc 2.36 一并作为基线，前端由宿主机构建后
   经挂载点带进容器，产物基线因此是 2.36；打包后再给启动器补可执行位
   （`chmod +x .build-dist/Cubby/cubby-web.sh`，datas 拷贝不保留权限）。`/health` 冒烟
   通过发布包里的 `cubby-web.sh` 启动（`cd /srv/Cubby && ./cubby-web.sh --port 18080`），
   由容器内的 `python3` 发一次 HTTP `GET /health` 并等到 200：启动器本身也是产物，路径解析
   与参数透传坏了必须在这里暴露。只连端口不算判据：服务绑上了端口但 `/health` 返回 500
-  同样是坏的（debian:12 基础镜像没有 curl，探针先 `apt-get install python3`）。
+  同样是坏的（运行验证容器仍是 debian:12，没有 curl，探针先 `apt-get install python3`）。
+  本地开发、Windows 构建与 CI 测试已切到 Python 3.15.3；Linux 发布容器保留 Python 3.12.16：
+  PyGObject 3.48.2 不支持 3.15，而支持 3.15 的 PyGObject 3.59 要求 GLib ≥ 2.84
+  （Debian 12 只有 2.74）。要 Linux 产物也升到 3.15，需要同步提高 glibc 基线并更换
+  PyGObject，属于单独的兼容性决策。3.11 已停止支持。
+  过渡安排：当前版本系列暂时保留 3.12.16，并作为最后一个支持 3.12 的版本；2.0.0 正式
+  发布前必须完成 Linux 的 3.15 迁移（提高 glibc 基线并升级 PyGObject），之后只保留 3.15.3。
 - **Linux 产物只带窗口的 Python 绑定**：`docs/Releases/spec_common.py` 的
   `gi_hidden_imports()` 在构建环境装了 PyGObject 时才声明 `gi` / `gi.repository` /
   `gi.overrides`；`GI_REPOSITORY_EXCLUDES` 让 PyInstaller 的 gi 钩子没有触发点（否则
   它会按 typelib 把 GTK / WebKitGTK 连同整条依赖链收进产物），`filter_system_libraries()`
   与 `filter_system_data()` 再把 glib / girepository / GTK / WebKit 的共享库与 `gi_typelibs/`
   挡在产物外。实测发布产物 80.1 MB / 529 个文件，其中窗口相关的只有
-  `gi/_gi.cpython-311-x86_64-linux-gnu.so`：没有任何 typelib，也没有
+  `gi/_gi.cpython-312-x86_64-linux-gnu.so`：没有任何 typelib，也没有
   libglib / libgirepository / GTK / WebKit 的库。GLib 在同一进程里只能有一份（两份同时在
   进程里时 GType 与信号注册表互不认识），这条边界是把它排除在产物外的原因。
 - **构建容器里编 PyGObject**：`release.yml` 与 `package-smoke.yml` 的 Linux 打包步骤在
-  `debian:12` 里装
-  `build-essential ninja-build pkg-config python3-dev libgirepository1.0-dev libcairo2-dev`
-  与 `gir1.2-gtk-3.0 gir1.2-webkit2-4.1`，再 `pip install "PyGObject==3.48.2"`。绑定必须与
-  冻结进产物的 CPython 同一份（容器里的 python3.11）才有 ABI 一致性；固定 3.48.2 是因为
+  `python:3.12-slim-bookworm` 里装
+  `build-essential ninja-build pkg-config libgirepository1.0-dev libcairo2-dev` 与
+  `gir1.2-gtk-3.0 gir1.2-webkit2-4.1`，再 `pip install "PyGObject==3.48.2"`。绑定必须与
+  冻结进产物的 CPython 同一份（容器里的 Python 3.12）才有 ABI 一致性；固定 3.48.2 是因为
   bookworm 的 glib 是 2.74、gobject-introspection 是 1.74，3.48.x 仍走 girepository-1.0，
   而 3.50 起改用 girepository-2.0（已并入 glib）、要求 glib ≥ 2.80，在 bookworm 上编不过。
 - **Xvfb 里开一次真窗口**：`release.yml` 与 `package-smoke.yml` 的 Linux 分支都有
@@ -425,17 +431,17 @@ tar -tzf Cubby-linux-x64.tar.gz | grep -E '^Cubby/(\.config|data)'    # 应为�
    `package-smoke` 上手动触发 → ubuntu runner 构建 → 下载 artifact。
    不占本地环境，且产物出自干净的 Linux 环境。
 2. **WSL2**（Windows 自带）：`wsl --install -d Ubuntu`，在发行版里
-   `bash docs/Releases/build-release.sh`（需要 `python3-venv`、`node`/`npm`、`binutils`）。
-3. **Docker Desktop（与 CI 同一条路）**：在 `debian:12` 里跑 PyInstaller，前端先在宿主机构建。
+   `bash docs/Releases/build-release.sh`（需要 Python 3.12+、`python3-venv`、`node`/`npm`、`binutils`）。
+3. **Docker Desktop（与 CI 同一条路）**：在 `python:3.12-slim-bookworm` 里跑 PyInstaller，前端先在宿主机构建。
    容器里要装 PyGObject 的编译依赖与 GTK/WebKitGTK 的 typelib，否则产物里没有 `gi`/`_gi`、
    开不了窗（`gi_hidden_imports()` 在构建环境没有 PyGObject 时返回空列表）：
    ```bash
-   docker run --rm -v "$PWD:/src" -w /src debian:12 bash -lc '
+   docker run --rm -v "$PWD:/src" -w /src python:3.12-slim-bookworm bash -lc '
      export DEBIAN_FRONTEND=noninteractive
-     apt-get update -qq && apt-get install -y -qq python3 python3-venv python3-pip binutils \
-       build-essential ninja-build pkg-config python3-dev \
+     apt-get update -qq && apt-get install -y -qq binutils \
+       build-essential ninja-build pkg-config \
        libgirepository1.0-dev libcairo2-dev gir1.2-gtk-3.0 gir1.2-webkit2-4.1
-     python3 -m venv /tmp/venv && /tmp/venv/bin/pip install -q -r requirements-dev.txt
+     python -m venv /tmp/venv && /tmp/venv/bin/pip install -q -r requirements-dev.txt
      /tmp/venv/bin/pip install -q "PyGObject==3.48.2"
      /tmp/venv/bin/python -m PyInstaller --workpath .build-work --distpath .build-dist \
        --noconfirm --log-level WARN docs/Releases/cubby-linux.spec
@@ -447,9 +453,11 @@ tar -tzf Cubby-linux-x64.tar.gz | grep -E '^Cubby/(\.config|data)'    # 应为�
    `package-smoke.yml` 里都跑，本机要验窗口就按上面的 Xvfb 步骤自己起一次。
 
 **glibc 基线**：PyInstaller **不**打包 glibc，产物只对新版 glibc 前向兼容，所以要在
-"你想支持的最旧发行版"上构建。发布用的 Linux 产物统一在 `debian:12` 容器里构建
-（glibc 2.36），覆盖 Debian 12、Synology DSM 7、TrueNAS SCALE 这些 NAS 目标；
-Ubuntu 22.04（2.35）不在范围内 —— 它的 `python3` 也只有 3.10，装不上 `pythonnet`。
+"你想支持的最旧发行版"上构建。发布用的 Linux 产物统一在
+`python:3.12-slim-bookworm` 容器里构建（Python 3.12.16、glibc 2.36），覆盖 Debian 12、
+Synology DSM 7、TrueNAS SCALE 这些 NAS 目标；Ubuntu 22.04（2.35）不在范围内。
+Windows 构建、CI 与本地开发使用 Python 3.15.3；Linux 用 3.12.16 是因为 PyGObject 3.48.2
+不支持 3.15，而支持 3.15 的 PyGObject 3.59 需要 Debian 12 没有的 GLib 2.84。3.11 已停止支持。
 
 ---
 
@@ -579,27 +587,13 @@ RUF100（未使用的 noqa）会把这些标注判为冗余并删除——它们
    该路径当前是死代码。
 7. 插件设置文件未 `chmod 0600`（Linux 上权限取决于 umask），而令牌文件是显式
    `0600`；密钥类设置应统一收紧。
-8. **前端工具链落后一个大版本以上，且 Vite 5 已停止接收安全补丁。** 核实结论：
-   - Vite 的支持政策是"当前 minor 常规修复 / 前两个 major 只发安全补丁"（映射
-     `{5:'5.4', 6:'6.4', 7:'7.3'}`）。上游最新 8.3 时，当前 5.4.21 已经不在补丁窗口内，
-     **5.4 什么都不发**，而
-     `tools/check_npm_audit.py` 里 9 条 vite / esbuild 公告的受影响范围都落在当前大版本，
-     唯一的修复路径就是跨大版本（这正是它们被登记为例外的原因）。
-   - 最小耦合集：`vite ^8.3.0` + `@vitejs/plugin-vue ^6.0.9` + `vue-tsc ^3.3.11`，
-     **`typescript` 留在 5.9.3**（vue-tsc 3.x 的 peer 只有 `>=5.0.0`，且不依赖 Vite）。
-     `vue` / `vue-router` / `pinia` 可不动。
-   - **不要把 TypeScript 升到 7.0**：7.0 是 Go 原生端口，不提供编程 API，微软明确说
-     Volar 这类"把 TS 嵌进自己编译器"的工具目前只能用 6.0；本仓 `package.json` 的
-     `build` 是 `vue-tsc --noEmit && vite build`，升了会直接断在门禁上。
-   - `vue-tsc 3.x` 与 `plugin-vue 6.x` 的硬要求是 Node 20.19+/22.12+（本机 24.16 满足）。
-   - 升级前必须实测：Vite 8 的默认 `build.target` 抬到 Chrome 111+ / Safari 16.4，
-     需与桌面 WebView 的内核版本核对；另需复核 Oxc / Lightning CSS 压缩后的产物差异。
-   - 低风险依据：`shell/frontend/vite.config.ts` 只有 17 行，无 `rollupOptions` /
-     `manualChunks` / `publicDir` 覆盖 / CSS 预处理器 / postcss 配置，纯 ESM 且无 CJS 依赖，
-     所以 Vite 8 的 Rolldown 相关破坏性改动基本碰不到。
-   - 顺带纠正一处传闻：**Vite 5/6/7/8 的 `publicDir` 都是 `string | false`，没有数组形式**，
-     多静态目录只能合并进一个 `public/` 或自己加拷贝步骤。
 
+> 注：前端工具链已升级到 Vite 8.4.4 + `@vitejs/plugin-vue` 6.1.1 + `vue-tsc` 3.3.14 +
+> TypeScript 5.9.3，Node 统一到 24；旧 `tools/check_npm_audit.py` 例外表已清空。
+> Vite 8 的默认 `build.target` 已抬到 Chrome 111+ / Safari 16.4，本地构建与无头 Chrome
+> 的 e2e 可通过；Windows WebView2 与 Linux WebKitGTK 的实际渲染仍需各自启动/安装包
+> 冒烟确认（Windows 本地无法复现 Linux WebKitGTK）。`vue` / `vue-router` / `pinia`
+> 本次未升级，避免把风险混进同一次变更。
 ---
 
 ## 9. 发布清单（半自动流程）

@@ -194,8 +194,8 @@
 
 前置动作（应用仍在运行）：① 下载并校验 `Cubby-windows-x64.zip`（§6）；② 解压到**安装目录旁边**
 的 `Cubby.new`（必须同卷，跨卷 `rename` 会失败），解压时逐条目校验路径 ——
-`PurePosixPath(name).parts` 里出现 `..`、绝对路径或盘符一律拒绝（`zipfile` 的 `filter='data'` 要到
-Python 3.12，或 3.11.4 及之后的 3.11 才有，而 `requires-python` 下探到 3.11，不能假定它存在）；③ 断言 `Cubby.new\Cubby.exe` 存在，写
+`PurePosixPath(name).parts` 里出现 `..`、绝对路径或盘符一律拒绝（`zipfile` 的 `filter='data'` 自
+Python 3.12 起可用，当前 `requires-python` 下界是 3.12）；③ 断言 `Cubby.new\Cubby.exe` 存在，写
 journal `<数据根>/updates/apply.json`（安装目录、`Cubby.new`、`Cubby.old`、父进程 PID、目标版本）；
 ④ detached 启动辅助进程，然后退出。
 

@@ -59,8 +59,8 @@ permissions:
   contents: read
 
 env:
-  PYTHON_VERSION: '3.12'
-  NODE_VERSION: '20'
+  PYTHON_VERSION: '3.15'
+  NODE_VERSION: '24'
 
 jobs:
   smoke:
@@ -80,9 +80,9 @@ jobs:
       - uses: actions/checkout@v4
 
       # 构建与 release.yml 完全同一条路：Windows 在宿主上跑 PyInstaller；Linux 在
-      # debian:12 容器里构建（glibc 2.36 基线，与发布产物一致）。setup-python 只服务
-      # 工具脚本：不能用它那份 libpython 去构建 Linux 产物（产物启动报
-      # "Failed to load Python shared library .../libpython3.12.so.1.0"）。
+      # python:3.12-slim-bookworm 容器里构建（glibc 2.36 基线，与发布产物一致）。
+      # setup-python 只服务工具脚本：不能用它那份 libpython 去构建 Linux 产物
+      # （产物启动报 "Failed to load Python shared library .../libpython3.15.so.1.0"）。
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -120,25 +120,26 @@ jobs:
           --log-level WARN
           ${{ matrix.spec }}
 
-      # 与 release.yml 的 Linux 打包步骤同一条路：debian:12 容器（glibc 2.36 基线）+ 同一套
-      # 构建期依赖 + 同一个 PyGObject 版本，这样冒烟出来的产物与发布产物同构（都含 gi/_gi）。
-      - name: PyInstaller 打包（Linux，debian:12 容器）
+      # 与 release.yml 的 Linux 打包步骤同一条路：python:3.12-slim-bookworm 容器
+      # （glibc 2.36 基线）+ 同一套构建期依赖 + 同一个 PyGObject 版本，这样冒烟出来的
+      # 产物与发布产物同构（都含 gi/_gi）。
+      - name: PyInstaller 打包（Linux，python:3.12-slim-bookworm 容器）
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          docker run --rm -v "$PWD:/src" -w /src debian:12 bash -lc '
+          docker run --rm -v "$PWD:/src" -w /src python:3.12-slim-bookworm bash -lc '
             set -euo pipefail
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq
             # build-essential / ninja-build：PyGObject 与 pycairo 只有源码包，pip 的
             # build isolation 只装 meson 与 meson-python，编译器与 ninja 得由系统提供
-            # （debian:12 基础镜像两者都没有）。其余是编译所需的头文件、pkg-config
-            # 描述与 GTK/WebKit2 的 typelib。
-            apt-get install -y -qq python3 python3-venv python3-pip binutils \
-              build-essential ninja-build pkg-config python3-dev \
+            # （slim 基础镜像两者都没有）。其余是编译所需的头文件、pkg-config
+            # 描述与 GTK/WebKit2 的 typelib。Python 3.12 自带头文件，不装发行版
+            # python3-dev，避免把 Debian 的 3.11 解释器混进构建。
+            apt-get install -y -qq binutils build-essential ninja-build pkg-config \
               libgirepository1.0-dev libcairo2-dev \
               gir1.2-gtk-3.0 gir1.2-webkit2-4.1
-            python3 -m venv /tmp/venv
+            python -m venv /tmp/venv
             /tmp/venv/bin/pip install -q --upgrade pip
             /tmp/venv/bin/pip install -q -r requirements-dev.txt
             # 窗口的 Python 绑定：固定 3.48.2。bookworm 的 glib 是 2.74、

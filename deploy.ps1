@@ -46,16 +46,16 @@ function Build-VueFrontend {
     }
 
     if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-        Write-Host "错误: 未找到 Node.js。请安装 Node.js 18+ 并添加到 PATH。" -ForegroundColor $ColorError
+        Write-Host "错误: 未找到 Node.js。请安装 Node.js 24+ 并添加到 PATH。" -ForegroundColor $ColorError
         exit 1
     }
     if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
-        Write-Host "错误: 未找到 npm。请安装 npm 9+。" -ForegroundColor $ColorError
+        Write-Host "错误: 未找到 npm。请安装 npm 10+。" -ForegroundColor $ColorError
         exit 1
     }
 
-    Assert-CommandVersion -VersionOutput ((& node -v).Trim()) -MinimumMajor 18 -DisplayName "Node.js"
-    Assert-CommandVersion -VersionOutput ((& npm -v).Trim()) -MinimumMajor 9 -DisplayName "npm"
+    Assert-CommandVersion -VersionOutput ((& node -v).Trim()) -MinimumMajor 24 -DisplayName "Node.js"
+    Assert-CommandVersion -VersionOutput ((& npm -v).Trim()) -MinimumMajor 10 -DisplayName "npm"
 
     Push-Location $frontendDir
     try {

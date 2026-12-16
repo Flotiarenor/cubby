@@ -3,6 +3,9 @@
   "version": "1.4.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
@@ -14,9 +17,9 @@
     "vue-router": "^4.3.0"
   },
   "devDependencies": {
-    "@vitejs/plugin-vue": "^5.0.4",
+    "@vitejs/plugin-vue": "^6.1.1",
     "typescript": "^5.4.2",
-    "vite": "^5.1.6",
+    "vite": "^8.4.4",
     "vue-tsc": "^3.3.14"
   }
 }

@@ -391,9 +391,9 @@ SYSTEM_LIBS_MUST_GO = [
 ]
 # 这些必须留在产物里：过滤规则只能命中系统 GUI 库，不能误伤解释器与加密库。
 SYSTEM_LIBS_MUST_STAY = [
-    '_gi.cpython-311-x86_64-linux-gnu.so',
+    '_gi.cpython-312-x86_64-linux-gnu.so',
     'libcairo.so.2',
-    'libpython3.11.so.1.0',
+    'libpython3.12.so.1.0',
     'libssl.so.3',
 ]
 # gi.repository.* 里至少这些命名空间要被排除（pywebview GTK 后端导入的，

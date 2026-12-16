@@ -49,8 +49,8 @@ permissions:
   contents: read
 
 env:
-  PYTHON_VERSION: '3.12'
-  NODE_VERSION: '20'
+  PYTHON_VERSION: '3.15'
+  NODE_VERSION: '24'
 
 jobs:
   verify:
@@ -243,34 +243,34 @@ jobs:
           --log-level WARN
           ${{ matrix.spec }}
 
-      # Linux 产物在 debian:12 容器里构建：PyInstaller 不打包 glibc，产物继承构建机的
-      # 基线。ubuntu-latest 是 24.04（glibc 2.39），在它上面构建出的 tar.gz 到
-      # Debian 12 / DSM 7 / TrueNAS SCALE（glibc 2.36）上会报
-      # "version `GLIBC_2.36' not found"（已实测）。debian:12 的 python3 是 3.11，
-      # 满足 requires-python；前端在宿主机构建后经挂载点进容器，容器里不需要 node。
+      # Linux 产物在 python:3.12-slim-bookworm 容器里构建：PyInstaller 不打包 glibc，
+      # 产物继承构建机的基线。ubuntu-latest 是 24.04（glibc 2.39），在它上面构建出的
+      # tar.gz 到 Debian 12 / DSM 7 / TrueNAS SCALE（glibc 2.36）上会报
+      # "version `GLIBC_2.36' not found"（已实测）。python:3.12-slim-bookworm 的 glibc
+      # 同样是 2.36，Python 是 3.12.16；前端在宿主机构建后经挂载点进容器，容器里不需要 node。
       #
       # 桌面窗口的 Python 绑定也在这里编译（见下面的 PyGObject 安装）：冻结进产物的
-      # CPython 就是容器里的 python3，绑定必须在同一份解释器上编译才有 ABI 一致性。
-      - name: PyInstaller 打包（Linux，debian:12 容器）
+      # CPython 就是容器里的 python，绑定必须在同一份解释器上编译才有 ABI 一致性。
+      - name: PyInstaller 打包（Linux，python:3.12-slim-bookworm 容器）
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          docker run --rm -v "$PWD:/src" -w /src debian:12 bash -lc '
+          docker run --rm -v "$PWD:/src" -w /src python:3.12-slim-bookworm bash -lc '
             set -euo pipefail
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq
             # build-essential / ninja-build：PyGObject 与 pycairo 只有源码包，pip 的
             # build isolation 只装 meson 与 meson-python，编译器与 ninja 得由系统提供
-            # （debian:12 基础镜像两者都没有）。
-            # python3-dev / pkg-config / libgirepository1.0-dev / libcairo2-dev 是编译
-            # 所需的头文件与 pkg-config 描述；gir1.2-* 装上 GTK/WebKit2 的 typelib 与
-            # 运行库，让构建机里的 gi 能解析版本（运行时这些一律由用户系统提供，
-            # 不进产物）。bookworm 自带 gir1.2-webkit2-4.1（无需退回 4.0）。
-            apt-get install -y -qq python3 python3-venv python3-pip binutils \
-              build-essential ninja-build pkg-config python3-dev \
+            # （slim 基础镜像两者都没有）。
+            # pkg-config / libgirepository1.0-dev / libcairo2-dev 是编译所需的头文件与
+            # pkg-config 描述；gir1.2-* 装上 GTK/WebKit2 的 typelib 与运行库，让构建机里的
+            # gi 能解析版本（运行时这些一律由用户系统提供，不进产物）。Python 3.12 自带
+            # 头文件，不装发行版 python3-dev，避免把 Debian 的 3.11 解释器混进构建。
+            apt-get install -y -qq binutils \
+              build-essential ninja-build pkg-config \
               libgirepository1.0-dev libcairo2-dev \
               gir1.2-gtk-3.0 gir1.2-webkit2-4.1
-            python3 -m venv /tmp/venv
+            python -m venv /tmp/venv
             /tmp/venv/bin/pip install -q --upgrade pip
             /tmp/venv/bin/pip install -q -r requirements-dev.txt
             # PyGObject 只有源码包，pip 会现场用 meson 编译（上面装的那些 -dev 包）。

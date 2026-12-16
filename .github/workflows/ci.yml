@@ -60,8 +60,8 @@ permissions:
   contents: read
 
 env:
-  PYTHON_VERSION: '3.12'
-  NODE_VERSION: '20'
+  PYTHON_VERSION: '3.15'
+  NODE_VERSION: '24'
   # Windows runner 默认 ANSI cp1252；门禁与测试会输出中文，统一 UTF-8 避免 UnicodeEncodeError。
   PYTHONIOENCODING: 'utf-8'
 
@@ -263,8 +263,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
-        python: ['3.11', '3.12']
+        include:
+          - os: windows-latest
+            python: '3.15'
+          - os: ubuntu-latest
+            python: '3.15'
+          - os: ubuntu-latest
+            python: '3.12'
     steps:
       - uses: actions/checkout@v4
 

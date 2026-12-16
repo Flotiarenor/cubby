@@ -4,7 +4,7 @@
 #
 # 功能：
 #   - 确保项目 venv 存在（不存在则用 python3 创建）
-#   - 校验 Python 版本落在 3.11–3.15（上界由 requirements.txt 的 pythonnet 决定）
+#   - 校验 Python 版本落在 3.12–3.15（上界由 requirements.txt 的 pythonnet 决定）
 #   - 升级 pip 并从 requirements.txt 安装运行时依赖（幂等）
 #   - 带 --dev 时再装 requirements-dev.txt（ruff / pyright / pyinstaller）
 #
@@ -21,7 +21,7 @@ REQ_DEV="$PROJECT_ROOT/requirements-dev.txt"
 # 与 pyproject.toml 的 requires-python、setup-venv.ps1 的版本门禁保持一致。
 # requirements.txt 的 pythonnet 声明 Requires-Python >=3.11,<3.16，版本不合时在
 # 装依赖之前给出可读提示，而不是让 pip 在解析 pythonnet 时报"找不到发行版"。
-PY_MIN="3.11"
+PY_MIN="3.12"
 PY_MAX_EXCLUSIVE="3.16"
 
 WITH_DEV=0
