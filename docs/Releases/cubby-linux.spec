@@ -10,7 +10,6 @@
 """
 
 import sys
-import sysconfig
 from pathlib import Path
 
 _SPEC_DIR = Path(SPECPATH).resolve()
@@ -38,24 +37,29 @@ EXCLUDES = list(GI_REPOSITORY_EXCLUDES)
 
 
 def _libpython_binaries() -> list:
-    """官方 python 镜像把 libpython 放在 /usr/local/lib，PyInstaller 有时不会自动收集。
+    """收集当前解释器的 libpython（官方 python 镜像不会自动进 PyInstaller TOC）。
 
     缺了它，产物在目标发行版里启动即报：
     ``Failed to load Python shared library .../libpython3.x.so.1.0``。
-    同时收录 symlink 与解析后的 SONAME 文件，保证产物根目录有 loader 要找的名字。
+    同时收录 symlink 与解析后的 SONAME 文件，保证产物根目录有 loader 要找的名字；
+    只收当前 major.minor，避免把系统里另一套 Python（例如 apt 带来的 3.11）混进来。
     """
-    libdir = sysconfig.get_config_var('LIBDIR')
-    ldlib = sysconfig.get_config_var('LDLIBRARY')
-    if not libdir or not ldlib:
-        return []
-    candidate = Path(str(libdir)) / str(ldlib)
-    if not candidate.exists():
-        return []
-    result = []
-    for path in (candidate, candidate.resolve()):
-        if path.exists() and all(Path(str(old[0])).name != path.name for old in result):
-            result.append((str(path), '.'))
-    return result
+    major, minor = sys.version_info[:2]
+    stem = f'libpython{major}.{minor}.so'
+    roots = {Path(sys.base_prefix), Path(sys.prefix), Path('/usr/local'), Path('/usr')}
+    found = []
+    for root in roots:
+        for libdir in (root / 'lib', root / 'lib64', root / 'lib' / 'x86_64-linux-gnu'):
+            if not libdir.is_dir():
+                continue
+            for path in sorted(libdir.glob(stem + '*')):
+                if path.name not in {Path(str(old[0])).name for old in found}:
+                    found.append((str(path), '.'))
+                resolved = path.resolve()
+                if (resolved.exists()
+                        and resolved.name not in {Path(str(old[0])).name for old in found}):
+                    found.append((str(resolved), '.'))
+    return found
 
 
 a = Analysis(
@@ -78,9 +82,14 @@ a = Analysis(
 # 打进产物的一份会与系统 WebKitGTK 依赖的那份同时进进程，两份 glib 互不认识。
 # 剔除后由 loader 在系统路径里解析，与系统 GTK 保持一致。
 a.binaries = filter_system_libraries(a.binaries)
-# 官方 python:3.12-slim-bookworm 的 libpython 没有自动进 TOC；缺失时显式补入。
-if not any(Path(str(entry[0])).name.startswith('libpython') for entry in a.binaries):
-    a.binaries.extend(_libpython_binaries())
+# 官方 python:3.12-slim-bookworm 的 libpython 没有自动进 TOC；按当前解释器版本补齐。
+# 注意不能只看 "有没有任意 libpython"：apt 的 gobject-introspection 会带来系统
+# python3.11 的 libpython3.11，它不能替代 3.12，否则产物仍会在目标机上报缺 3.12。
+existing_names = {Path(str(entry[0])).name for entry in a.binaries}
+for source, destination in _libpython_binaries():
+    if Path(source).name not in existing_names:
+        a.binaries.append((source, destination))
+        existing_names.add(Path(source).name)
 
 # gi 钩子即使只被 libcairo 这类外围 typelib 触发，也会把 typelib 收进 gi_typelibs/。
 # typelib 必须与系统里的库版本匹配，因此一律不随产物分发。
