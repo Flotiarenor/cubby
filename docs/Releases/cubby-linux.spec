@@ -54,11 +54,11 @@ def _libpython_binaries() -> list:
                 continue
             for path in sorted(libdir.glob(stem + '*')):
                 if path.name not in {Path(str(old[0])).name for old in found}:
-                    found.append((str(path), '.'))
+                    found.append((path.name, str(path), 'BINARY'))
                 resolved = path.resolve()
                 if (resolved.exists()
                         and resolved.name not in {Path(str(old[0])).name for old in found}):
-                    found.append((str(resolved), '.'))
+                    found.append((resolved.name, str(resolved), 'BINARY'))
     return found
 
 
@@ -86,10 +86,10 @@ a.binaries = filter_system_libraries(a.binaries)
 # 注意不能只看 "有没有任意 libpython"：apt 的 gobject-introspection 会带来系统
 # python3.11 的 libpython3.11，它不能替代 3.12，否则产物仍会在目标机上报缺 3.12。
 existing_names = {Path(str(entry[0])).name for entry in a.binaries}
-for source, destination in _libpython_binaries():
-    if Path(source).name not in existing_names:
-        a.binaries.append((source, destination))
-        existing_names.add(Path(source).name)
+for dest_name, source, typecode in _libpython_binaries():
+    if dest_name not in existing_names:
+        a.binaries.append((dest_name, source, typecode))
+        existing_names.add(dest_name)
 
 # gi 钩子即使只被 libcairo 这类外围 typelib 触发，也会把 typelib 收进 gi_typelibs/。
 # typelib 必须与系统里的库版本匹配，因此一律不随产物分发。
