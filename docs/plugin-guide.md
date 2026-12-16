@@ -1,6 +1,6 @@
 # 格子铺（Cubby）插件开发指南
 
-本指南将带你从零开始创建一个完整的格子铺插件，并说明如何将现有的 `image-viewer` 插件迁移到新架构。
+本指南说明如何从零创建一个完整的格子铺插件，以及现有插件的目录、契约与开发约定。
 
 插件分为两类：**常规内嵌插件**（本指南主体）与**独立运行环境插件 / Companion 插件**（见 §2.1、§2.2 及 `docs/core-direction.md` §9 的「外部程序接入规范」）。
 
@@ -208,8 +208,9 @@ class ImageCleanerPlugin(PluginBase):
 不叠加高亮。插件侧不需要维护按钮状态；旧实现返回的 `{ buttons, activate, clearActive }`
 控制器已随 `renderExtensions` 一起删除。
 
-> 目前已落地的 Companion 插件示例：`image-cleaner`（全相册重复/相似清理）与 `pixiv-sync`
-> （Pixiv 同步），都走 `native` 面板 + `embedUrl` 旧壳回落。
+> 目前已落地的 Companion 插件：`image-cleaner`（全相册重复/相似清理）与 `pixiv-sync`
+> （Pixiv 同步），都走 `native` 面板 + `embedUrl` 旧壳回落；`netease-music` 走 `view` 型入口，
+> 视图由媒体播放器内容页渲染。
 
 ## 2.2 重型依赖与独立运行环境（runtime）
 
@@ -334,7 +335,7 @@ class PluginBase(ABC):
         插件可重写此方法以支持自定义根目录。"""
         return Path(self.config['directories']['data_root']).resolve()
 
-    # ===== 文件与缩略图契约（Shell 的 /file、/thumbs 路由直接调用，见 §7.3） =====
+    # ===== 文件与缩略图契约（Shell 的 /file、/thumbs 路由直接调用，见 §6.3） =====
 
     def get_file_roots(self) -> List[Path]:
         """允许 /file 访问的根目录列表。跨多根插件覆写（如 media-player）"""
@@ -352,7 +353,7 @@ class PluginBase(ABC):
 ```
 
 > 四个文件/缩略图成员是**基类契约**，宿主侧不再用 `getattr` 探针读取。宿主与附属插件
-> 之间的这部分约定由 `tests/test_plugin_host_contract.py` 固定形状（见 §7.3）。
+> 之间的这部分约定由 `tests/test_plugin_host_contract.py` 固定形状（见 §6.3）。
 
 ### 3.2 编写插件类
 
@@ -401,7 +402,7 @@ class MyPlugin(PluginBase):
 
 - 所有方法自动获得命名空间前缀 `插件名__`，前端调用时使用 `Bridge.call('method_name', ...)`（无需手动加前缀，`Bridge` 会自动处理）。
 - 方法参数和返回值必须是 JSON 可序列化的类型（dict、list、str、int、float、bool、None）。
-- 文件访问应通过 `/files/` 和 `/thumbs/` 路由（由 Shell 提供），避免直接返回本地绝对路径。
+- 文件访问应通过 `/file`、`/files/` 和 `/thumbs/` 路由（由 Shell 提供），避免直接返回本地绝对路径。
 - 插件可通过重写 `get_data_root()` 方法支持自定义数据根目录，Flask 路由会根据 `?plugin=插件名` 动态获取根目录。
 - **不要覆写 `save_settings()`**——基类已统一实现「校验 → 持久化 → 变更检测 → 调用 `on_settings_changed()`」。需要响应设置变更时，覆写 `on_settings_changed()` 即可。
 
@@ -815,7 +816,7 @@ async _syncFreshness(reload) {
   Windows 上目录枚举顺带给出每个文件的大小，短路判据因此还会比"目录内纳入索引的文件大小
   之和"，同长度的替换之外的变化能在同步里被发现；POSIX 上这一步要逐个 stat，与"稳态零
   stat"冲突，故跳过。派生缓存自己按 mtime/size 失效兜住多数场景，权威结论由校验给出。
-  目录不大、且"文件被替换必须立刻反映"的插件（如 image-viewer 的一个相册几十张）开
+  目录不大、且"文件被替换必须立刻反映"的插件（如 document-reader 的一个文档目录）开
   `stat_entries: True` 换准确度；十几万条目的大媒体库保持默认 `False`。
 - **条目键与多根**：条目键 = `前缀/根内相对路径`，与插件对外用的路径同形 —— 派生缓存的
   键（缩略图键、索引键）可以直接复用。声明了 `key_of`（如媒体库用路径的 md5 前 16 位）时，
@@ -939,25 +940,32 @@ async _syncFreshness(reload) {
 | API 方法                  | 参数                                              | 返回值                                                                                      | 说明                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | ------------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `list_images`           | `rel_path, page, per_page, sort_by, sort_order` | `{images, page, total, has_next, has_prev, settings}`                                     | 获取图片列表（含尺寸缓存）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `list_folder_items`     | `rel_path, page, per_page, sort_by, sort_order` | `{items, all_images, all_truncated, all_offset, page, total, image_total, has_next, has_prev, settings}` | 混合瀑布流列表：直接图片 + 直接子相册 p0 瓦片（只处理一层嵌套）；`all_images` 为按瀑布流顺序展开的完整连续浏览序列（上限 5000 条，超出返回 `all_truncated: true`），每个子文件夹内部的页块恒按文件名自然序 p0→pN（排序设置只决定顶层瓦片顺序，不翻转作品内部的页序），块首即该瓦片封面；`all_offset` 为当前页首项在完整序列中的起始偏移（分页对齐，防止灯箱错位）；卡片 `use_time_name` 标记该瓦片是否启用「Pixiv 排序支持」；圆圈数量角标在数量已知时一律显示，与排序模式无关；`sort_by=time_name`（Pixiv 排序支持）时：顶层作品/单图按**前导数字**（作品 ID）排序且方向生效（倒序 = 新作品在前），多图作品（子文件夹）与单图（平铺文件）在同一个序列里混排（不是先文件夹后单图），无数字名排最后，作品内部多图片仍按 p0→p1（`is_pixiv_work_dir` 判定当前目录自身是作品时整层按页序） |
-| `list_albums`           | 无                                                | `{albums, config, changed, cached?}`                                                      | 相册全量索引（增量扫描 + 30s TTL 内存缓存，`cached` 标记命中）；`config` 为 `{collapsed, promoted}` 收纳/提升配置                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `list_folder_items`     | `rel_path, page, per_page, sort_by, sort_order` | `{items, all_images, all_truncated, all_capped, all_offset, page, total, image_total, pending_count, sequence_pending, has_next, has_prev, settings}` | 混合瀑布流列表：直接图片 + 直接子相册 p0 瓦片（只处理一层嵌套）；`all_images` 为按瀑布流顺序展开的完整连续浏览序列（上限 5000 条，超出返回 `all_truncated: true` 且 `all_capped: true`），每个子文件夹内部的页块恒按文件名自然序 p0→pN（排序设置只决定顶层瓦片顺序，不翻转作品内部的页序），块首即该瓦片封面；`all_offset` 为当前页首项在完整序列中的起始偏移（分页对齐，防止灯箱错位）；`pending_count` 是当前页待二级补齐的容器瓦片数，`sequence_pending` 表示 `all_images` 因跳过这些容器而不完整；卡片 `use_time_name` 标记该瓦片是否启用「Pixiv 排序支持」；圆圈数量角标在数量已知时一律显示，与排序模式无关；`sort_by=time_name`（Pixiv 排序支持）时：顶层作品/单图按**前导数字**（作品 ID）排序且方向生效（倒序 = 新作品在前），多图作品（子文件夹）与单图（平铺文件）在同一个序列里混排（不是先文件夹后单图），无数字名排最后，作品内部多图片仍按 p0→p1（`is_pixiv_work_dir` 判定当前目录自身是作品时整层按页序） |
+| `load_album_tiles`      | `paths`（相对路径列表）                           | `{tiles: {path: {cover, cover_mtime, total_count, image_count, width, height, use_time_name}}}` | 按批补齐相册瓦片：封面、递归图片数与封面尺寸；非法或不存在的目录不出现在结果里 |
+| `list_album_images`     | `rel_path`                                       | `{images, offset, capped}`                                                                 | 一个目录（含直接子目录）的连续浏览序列，供灯箱打开时替换 `list_folder_items` 的待补序列；`offset` 是各子目录在序列中的起点 |
+| `list_albums`           | 无                                                | `{albums, config, changed, stale, warming, cached?}`                                       | 相册全量索引（增量扫描 + 30s TTL 内存缓存，`cached` 标记命中）；`config` 为 `{collapsed, promoted, expanded, visible_empty_dirs}`；`stale` / `warming` 表示快照是否陈旧或正在首次建立 |
 | `create_folder`         | `rel_path`                                      | `{success, path \| error}`                                                                  | 根目录（或指定相对目录）下新建相册文件夹（路径安全校验）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `get_album_config`      | 无                                                | `{collapsed, promoted}`                                                                    | 相册收纳/提升配置                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `get_album_config`      | 无                                                | `{collapsed, promoted, expanded, visible_empty_dirs}`                                      | 相册收纳 / 提升 / 展开 / 保留可见配置                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `set_album_config`      | `rel_path, action`                              | `{success, config}`                                                                        | `action ∈ collapse/expand/promote/unpromote`；变更后失效相册 TTL 缓存                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `get_image_info`        | `rel_path`                                      | `{success, rel_path, size, width, height \| error}`                                        | 单图存储大小与分辨率（全屏查看器右侧信息面板）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `regenerate_thumbs`     | `[rel_paths]`                                   | `{regenerated, errors}`                                                                   | 重新生成选中图片的缩略图（删除缓存并重建，修复坏缩略图）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `regenerate_thumbs`     | `[rel_paths]`                                    | `{regenerated, errors, version}`                                                           | 重新生成选中图片的缩略图（删除缓存并重建，修复坏缩略图）；`version` 是本次强制重建的单调版本号，用于盖过 `/thumbs` 缓存 |
 | `refresh`               | 无                                                | `{success, ...report}`                                                                    | **兼容入口**：转发到壳统一刷新的「同步」（重新扫描目录，新增/替换图片立即生效）；新代码用 `system_freshness_sync` / `system_freshness_verify` |
 | `list_dir`              | `rel_path`                                      | `[{name, path}]`                                                                          | 列出子目录                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `delete_files`          | `[rel_paths]`                                   | `{deleted, errors}`                                                                       | 批量删除文件（同步清理缩略图缓存与尺寸元数据）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `move_files`            | `[rel_paths], dest_rel`                         | `{moved, errors}`                                                                         | 批量移动文件（重名自动递增后缀）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `rebuild_all`           | `rel_path='', force=True`                       | `{started, running, total \| error}`                                                      | 全量/指定文件夹重建缩略图：空路径 + force 清空全部缓存重建；空路径 + force=False 全库增量补齐；非空路径只重建该文件夹                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `rebuild_all`           | `rel_path='', force=True`                       | `{started, running, total, version \| error}`                                             | 全量/指定文件夹重建缩略图：空路径 + force 清空全部缓存重建；空路径 + force=False 全库增量补齐；非空路径只重建该文件夹 |
 | `rebuild_folder`        | `rel_path`                                      | 同 `rebuild_all(force=False)`                                                             | 只重建指定相册（增量补齐，相册菜单入口）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `rebuild_status`        | 无                                                | `{running, done, success, cancelled, rebuild_path, total, processed, current, error_count, errors}` | 后台重建任务进度（前端轮询；错误保留最近 200 条）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `rebuild_status`        | 无                                                | `{running, done, success, cancelled, rebuild_path, total, processed, current, error_count, errors, version}` | 后台重建任务进度（前端轮询；错误保留最近 200 条）；`version` 用于缩略图 URL 版本号 |
 | `rebuild_cancel`        | 无                                                | `{success \| error}`                                                                        | 请求取消后台重建（已生成缩略图保留）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `get_settings`          | `rel_path`                                      | `{row_height, per_page, sort_by, sort_order, root_dir, pixiv_explicit}`                   | 获取文件夹生效设置（逐级继承 + 全局回退）；`pixiv_explicit` 标记 Pixiv 排序配置点                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `save_settings`         | 两种形态：`save_settings(settings_dict)` 或 `save_settings(rel_path, settings)` | `{success}`                                                                               | 保存全局（schema 过滤）或文件夹级设置（进 `folders[rel_path]`）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `get_root_dir`          | 无                                                | `str`                                                                                     | 获取当前使用的根目录                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `clear_folder_settings` | `rel_path`                                      | `{success}`                                                                               | 清除文件夹独立设置，回退到全局                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `get_settings`          | `rel_path`                                      | `{row_height, per_page, sort_by, sort_order, pixiv_fuzzy, album_sort_by, album_sort_order, root_dir, pixiv_explicit}`（已存储的其他 schema 键如 `lightbox_cache` 原样带出） | 获取文件夹生效设置（逐级继承 + 全局回退）；`pixiv_explicit` 标记 Pixiv 排序配置点 |
+| `save_settings`         | 两种形态：`save_settings(settings_dict)` 或 `save_settings(rel_path, settings)` | `{success, errors?}`                                                                      | 注册键仍是 `save_settings`，绑定到 `SettingsResolver.save_folder`：保存全局（schema 过滤，插件级键）或文件夹级设置（进 `folders[rel_path]`） |
+| `get_root_dir`          | 无                                                | `str`                                                                                     | 获取当前使用的根目录 |
+| `diagnose`              | `method=''`                                       | 诊断字典：`method`、`root_dir`、`roots`、目录/索引诊断字段、`list_cache_entries`、`meta_entries`、`settings_by_path` 等 | 诊断钩子：目录事实来源与规模、各阶段耗时与重建重扫目录数 |
+| `clear_folder_settings` | `rel_path`                                      | `{success}`                                                                               | 清除文件夹独立设置，回退到全局 |
+| `list_roots`            | 无                                                | `[{path, label, is_primary, exists, namespace, prefix}]`                                 | 全部根目录；附属插件用 `prefix` 拼虚拟路径 |
+| `browse_dir`            | `path=''`                                         | 共享目录枚举结果（`entries` 带 `is_image_dir`；出错时为 `{error}`）                       | 浏览本机目录（绝对路径），供设置页添加额外图片目录 |
+| `delete_folder`         | `rel_path`                                        | `{success}` 或 `{success: false, error}`                                                  | 删除递归无图片的空目录（含只剩空子目录的情况），根目录与受保护路径拒绝 |
+| `list_recent_images`    | `page, per_page`                                  | `{items, all_images, page, per_page, total, reach, image_total, has_next, has_prev, scanned_dirs, partial, warming}` | 最近更新的作品 / 单图，按单元 mtime 倒序分页 |
 
 > 说明：所有 API 的 `rel_path` 均经过 `is_safe_path` 校验；`per_page` 后端封顶 200；`list_folder_items` 的 `all_images` 截断上限 5000。
 
@@ -1160,13 +1168,13 @@ eq-text` 且内容页上报 `state: "ok"` 时，壳把状态点换成四柱迷�
 | --- | --- | --- |
 | 逻辑页 → 壳 | `cubby:native-ready` | 就绪 |
 | 壳 → 逻辑页 | `cubby:native-init` | 开始取数并提交 blocks |
-| 逻辑页 → 壳 | `cubby:schema` | `{blocks, toolbar?, layout?}` |
+| 逻辑页 → 壳 | `cubby:schema` | `{blocks, toolbar?, layout?, toast?}` |
 | 壳 → 逻辑页 | `cubby:native-action` | `{action, payload}`，payload 发送前做 JSON 克隆 |
 | 逻辑页 → 壳 | `cubby:native-error` | 内容加载失败 |
 
 blocks 的组件词汇（`shell/frontend/src/core/plugin-content.ts`）：`text`、`heading`、`stats`、
 `section`、`banner`、`code`、`kv`、`table`、`list`、`cards`、`checkbox-list`、`form`、`actions`、
-`progress`、`empty`、`image-grid`。规则：
+`progress`、`empty`、`image-grid`、`confirm`。规则：
 
 - native 内容不接收任意 HTML；交互只回传动作标识，壳不解释业务；
 - 逻辑页统一装载 `/shell/native-client.js`，用 `NativeExtension.create({ onInit, onAction, onDispose })`
@@ -1210,7 +1218,7 @@ const thumbSrc = Bridge.thumbUrl('subdir/photo.jpg');
 
 // 获取原图 URL
 const originalSrc = Bridge.originalUrl('subdir/photo.jpg');
-// 返回：/files/subdir/photo.jpg?plugin=image-viewer
+// 返回：/file?path=subdir%2Fphoto.jpg&plugin=image-viewer
 ```
 
 ### 4.9 全局 UI 组件
@@ -1355,24 +1363,25 @@ Shell 端的 `App.vue` 通过 MutationObserver 监听此属性变化并自动控
 
 ---
 
-## 7. 文件服务与动态根目录
+## 6. 文件服务与动态根目录
 
-### 7.1 文件路由
+### 6.1 文件路由
 
-Shell 提供两个文件服务路由：
+Shell 提供三个文件服务路由：
 
-- `/files/<path:filepath>?plugin=插件名`：提供原始文件
+- `/file?path=<urlencoded>&plugin=插件名`：提供原始文件（新路径，绝对路径不会被路由吞掉）
+- `/files/<path:filepath>?plugin=插件名`：同一能力的兼容旧路径
 - `/thumbs/<path:filepath>?plugin=插件名`：提供缩略图
 
-这两个路由会根据 `plugin` 参数动态获取对应插件的 `get_data_root()` 返回值作为根目录，并进行路径安全检查。
+这三个路由会根据 `plugin` 参数动态获取对应插件的 `get_data_root()` 返回值作为根目录，并进行路径安全检查。
 
 需要跨多个媒体根目录提供文件的插件（如 `media-player`）可以覆写 `get_file_roots()`，
-返回所有允许访问的根目录列表；`/files/` 路由会对每个根目录做安全检查。
-此时前端应使用 URL 编码后的绝对路径访问文件：
+返回所有允许访问的根目录列表；`/file` 与 `/files/` 路由会对每个根目录做安全检查。
+此时前端应使用绝对路径访问文件（`Bridge.originalUrl` 会自行编码，不要再套一层 `encodeURIComponent`）：
 
 ```javascript
 // 绝对路径（media-player 跨根场景）
-const src = Bridge.originalUrl(encodeURIComponent('D:/音乐/cover.jpg'));
+const src = Bridge.originalUrl('D:/音乐/cover.jpg');
 // 相对路径（普通单根插件）
 const src = Bridge.originalUrl('subdir/photo.jpg');
 ```
@@ -1402,21 +1411,21 @@ def resolve_file_path(self, rel_path):
 - 外部脚本 / curl / nginx 注入用请求头：`X-Cubby-Token: <token>`；
 - 未携带令牌返回 `401`（`/api` 前缀为 JSON，浏览器路径为标记页）；越权路径返回 `403`；不存在的资源返回 `404`；
 - `/health`（200 JSON）与页面/静态资源不要求令牌；
-- 错误页在浏览器顶层打开时自动跳转到壳内 `/status?code=…` 视图统一展示（见 §7.4）。
+- 错误页在浏览器顶层打开时自动跳转到壳内 `/status?code=…` 视图统一展示（见 §6.4）。
 
 **凭据文件不在文件服务范围内**：`.config/auth_token.txt` 是长期有效的进程外凭据，
 **任何**数据路由都不会把它作为媒体资源返回 —— 即使某个插件的根目录（`get_file_roots()`
 或 `thumb_dir`）恰好覆盖了 `.config`，请求该文件也只得到 `403`。这条判定由 Shell
 独立执行，**不参与**「是否在允许根之内」的判断。
 
-插件自己的凭据同样可以受这道防护：在设置项上声明 `"secret": True`（见 §8.2），
+插件自己的凭据同样可以受这道防护：在设置项上声明 `"secret": True`（见 §7.2），
 Shell 就会拒绝把该插件的设置文件当媒体资源返回；敏感内容存在别处时，覆写
 `PluginBase.get_protected_paths()` 申报具体路径即可。**申报是插件主动发起、Shell 执行**：
 插件只说明"什么是敏感的"，执行点始终在 Shell，插件侧没有关闭或绕过它的接口。
 
 Shell **不维护系统路径黑名单**：把整个盘符当媒体根（一整块媒体盘）是正当用法，
 因此壳不会因为「根看起来太宽」而拒绝；插件读写哪些路径由插件作者与安装者自负其责
-（见 §11 权限声明一节）。受保护清单也是同一套取向：它防的是插件把凭据文件当媒体发出去
+（见 §10 权限声明一节）。受保护清单也是同一套取向：它防的是插件把凭据文件当媒体发出去
 这类事故，不是隔离插件 —— 插件后端在主进程内运行，读同一个文件不必经过任何路由
 （见「插件是受信代码」）。
 
@@ -1430,7 +1439,7 @@ Shell **不维护系统路径黑名单**：把整个盘符当媒体根（一整�
 `frame-src`），否则将来它转为强制执行时会被拦掉。新增此类来源时，同步更新
 `shell/backend/file_server.py` 的 `_SECURITY_HEADERS` 与对应测试。
 
-### 7.2 共享基建：浏览本机媒体目录
+### 6.2 共享基建：浏览本机媒体目录
 
 需要「让用户挑一个/多个媒体目录」的插件（image-viewer 的图片文件夹、media-player 的
 媒体文件夹等）不要各写一套文件浏览器。这张表分两层，**先看第 2 层**：
@@ -1474,7 +1483,7 @@ def browse_dir(self, path: str = ''):
 因为媒体播放器 / 漫画 / 文档阅读也要同一套「多位置文件夹」界面，才**整体搬**到 Shell：
 类名与数值都没改，image-viewer 改成引用回来。所以：
 
-- **插件侧声明 `type:"directory"` 即可**，不需要写任何前端代码（见 §8.2）；
+- **插件侧声明 `type:"directory"` 即可**，不需要写任何前端代码（见 §7.2）；
 - 需要自己控制布局时才直接用 `window.FolderPicker.createList({paths, placeholder, emptyText, labels, onBeforeOpen})`，
   返回 `{element, getPaths, setPaths, addPath, render}`；
 - 需要单独弹一次目录选择器用 `await window.FolderPicker.openDirBrowser(startPath)`（取消返回 `null`）。
@@ -1482,7 +1491,7 @@ def browse_dir(self, path: str = ''):
   **每个 HTML 页面**（不只是 `index.html`：插件可以有子页面），插件自己的 HTML
   不用声明 `<script>` / `<link>`。
 
-#### 7.2.1 「网络位置」：把远端共享项变成一个本地目录（供方契约）
+#### 6.2.1 「网络位置」：把远端共享项变成一个本地目录（供方契约）
 
 目录列表里的「网络位置」按钮按 **placement = `network-location`** 发现提供方，因此
 **壳不认识任何具体插件、提供方与宿主互不声明依赖**（没有 `dependencies`）：
@@ -1507,7 +1516,7 @@ def browse_dir(self, path: str = ''):
 参考实现：`plugins/group-mesh`（`get_extensions()` + `frontend/network-location.html` +
 后端 `mirror_share`）。
 
-### 7.3 插件如何生成缩略图
+### 6.3 插件如何生成缩略图
 
 `/thumbs` 消费的四个成员都是 `shell/backend/plugin_base.py` 里 **`PluginBase` 的正式契约**，
 不是"宿主碰巧 getattr 得到"的隐式约定（历史上它们是探针式的，宿主把 `thumb_dir` 改成方法
@@ -1563,7 +1572,7 @@ def _get_thumb(self, rel_path: str) -> Path:
 > 因此它复用宿主的缩略图而不复制一份缓存。这四个成员既然是基类契约，宿主侧改动
 > 就受 `tests/test_plugin_host_contract.py` 的回归保护。
 
-### 7.4 状态页与壳内错误视图
+### 6.4 状态页与壳内错误视图
 
 - **状态码语义**：`401`（未授权）/ `403`（越权）/ `404`（不存在）由后端返回，`/api` 前缀为 JSON（`{error, detail}`），浏览器路径为本体风格标记页；
 - **壳内统一展示**：插件 iframe 加载到错误标记页时（标记页 `<html>` 带 `data-status-page="<code>"` 属性），Vue 壳检测后自动跳转壳内建视图 `/status?code=…&from=…` 显示错误卡片（含重试）；浏览器顶层直接访问错误 URL 时标记页 JS 自动跳转同一视图；
@@ -1572,9 +1581,9 @@ def _get_thumb(self, rel_path: str) -> Path:
 
 ---
 
-## 8. 设置持久化
+## 7. 设置持久化
 
-### 8.1 存储位置
+### 7.1 存储位置
 
 所有插件设置统一存储在 `.config/plugins/<插件名>.json`（由 `SettingsStore` 管理），**不要**在插件目录下创建 `settings.json` 文件。
 
@@ -1586,7 +1595,7 @@ def _get_thumb(self, rel_path: str) -> Path:
     └── image-viewer.json
 ```
 
-### 8.2 声明设置项
+### 7.2 声明设置项
 
 在插件类中通过 `settings_schema` 声明设置项，框架自动完成持久化，壳按 schema 渲染表单：
 声明 `frontend.chrome` 的插件由壳的 `PluginSettingsModal` 在顶栏「设置」里打开，保存后内容页
@@ -1702,7 +1711,7 @@ class MyPlugin(PluginBase):
 - `update_setting()` 写同一个键时同样判定，返回 `False` —— 否则运行期回写可以绕过
   设置面板的限权，重启后仍会生效；
 - 判定做在 `PluginBase`，**覆写 `save_settings()` 不会绕过**（image-viewer 的
-  `save_folder_settings` 就调用的基类实现）；
+  `SettingsResolver.save_folder` 就调用基类实现）；
 - 未声明的键（每页数量、字号、排序一类）行为完全不变，任何主体都能改；
 - 没有主体的调用（用例、CLI、插件自身的运行期回写）不受限：判据是**凭据**而不是
   "有没有主体"，网络请求路径上主体必然存在（壳在 `before_request` 里鉴权后注入）。
@@ -1798,14 +1807,14 @@ def get_protected_paths(self):
   也变成 403。只申报凭据文件。
 
 `type: "directory"` 的字段在插件设置弹窗里渲染成**与图片相册完全相同的目录列表** ——
-不是"样子像"，而是同一个实现（`window.FolderPicker`，见 §7.2；壳弹窗、native form 与内容页
+不是"样子像"，而是同一个实现（`window.FolderPicker`，见 §6.2；壳弹窗、native form 与内容页
 `settings.js` 都直接调它）：
 
 - 每行是「主要 / 额外」标签 + 路径 + 方形 `icon:x` 删除按钮；第一行是**位置**属性而不是固定标记，
   所以每行都能删 —— 删掉第一行后下一行自动顶上成为主要目录；
 - 下面是「输入框 + 浏览… + 添加」：可以手输绝对路径、回车添加，或点「浏览…」
   弹出宿主目录选择器（`system_browse_dir` → 共享基建
-  `media_catalog.list_subdirectories`，见 §7.2），可看盘符、逐级下钻、
+  `media_catalog.list_subdirectories`，见 §6.2），可看盘符、逐级下钻、
   看到每个目录「含图片 / 视频 / 音乐」。该端点管理员专属：非管理员点「浏览…」
   会看到"目录读取失败"，手输路径仍然可用；
 - 重复目录（含只差尾斜杠的写法）与空路径会被拒绝并提示。
@@ -1860,7 +1869,7 @@ def get_settings(self):
 #### `local_only`：该目录只接受本机路径
 
 默认情况下目录列表带一个「网络位置」入口：让用户把某个远端共享项取回本地一个
-目录，再把**那个本地目录**加进列表（详见 §7.2.1）。这对"媒体根目录"是正确的 ——
+目录，再把**那个本地目录**加进列表（详见 §6.2.1）。这对"媒体根目录"是正确的 ——
 取回来的就是本地文件。
 
 但对**目录本身就是产物**的字段，这个入口是错的：例如 group-mesh 的「远端下载目录」
@@ -1876,7 +1885,7 @@ def get_settings(self):
 判断标准一句话：**这个目录是用来"装结果"的，还是用来"当来源"的？** 装结果的
 （下载落点、导出目录）用 `local_only`；当来源的（媒体根、相册根）不要用。
 
-### 8.3 读取与写入
+### 7.3 读取与写入
 
 | 场景                   | 方法                                                        |
 | ---------------------- | ----------------------------------------------------------- |
@@ -1891,7 +1900,7 @@ def get_settings(self):
 各写同一个 JSON 的不同键，谁都不会丢掉对方的键）。`update_setting` 写入失败时返回
 `False` 并记一条 warning —— 调用方只判真假时，日志是唯一的排障线索。
 
-### 8.4 响应设置变更
+### 7.4 响应设置变更
 
 **不要覆写 `save_settings()`**。设置变更时，基类会自动调用 `on_settings_changed(changed_keys)`，只需覆写它：
 
@@ -1904,19 +1913,19 @@ def on_settings_changed(self, changed_keys):
             self._list_cache.clear()
 ```
 
-保存设置后前端会自动刷新（集中面板 → postMessage → iframe reload；插件弹窗 → 保存后自动 reload），无需手动实现刷新逻辑。
+保存设置后壳只发 `settings-saved` 事件，不会自动 reload iframe；内容页收到后需要自己重读设置并刷新界面（`image-viewer` 在 `saveSettings` 中显式刷新），不要依赖壳替你刷新。
 
-### 8.5 特殊案例：image-viewer 的 per-folder 设置
+### 7.5 特殊案例：image-viewer 的 per-folder 设置
 
-image-viewer 需要在不同文件夹应用不同设置（如行高、排序），这类设置不在 `settings_schema` 中，而是作为 `folders` 键（结构 `{__global__: {...}, "pixiv": {...}, ...}`）经 `update_setting('folders', ...)` 存入 SettingsStore（`.config/plugins/image-viewer.json`）。
+image-viewer 需要在不同文件夹应用不同设置（如行高、排序）：`row_height`、`sort_by` 等键仍声明在 `settings_schema` 中，全局值写插件级键；文件夹级覆盖存 `folders` 键的 `folders[rel_path]`（旧位置 `folders['__global__']` 只作历史读取，当前代码不写入），经 `update_setting('folders', ...)` 存入 SettingsStore（`.config/plugins/image-viewer.json`）。
 
-前端调用的 `save_settings` API 实际注册为 `save_folder_settings`，支持两种形态（`save_folder_settings(settings_dict)` 保存全局，走 `super().save_settings()` 保持 schema 过滤与变更检测；`save_folder_settings(rel_path, settings)` 保存文件夹级，写入 `folders[rel_path]` 并剥离 `root_dir`）。
+前端调用的 `save_settings` API 实际注册键就是 `save_settings`，绑定到 `SettingsResolver.save_folder`，支持两种形态（`save_settings(settings_dict)` 保存全局，走 `PluginBase.save_settings()` 保持 schema 过滤与变更检测；`save_settings(rel_path, settings)` 保存文件夹级，写入 `folders[rel_path]` 并剥离 `root_dir`）。
 
 **逐级向上继承**：`get_settings(rel_path)` 按「当前文件夹 → 父文件夹 → … → 全局 → 硬默认」合并设置。在父文件夹（如 `pixiv`）上启用 `time_name` 排序后，其下**所有子文件夹自动继承**同一排序，除非某个子文件夹被单独修改（`folders[该路径]` 存在）——单独修改的子文件夹以自己为准，并继续向其子文件夹传播。
 
 **Pixiv 排序只考虑两层嵌套**：`get_settings` 返回 `pixiv_explicit`（当前文件夹自身是否显式设置了 Pixiv 排序，即配置点）。配置点（如 pixiv 主文件夹）显示其子相册网格（作者卡片），继承 Pixiv 排序的子文件夹（作者层）才显示混合瀑布流（作品 p0 瓦片 + 连续浏览）。
 
-### 8.6 运行时状态 vs 用户设置
+### 7.6 运行时状态 vs 用户设置
 
 | 类型       | 存放位置                           | 示例                         |
 | ---------- | ---------------------------------- | ---------------------------- |
@@ -1927,7 +1936,7 @@ image-viewer 需要在不同文件夹应用不同设置（如行高、排序）�
 
 ---
 
-## 9. 调试与测试
+## 8. 调试与测试
 
 1. **查看插件是否被加载**：启动主程序，控制台会输出 `[PluginManager] 加载成功: <name>`。
 2. **检查前端资源**：在浏览器中直接访问 `http://127.0.0.1:18080/plugins/<name>/frontend/index.html`，确认能正常打开。
@@ -1936,7 +1945,7 @@ image-viewer 需要在不同文件夹应用不同设置（如行高、排序）�
 5. **检查注入是否成功**：在控制台输入 `typeof Bridge`，应返回 `"object"`；输入 `typeof createTree`，应返回 `"function"`。
 6. **状态调试（--status-debug）**：以 `python main.py --web-only --status-debug` 启动后，访问 `/status` 显示壳内调试面板（健康检查 200 / API 鉴权 401 / 错误跳转演示），用于验证鉴权与错误页行为。
 7. **一键调试环境**：`python tools/debug/debug_status_pages.py` 自动起独立端口调试服务器（注入「坏插件」演示 iframe 404 → 壳内错误卡片链路），并用 requests 打印 11 个 HTTP 场景触发表，浏览器打开 `/status` 即调试面板；Ctrl+C 自动清理。
-8. **HTTP 直连注意**：`/api`、`/file`、`/thumbs` 受令牌保护（见 §7.1），curl 测试需带 `X-Cubby-Token` 头，或先访问首页拿 Cookie；无 Cookie 客户端访问 `/thumbs/x.png` 会得到 401 而非 404。
+8. **HTTP 直连注意**：`/api`、`/file`、`/files`、`/thumbs` 受令牌保护（见 §6.1），curl 测试需带 `X-Cubby-Token` 头，或先访问首页拿 Cookie；无 Cookie 客户端访问 `/thumbs/x.png` 会得到 401 而非 404。
 9. **真实浏览器端到端（改壳前端后建议跑）**：
 
    ```bash
@@ -1960,18 +1969,19 @@ image-viewer 需要在不同文件夹应用不同设置（如行高、排序）�
     标记，壳导航与内容面板、标题是否同步，侧栏分隔条 hover 是否出现指示线，声明了
     `frontend.chrome.freshness` 的插件是否挂上 `.obx-fresh`，以及控制台有没有 `SEVERE`。
     参数：`--plugin <name>` 只查一个插件，`--json <path>` 输出机器可读结果。退出码：`0` 全部
-    PASS（含 SKIP）、`1` 有 FAIL、`2` 环境或参数错误（缺 `shell/frontend/dist`、Chrome、
-    selenium，或连不上壳）。设置弹窗保存、搜索回填与迷你 EQ 暂不在断言范围内。
+    检查项 PASS、`1` 有 FAIL、`2` 环境或参数错误（缺 `shell/frontend/dist`、Chrome、
+    selenium，或连不上壳）、`3` 没有 FAIL 但存在 SKIP（SKIP 不算通过）。设置弹窗保存往返、
+    搜索回填/清空与迷你 EQ 在另起的隔离实例中检查（`--base-url` 时跳过这三项）。
 
 ---
 
-## 10. 常见问题
+## 9. 常见问题
 
 | 问题             | 原因                                     | 解决                                                                                                |
 | ---------------- | ---------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | 导航栏不显示插件 | `manifest.json` 格式错误或缺少必填字段 | 检查 JSON 语法，确保`name`、`frontend.route` 等字段存在                                         |
 | 点击导航无反应   | 前端路由未正确注入                       | 检查`frontend.route` 是否以 `/` 开头，且不与其他插件冲突                                        |
-| iframe 白屏      | 前端入口文件不存在或路径错误             | 确认`frontend/entry` 指向的文件存在，且 Flask 能访问                                              |
+| iframe 白屏      | 前端入口文件不存在或路径错误             | 确认 `frontend.entry` 指向的文件存在（壳固定加载 `frontend/index.html`），且 Flask 能访问 |
 | API 调用失败     | 方法名拼写错误或后端未注册               | 检查方法名是否与`register_api` 返回的键一致，调用时使用 `Bridge.call('method')`                 |
 | 图片无法显示     | URL 路径错误或文件不存在                 | 确保图片通过`Bridge.thumbUrl()` 或 `Bridge.originalUrl()` 获取 URL，且文件在 `data_root` 下   |
 | 缩略图不显示     | 缩略图未生成或路由错误                   | 推荐实现 `get_thumb_data()`（基于共享基建 `ThumbCache`，见 §3.4），由 `/thumbs` 路由按需生成；检查 `Bridge.thumbUrl()` 是否正确携带 `plugin` 参数，以及源文件是否在 `data_root` 下 |
@@ -1979,7 +1989,7 @@ image-viewer 需要在不同文件夹应用不同设置（如行高、排序）�
 
 ---
 
-## 11. 最佳实践
+## 10. 最佳实践
 
 - **插件命名**：使用 `kebab-case`，避免与 Python 模块名冲突。
 - **页面骨架归壳**：声明 `frontend.chrome`，让壳渲染品牌、导航、顶栏、搜索、状态与分隔条；内容页只写内容，不出现 `.view-sub-sidebar` / `.view-toolbar` / `.sub-sidebar-brand` / `.obx-nav-item`，也不复刻这些类的样式。内容页的 `.view-body` / `.view-content` / `.obx-scroll` 直接使用壳注入的定义。

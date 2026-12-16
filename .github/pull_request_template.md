@@ -1,6 +1,6 @@
 # 说明
 
-> 目标分支默认为 **`develop`**（日常改动都先进 develop）。只有发布/热修才把 `develop`
+> 目标分支以改动所属分支为准（日常改动进 **`develop`**，发布分支改动进对应 `release/*`）；只有发布/热修才把 `develop`
 > 合到 `main`。开 PR 时请在页面顶部确认 base 分支，别默认落在 `main` 上。
 
 ## 背景
@@ -17,7 +17,7 @@
 
 <!-- 列真实跑过的命令与结果，不要写"应该是好的"。
      ```
-     python -m unittest discover -s tests      # 178 例通过
+     python -m unittest discover -s tests      # 全量通过（按实际输出填写用例数）
      python tools/check_plugins.py             # 退出码 0
      ```
      涉及界面/交互的改动，请写清"在哪看、看到什么"（必要时附截图或日志片段）。 -->
@@ -32,7 +32,8 @@
 ## 自查清单
 
 - [ ] `git status` 干净：没有把 `data/`、`.config/`、`logs/`、构建产物（`dist/`、`__pycache__/`）带进提交
-- [ ] 与改动相关的门禁跑过：`ruff` / `check_version` / `check_plugins` / `check_packaging` / `unittest`
+- [ ] 与改动相关的门禁跑过（完整清单见根 [AGENTS.md](../AGENTS.md)）：至少 `ruff` / `check_version` / `check_plugins` /
+      `check_plugin_layering` / `check_packaging` / `check_docs` / `pyright` / `unittest`；改到前端、打包等再按对应清单补跑
       （改到打包相关文件时，另跑一次真实构建 + `tools/check_build_tree.py`）
 - [ ] 提交信息符合 [提交信息规范](../docs/commit-convention.md)：`<type>(<scope>): <subject>`，正文写背景/改动/验证
 - [ ] **涉及前端界面改动的，用真实浏览器看过**（`python main.py` 起应用，别只看单测）：

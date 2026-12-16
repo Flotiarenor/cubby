@@ -4,6 +4,7 @@
 
 - 职责：统一音频与视频媒体库：扫描媒体文件夹建立单一索引，按专辑 / 目录聚合后以列表、专辑卡与详情页浏览，并在舞台 + 播放栏内播放，附带混编歌单、歌词沉浸页、均衡器与网易云在线视图。
 - 形态：独立页插件，`frontend.route` = `/media-player`；`frontend.chrome` 声明页面骨架，壳加载内容页时追加 `?content=1`。
+- `manifest.json` 关键字段：`name` = `media-player`；`backend.entry` = `backend/main.py`；`backend.class` = `MediaPlayerPlugin`；`frontend.entry` = `frontend/index.html`；`frontend.route` = `/media-player`；`keepAlive` = `true`；`permissions` = `filesystem:read`；`dependencies` = `[]`；`icon` = `icon:headphones`；`minShellVersion` = `1.2.0`。
 - 页面 chrome：manifest 声明 `frontend.chrome`，品牌块、六项主导航、「我的歌单」动态组、顶栏动作、搜索框、状态栏与侧栏分隔条由壳的 `PluginChrome.vue` 渲染；iframe 内只剩内容（播放舞台、播放条、歌词沉浸页、队列与 EQ 浮层、列表 / 卡片与三个内容弹窗）。
 - 网易云入口由壳的 `PluginExtensions.vue` 渲染（`system_get_plugin_extensions` 取 `netease-music` 注册的 sidebar 项）；点击后壳发 `cubby:view`（取值 `ncm-daily` / `ncm-playlists` / `ncm-liked` / `ncm-my-playlists` / `ncm-login`），内容页按 view id 打开对应视图。本插件不内嵌其他插件 iframe，也不再自建 `#mp-extensions`。
 - 「新建歌单」的取舍：做成「我的歌单」组**组内条目**（id `playlist-new`，排在运行期歌单列表末尾），而不是顶栏动作 —— 入口与它作用的歌单列表在同一组里，空库时也始终可见；顶栏只留「刷新」（网易云视图）与「设置」。组内条目点击后发 `cubby:view: playlist-new`，内容页打开新建歌单弹窗。
@@ -148,7 +149,7 @@
 
 动态渲染的类名清单：
 
-- 由 `Object.assign(MediaPlayerApp.prototype, {...})` 扩回原型的成员数：`js/app.js` 15 个（含 `constructor`）、`js/app-ui-events.js` 7 个、`js/app-views.js` 13 个、`js/app-render.js` 27 个、`js/app-playback.js` 20 个、`js/app-stage.js` 22 个。
+- 由 `Object.assign(MediaPlayerApp.prototype, {...})` 扩回原型的成员分布在 `js/app.js`、`js/app-ui-events.js`、`js/app-views.js`、`js/app-render.js`、`js/app-playback.js`、`js/app-stage.js`，成员见各文件的文件地图行。
 - `js/app-render.js` 拼接：`.mp-loading`、`.mp-spinner`、`.empty-state`、`.empty-state--error`、`.empty-state-icon`、`.empty-state-text`、`.empty-state-hint`、`.mp-card-grid`、`.mp-card`、`.mp-card-cover`、`.mp-card-badge`、`.mp-card-body`、`.mp-card-title`、`.mp-card-sub`、`.mp-card-meta`、`.mp-card-play`、`.cover-fallback`、`.mp-list`、`.mp-list-group`、`.mp-row`、`.mp-row-index`、`.mp-row-cover`、`.mp-row-info`、`.mp-row-title`、`.mp-row-sub`、`.mp-row-tag`、`.mp-row-duration`、`.mp-row-actions`、`.mp-row-action`、`.mp-detail-hero`、`.mp-detail-cover`、`.mp-detail-info`、`.mp-detail-label`、`.mp-detail-title`、`.mp-detail-sub`、`.mp-detail-meta`、`.mp-detail-actions`、`.mp-hero-back`
 - `js/app-playback.js` 拼接：`.mp-queue-item`、`.q-index`、`.q-title`、`.q-kind`、`.q-remove`、`.mp-add-pl-item`、`.mp-context-menu`、`.pl-count`
 - `js/app-stage.js` 拼接：`.mp-eq-band`、`.mp-eq-value`、`.mp-eq-slider`、`.mp-eq-label`、`.mp-lyric-line`

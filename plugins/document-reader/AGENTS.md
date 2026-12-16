@@ -4,6 +4,7 @@
 
 - 职责：递归扫描配置的文档根目录并把它们聚合成书架，按格式选择阅读方式 —— txt 走 `TxtParser` 的章节偏移切片，md 与 epub 走后端白名单转换器产出的 HTML 片段，pdf 与其余格式交给系统默认程序；当前章正文可交给 edge-tts、OpenAI 兼容端点或系统离线音色朗读。
 - 形态：独立页插件，`frontend.route` 为 `/document-reader`；不承载 companion，也不内嵌进其它插件，`dependencies` 为空数组。
+- `manifest.json` 关键字段：`name` = `document-reader`；`backend.entry` = `backend/main.py`；`backend.class` = `DocumentReaderPlugin`；`frontend.entry` = `frontend/index.html`；`frontend.route` = `/document-reader`；`keepAlive` = `true`；`permissions` = `filesystem:read`、`filesystem:write`、`network:outbound`；`dependencies` = `[]`；`icon` = `icon:book-open`。
 - 页面 chrome：manifest 声明 `frontend.chrome`，品牌块、左栏导航、顶栏动作、搜索框、状态栏与侧栏分隔条由壳的 `PluginChrome.vue` 渲染；壳加载内容页时追加 `?content=1`，iframe 内只有内容（书架、阅读器、朗读设置整页、目录与阅读设置弹窗）。
 - 库外工具：`tool/tts_speed.py` 在命令行量「合成语音的速度能不能跟上播放速度」，复用本插件的引擎、切句与参数整理，只读设置与文档，不改任何状态。
 - 朗读端点契约：自建 OpenAI 兼容端点要实现的路由、请求字段、音色清单与失败语义见 [docs/document-reader-tts-endpoint.md](../../docs/document-reader-tts-endpoint.md)。
@@ -131,7 +132,7 @@
   - 壳 → 内容 `cubby:query`：搜索输入（壳侧 250ms 防抖），内容页按关键词过滤书架并在副标题上报「匹配 N / M 本」。
   - 内容 → 壳 `cubby:ready`：握手。壳收到后补发当前视图；内容页在 `init` 末尾主动发一次。
   - 内容 → 壳 `cubby:chrome`：`title` / `subtitle` / `view`（阅读态发空串清掉导航高亮、朗读设置页发 `voice`）、`actions`（`back.visible`、`settings`）、`nav`（`reader-tools.visible`、`all` / `marks` 徽标）、`search.enabled` 与 `search.value` / `search.clear`（切分类、进阅读态、开朗读设置时清空壳输入框）、`status`（`N 本 · 朗读 <引擎>`）。
-- 状态栏的引擎名取冒号/左括号前那一段（如 `edge`），因为壳的侧栏状态行只有一行宽。
+- 状态栏的引擎名取冒号/左括号前那一段（如 `edge`）。
 - **统一刷新控件由壳的 `PluginChrome` 挂载**（`shell/frontend/public/shell/freshness.js` 的 `Freshness.mount`，`plugin` 为 `document-reader`、`unit` 为「本」），内容页不再挂 `#nr-freshness`；壳在挂载后与 `activeView` / `freshness_scope` 变化时调 `autoSync`，内容页在 `plugin-shown` 时调 `Freshness.sync('document-reader', scope)`。同步/校验结论先到 `cubby:freshness`；紧跟的旧 `cubby:action: refresh` 带同一份报告作 `payload`，`_applyHostAction(action, payload)` 据此判回声、跳过（没有 `payload` 的 `refresh` 来自旧壳，照常重读）。阅读态只重读文档与书签、不重绘书架（`_reloadShelf` 的阅读态守卫）：重绘会用书架分类的标题/统计覆盖壳顶栏的书名。
 - 壳布局与组件类（内容 iframe 继续使用）：`.view-body`、`.view-content`、`.obx-scroll`、`.obx-icon`、`.btn`、`.btn-sm`、`.btn-primary`、`.btn-danger`、`.modal`、`.modal-box`、`.modal-body`、`.modal-footer`、`.search-input`、`.hidden`、`.empty-state`、`.empty-state-icon`、`.empty-state-text`、`.empty-state-hint`。
 - 内容页不得再出现 chrome 标记：`.view-sub-sidebar`、`.view-toolbar`、`.sub-sidebar-brand`、`.obx-nav-item`（`tools/plugin_ui_audit.py` 的 `iframe.content-only` 会检查）。

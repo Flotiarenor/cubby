@@ -4,6 +4,7 @@
 
 - 职责：把 `root_dir` 下含图片的一级子目录聚合成书架，按章节与图片分层浏览并单页阅读，并在同一数据根内承载禁漫（JM）下载任务管理。
 - 形态：独立页插件，`frontend.route` 为 `/manga-library`；不承载 companion，也不内嵌进其他宿主。
+- `manifest.json` 关键字段：`name` = `manga-library`；`backend.entry` = `backend/main.py`；`backend.class` = `MangaLibraryPlugin`；`frontend.entry` = `frontend/index.html`；`frontend.route` = `/manga-library`；`keepAlive` = `true`；`permissions` = `filesystem:read`、`network:download`；`dependencies` = `[]`；`icon` = `icon:library`；`libs` = `["backend/libs"]`。
 - 页面 chrome：manifest 声明 `frontend.chrome`，品牌块、左栏导航（漫画库三视图 + 下载中心六个过滤项）、顶栏动作、搜索框、状态栏与侧栏分隔条由壳的 `PluginChrome.vue` 渲染；壳加载内容页时追加 `?content=1`，iframe 内只有内容（书架、下载中心、漫画详情、两个弹窗与阅读器）。
 
 
@@ -11,7 +12,7 @@
 
 | 文件 | 职责 | 关键符号 |
 | --- | --- | --- |
-| `plugins/manga-library/backend/main.py` | 入口（facade）：设置 schema 引用、API 表、壳按名调用的钩子、装配与换根编排（业务都在下面的组件里） | `MangaLibraryPlugin`、`settings_schema`、`SHELF_VERSION`、`register_api`、`get_data_root`、`get_settings`、`on_settings_changed`、`freshness_spec`、`_apply_root_dir`、`_on_download_completed` |
+| `plugins/manga-library/backend/main.py` | 入口（facade）：设置 schema 引用、API 表、壳按名调用的钩子、装配与换根编排（业务在组件文件里） | `MangaLibraryPlugin`、`settings_schema`、`SHELF_VERSION`、`register_api`、`get_data_root`、`get_settings`、`on_settings_changed`、`freshness_spec`、`_apply_root_dir`、`_on_download_completed` |
 | `plugins/manga-library/backend/const.py` | 纯数据：设置项 schema、书架规则版本、阅读与下载的数值上限、下载状态落点名（只有入口加载） | `SETTINGS_SCHEMA`、`SHELF_VERSION`、`RECENT_LIMIT`、`RECENT_COUNT_MIN`、`RECENT_COUNT_MAX`、`DOWNLOAD_STATE_DIRNAME`、`DOWNLOAD_STATE_FILE` |
 | `plugins/manga-library/backend/paths.py` | 漫画根与派生路径：书架状态文件、下载状态目录（含用户主目录回落） | `PathLayout`、`rebind`、`root`、`state_file`、`download_state_dir`、`download_state_file` |
 | `plugins/manga-library/backend/library.py` | 书架缓存与阅读状态：收藏 / 最近阅读、详情与页面列表；状态文件原子写、整次写重试（3 次小退避）、读-改-写在实例锁内、加载时清理硬杀残留临时文件 | `Library`、`rebind`、`set_recent_count`、`reset`、`rescan`、`list_manga`、`search`、`get_state`、`retain`、`toggle_favorite`、`update_recent`、`get_detail`、`get_pages`、`_load_state`、`_save_state`、`_clean_stale_temps`、`replace_attempts`、`replace_delay` |
@@ -93,7 +94,7 @@
 - 搜索框：占位「搜索漫画、作者…」；下载中心与详情页由内容页把 `search.enabled` 置 `false`。
 - 状态栏：`任务 N · 下载中 X · 完成 Y · 排队 Z`，`state` 取 `ok` / `warn` / `idle`；统一刷新控件由壳挂载（`freshness.unit` 为「本」）。
 
-**脚本装载顺序**：`index.html` 依次引入 `js/utils.js`、`js/reader.js`、`js/app.js`，随后内联脚本实例化 `MangaLibraryApp` 并调用 `init`，把实例挂到 `window.mangaLibraryApp`。壳注入的共享运行时（`/shell/base.js` 起的 8 段同作用域普通脚本，顺序即依赖顺序，清单见 `shell/backend/file_server.py` 的 `_PLUGIN_BOOTSTRAP_SCRIPT`）与 `/shell/freshness.js`、`/shell/splitter.js` 等引导脚本先于以上三个脚本执行。
+**脚本装载顺序**：`index.html` 依次引入 `js/utils.js`、`js/reader.js`、`js/app.js`，随后内联脚本实例化 `MangaLibraryApp` 并调用 `init`，把实例挂到 `window.mangaLibraryApp`。壳注入的共享运行时（`/shell/base.js` 起的 9 段同作用域普通脚本，顺序即依赖顺序，清单见 `shell/backend/file_server.py` 的 `_PLUGIN_BOOTSTRAP_SCRIPT`）与 `/shell/freshness.js`、`/shell/splitter.js` 等引导脚本先于以上三个脚本执行。
 
 **动态渲染的类名清单**：`.ml-grid`、`.ml-card`、`.ml-fav-star`、`.ml-cover`、`.ml-cover-fallback`、`.ml-cover-fallback-parent`、`.ml-info`、`.ml-card-title`、`.ml-detail-hero`、`.ml-hero-back`、`.ml-detail-cover`、`.ml-detail-info`、`.ml-detail-label`、`.ml-detail-title`、`.ml-detail-author`、`.ml-detail-actions`、`.ml-info-box`、`.ml-info-item`、`.ml-tag`、`.ml-section`、`.ml-section-title`、`.ml-task`、`.ml-task-thumb`、`.ml-task-main`、`.ml-task-title`、`.ml-task-meta`、`.ml-status`、`.ml-task-progress`、`.ml-progress-track`、`.ml-progress-fill`、`.ml-task-percent`、`.ml-task-actions`、`.ml-field`、`.ml-no-anim`、`.empty-state`、`.empty-state-icon`、`.empty-state-text`、`.empty-state-hint`、`.obx-anim-spin`、`.btn-primary`、`.active`、`.danger`，以及按任务状态拼接在 `.ml-status` 上的 `downloading`、`queued`、`paused`、`completed`、`failed`。
 

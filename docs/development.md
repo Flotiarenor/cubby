@@ -4,7 +4,7 @@
 > 面向使用者的介绍、下载与截图见仓库根目录的 [readme.md](../readme.md)。
 > 内容原为仓库根目录 `readme.md`，移入 `docs/` 时仅调整了相对链接与入口。
 
-**格子铺** 是一个轻量级、可扩展的桌面应用框架。它本身不包含任何业务功能，所有能力均由可插拔的插件提供。你可以像安装浏览器扩展一样，自由添加、移除功能模块。
+**格子铺** 是一个轻量级、可扩展的桌面应用框架。它本身不包含媒体、文档等业务功能，业务能力由可插拔的插件提供；壳自身提供窗口、设置、更新检查、数据根与文件服务安全等基础能力。你可以像安装浏览器扩展一样，自由添加、移除功能模块。
 
 ---
 
@@ -12,7 +12,7 @@
 
 - **极简核心**：主程序仅提供窗口容器、插件管理与文件服务的路径安全，体积小巧。
 - **完全解耦**：插件与主程序独立开发、独立构建，技术栈自由（前端可用 Vue、React 或纯 HTML）。
-- **热插拔**：将插件文件夹放入 `plugins/` 目录即可启用，删除即卸载，重启后生效。
+- **即插即用（重启后生效）**：将插件文件夹放入 `plugins/` 目录即可启用，删除即卸载，重启后生效。
 - **轻量信任模型**：插件运行在独立 iframe 中，后端 API 通过命名空间隔离互不干扰；`permissions` 仅作知情明示、不做运行时强制——本地工具信任来自源码可见与自行安装，真正的隔离留给独立 runtime 进程（见 [主程序方向文档](./core-direction.md)）。
 - **易于分发**：主程序可打包为便携目录/压缩包，插件可离线安装。
 - **跨平台**：支持 Windows、Linux，并提供 Web-only 模式，可通过浏览器直接访问。
@@ -56,7 +56,7 @@ graph TB
 - **通信**：所有页面同源（`http://127.0.0.1`），插件前端可直接调用 `parent.pywebview.api` 访问后端方法；Web-only 模式下自动使用 HTTP API 桥接。
 - **Web-only 模式**：可通过 `python main.py --web-only` 启动，无需桌面窗口，适合 Linux 服务器 / NAS / 浏览器访问。
 - **插件**：每个插件是一个独立文件夹，包含 `manifest.json`、`backend/`（Python 代码）和 `frontend/`（静态网页资源）。插件可通过 `backend/libs` 携带纯 Python 依赖。
-- **配置**：主程序配置位于 `.config/app.json`，插件设置自动持久化到 `.config/plugins/<插件名>.json`（git 忽略）。设置变更后插件自动重载，无需重启应用。
+- **配置**：主程序配置位于 `.config/app.json`，插件设置自动持久化到 `.config/plugins/<插件名>.json`（git 忽略）。设置变更由 `save_settings()` 触发 `on_settings_changed()` 即时应用，壳再向内容页发 `settings-saved` 让页面重读，无需重启应用。
 
 ### 插件页面骨架与内容
 
@@ -84,13 +84,13 @@ graph TB
 
 ### 设置页
 
-- 左侧分类 + 右侧面板：外观（主题/圆角/导航栏宽度/动效/13 项 CSS 变量颜色）、启动与窗口（首屏页面、启动全屏）、数据与缓存（数据目录、缩略图缓存占用与清空）、诊断（日志级别与日志目录、插件加载失败清单）、插件（已加载插件清单）、关于（版本/许可/项目主页）。
+- 左侧分类 + 右侧面板：外观（主题/圆角/导航栏宽度/各插件内边栏宽度/动效/13 项 CSS 变量颜色）、背景（壁纸与玻璃效果）、启动与窗口（首屏页面、启动全屏）、数据与缓存（数据目录、缩略图缓存占用与清空、统一刷新状态）、诊断（日志级别与日志目录、插件加载失败清单）、插件（已加载插件清单）、关于（版本/许可/项目主页/检查更新）。
 - 插件设置项在插件页面里通过工具栏的「设置」按钮打开：声明 `frontend.chrome` 的插件由壳的 `PluginSettingsModal` 按该插件的 `settings_schema` 渲染（目录字段用壳内共享 `FolderPicker` 浏览与选择本机目录，「网络位置」入口由 `local_only` 决定是否显示），保存成功后壳向内容页发 `settings-saved`，内容页重读设置；image-viewer 仍由内容页的 `openSettingsModal()` 渲染（按目录作用域）。`image-cleaner` / `pixiv-sync` 的 native 设置也由这个壳弹窗接管（入口是 native 顶栏的「设置」动作）。
 
 ### 外观主题
 
 - 通过 `document.documentElement` 上的 `data-theme="dark"` / `data-theme="light"` 属性切换主题。
-- 设置页的「外观」段（`icon:palette`）提供浅色/深色切换 + 13 项 CSS 变量颜色自定义（下拉框选择预设色）、界面圆角、导航栏宽度与动效开关。
+- 设置页的「外观」段（`icon:palette`）提供浅色/深色切换 + 13 项 CSS 变量颜色自定义（下拉框选择预设色）、界面圆角、导航栏宽度、各插件内边栏宽度与动效开关。
 - 自定义颜色通过 `data-custom-colors` 属性 **自动同步到所有插件 iframe**，插件前端的 CSS 变量实时更新。
 
 ### 全屏联动
@@ -206,8 +206,9 @@ http://127.0.0.1:18080
   数据根；因此升级只替换程序，不需要搬 `.config/` 与 `data/`。设计理由与取舍见
   [安装与更新](./install-and-update.md)。
 - **数据根下的布局**：`.config/`（`app.json`、`shell.json`、`auth_token.txt`、
-  插件设置 `plugins/`、WebView 的 `webview/`、日志 `logs/`）、`data/`（`data_root`
-  指向的索引与缓存，默认 `./data`）、`plugins/`（用户自装插件，优先级高于内置插件）。
+  `principals.json`、背景图库 `backgrounds/`、插件设置 `plugins/`、WebView 的 `webview/`、
+  日志 `logs/`）、`data/`（`data_root` 指向的索引与缓存，默认 `./data`）、`updates/`
+  （检查更新的下载临时区）、`plugins/`（用户自装插件，优先级高于内置插件）。
 - **`CUBBY_HOME` 是进程级覆盖**：值在 `get_user_data_dir()` 首次调用时读入并缓存，
   之后改环境变量不生效；`main()` 把它放在最前面处理。多实例与浏览器用例都靠它隔离，
   见 `tests/harness/app_instance.py`。
@@ -289,24 +290,32 @@ bash docs/Releases/build-release.sh
 
 | 工作流 | 触发 | 作用 |
 | --- | --- | --- |
-| `ci.yml` | 每次 push / PR | ruff、pyright（内核零错误）、插件规范、打包规则、版本一致性、单元测试（Windows + Linux）、前端转义门禁与构建、PyInstaller 打包冒烟 |
+| `ci.yml` | 每次 push / PR（纯文档改动只跑 `changes` + `docs`） | ruff、pyright（内核零错误）、插件规范、打包规则、版本一致性、单元测试（Windows + Linux）、前端转义门禁与构建；PyInstaller 打包冒烟只在 push `main` / 手动触发时跑 |
 | `package-smoke.yml` | 打包相关文件变动 | 真实跑一遍 PyInstaller 并校验产物内容 |
-| `release.yml` | 推送 `v*` tag | 校验版本 → 双平台构建 → 创建 GitHub Release 并上传产物与 `.sha256` |
+| `release.yml` | 推送 `v*` tag（tag 指向提交须在 `main` 上） | 校验版本 → 双平台构建 → 创建**草稿** Release 并上传产物与 `.sha256`，人工 Publish 才公开 |
 
 本地一键跑全部门禁：
 
 ```powershell
 .\venv\Scripts\python.exe -m ruff check .
-.\venv\Scripts\python.exe tools/check_plugins.py
-.\venv\Scripts\python.exe tools/check_packaging.py
 .\venv\Scripts\python.exe tools/check_version.py
-.\venv\Scripts\python.exe -m pyright main.py shell tools
+.\venv\Scripts\python.exe tools/check_plugins.py
+.\venv\Scripts\python.exe tools/check_plugin_layering.py
+.\venv\Scripts\python.exe tools/build_icons.py --check
+.\venv\Scripts\python.exe tools/build_brand.py --check
+.\venv\Scripts\python.exe tools/check_packaging.py
+.\venv\Scripts\python.exe tools/check_npm_audit.py
+.\venv\Scripts\python.exe tools/check_private_paths.py
+.\venv\Scripts\python.exe tools/check_tests.py
+.\venv\Scripts\python.exe tools/check_docs.py
+.\venv\Scripts\python.exe -m pyright main.py shell tools plugins
 .\venv\Scripts\python.exe -m unittest discover -s tests
+.\venv\Scripts\python.exe tools/shell_e2e_smoke.py
 node tools/check_frontend_escape.cjs
 ```
 
-版本号唯一来源是 `pyproject.toml` 的 `[project].version`，`package.json` 必须与之一致，
-tag 必须写成 `v<version>`（不一致时发布流程会在第一步失败）。
+版本号唯一来源是 `pyproject.toml` 的 `[project].version`，`shell/frontend/package.json` 与
+`package-lock.json` 里的两处副本必须与之一致，tag 必须写成 `v<version>`（不一致时发布流程会在第一步失败）。
 
 完整说明（门禁细节、打包链路、收紧路线、已知待办）见
 [CI、打包与发布文档](./ci-and-release.md)。

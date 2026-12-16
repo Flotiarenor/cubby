@@ -6,6 +6,7 @@
 - 形态：内嵌 Companion 插件，宿主是 `media-player`；入口来自后端 `get_extensions` 返回条目的 `view` 字段。宿主 manifest 的 `frontend.chrome.extensions` 让壳的 `PluginExtensions.vue` 拉取这五个条目并渲染到宿主侧栏，点击后壳向宿主内容页发 `cubby:view`（`ncm-*`），由宿主内容页渲染对应视图。本插件没有 `frontend.chrome`，也不提供 `native` 面板；`frontend/index.html` 只在本插件被直接打开时使用。
 - 本插件不是宿主：`get_extensions` 返回条目的 `host` 全部指向 `media-player`，本插件不承载其他插件的条目。
 - `manifest.json` 的 `hidden` 为 `true`，壳的 `get_frontend_manifests` 把 hidden 插件排除出前端清单，因此 `frontend/index.html` 只在直接打开时渲染；界面上的五个网易云视图由宿主按 `view` 原生渲染。
+- `manifest.json` 关键字段：`name` = `netease-music`；`backend.entry` = `backend/main.py`；`backend.class` = `NeteaseMusicPlugin`；`frontend.entry` = `frontend/index.html`；`frontend.route` = `/netease-music`；`keepAlive` 未声明；`permissions` 未声明；`dependencies` = `["media-player"]`；`icon` = `icon:music`；`hidden` = `true`。
 
 ## 文件地图
 

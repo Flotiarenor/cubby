@@ -177,7 +177,8 @@ venv/Scripts/python.exe tools/plugin_ui_audit.py
 - `check_plugins.py` 静态检查 manifest、CSS 变量、`!important`、原生 `alert/confirm` 等契约。
 - `plugin_ui_audit.py` 起真实壳逐插件检查：壳 chrome、内容页无 chrome 标记、导航/标题同步、
   分隔条 hover、freshness 与控制台错误；不截图，断言来自 DOM/计算样式/rect。
-- 页面级设置、搜索回填、EQ 与 native 预览目前用一次性 Selenium 探针验收；后续应纳入审计工具。
+- 页面级设置、搜索回填与迷你 EQ 已在 `plugin_ui_audit.py` 的隔离实例中覆盖（`--base-url` 时跳过这三项）；
+  native 预览仍不在断言范围内。
 
 ## 禁止清单
 

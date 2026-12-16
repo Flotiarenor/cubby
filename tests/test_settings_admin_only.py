@@ -194,9 +194,9 @@ class RealPluginCapabilityKeyTests(unittest.TestCase):
 
 
 class RootRewriteChainTests(unittest.TestCase):
-    """端到端链路：`save_folder_settings` → 基类限权 → `get_file_roots()` 不变。
+    """端到端链路：`save_folder` → 基类限权 → `get_file_roots()` 不变。
 
-    单看基类的返回值不够：image-viewer 覆写了 `save_settings`（`save_folder_settings`），
+    单看基类的返回值不够：image-viewer 覆写了 `save_settings`（`save_folder`），
     而限权必须对覆写后的入口同样生效 —— 这正是"把判定写在插件里"与"写在基类里"的
     差别，也是审计里 `save_settings` 被当成任意文件读/删入口的原因。
     """

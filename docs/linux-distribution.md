@@ -1,13 +1,13 @@
 # Linux 分发：install.sh、systemd 与容器镜像
 
-> 状态：计划中（设计定稿，无代码）。
+> 状态：部分实装（`install.sh`、systemd、容器镜像未实装；tar.gz、glibc 基线与 Linux 桌面窗口已实装）。
 >
 > 已由 Lead 拍板的三条：① 本期只发 amd64 镜像，arm64 单独立项，前置条件是"依赖在 arm64 上全部有
 > wheel"与"CI 有原生 arm64 runner"；② glibc 基线列为 **2.0 发布阻断项**，机制用容器化构建而不是换
 > runner 标签（`ubuntu-22.04` 的 `python3` 是 3.10，低于 `requires-python`），详见 §9；③
 > `scripts/install.sh` 作为 Release 资产随版本发布，`release.yml` 的 publish job 增一步上传。
 
-本文定 Linux 的分发形态与可执行细节；数据根与安装目录为什么分离见 [install-and-update.md](./install-and-update.md)，构建链与 glibc 基线见 [ci-and-release.md](./ci-and-release.md)，Windows 侧的渠道包装（winget / Scoop）见 [distribution-channels.md](./distribution-channels.md)，应用内检查更新见 [update-check.md](./update-check.md)。仓库里目前**没有** `scripts/install.sh`、unit 文件、Dockerfile 或镜像工作流步骤，本文是它们的定稿，且不产生新的二进制产物：`install.sh` 消费现有 tar.gz，镜像从源码构建，unit 由安装脚本生成。
+本文定 Linux 的分发形态与可执行细节；数据根与安装目录为什么分离见 [install-and-update.md](./install-and-update.md)，构建链与 glibc 基线见 [ci-and-release.md](./ci-and-release.md)，Windows 侧的渠道包装（winget / Scoop）见 [distribution-channels.md](./distribution-channels.md)，应用内检查更新见 [update-check.md](./update-check.md)。仓库里目前**没有** `scripts/install.sh`、unit 文件、Dockerfile 或镜像工作流步骤，本文是它们的定稿，且不产生新的二进制产物：`install.sh` 消费现有 tar.gz，镜像从源码构建，unit 由安装脚本生成。注意 `.gitignore` 当前忽略 `scripts/`：实施前先调整忽略规则，或把脚本改放到 `packaging/linux/` 等未忽略目录。
 
 ## 1. 目标与形态
 
@@ -52,7 +52,7 @@ Linux 的主要使用场景仍是**服务器 / NAS 上常驻的 `--web-only` 服
 
 启动器与包内 `cubby-web.sh` 都不解析参数：`cubby-web.sh` 只有 `exec "$(dirname "$0")/Cubby" --web-only "$@"`，生成的启动器按 §2.1 转给它，因此上表参数一路传到主程序，脚本里不需要逐个声明。
 
-`--data-dir` 在 system 模式下落成 unit 的 `Environment=CUBBY_HOME=<路径>`，这是应用层唯一的**整根**覆盖（`USER_DATA_DIR_ENV`）。不要用应用的 `--data-root` 代替：它只覆盖 `data/`（索引与缓存），`.config/`（含令牌）仍在数据根，混用会把一份状态分裂到两处。
+`--data-dir` 在 system 模式下落成 unit 的 `Environment=CUBBY_HOME=<路径>`，这是应用层唯一的**整根**覆盖（`USER_DATA_DIR_ENV`）；user 模式默认不写 `Environment=`（走 XDG 默认），显式传入 `--data-dir` 时同样写这一行。不要用应用的 `--data-root` 代替：它只覆盖 `data/`（索引与缓存），`.config/`（含令牌）仍在数据根，混用会把一份状态分裂到两处。
 
 ### 2.3 下载与校验
 
@@ -112,7 +112,7 @@ ReadWritePaths=/var/lib/cubby
 WantedBy=multi-user.target
 ```
 
-用户级差异：去掉 `User=` / `Group=` / `Environment=`（数据根走 XDG 默认）与 `ProtectHome=`，`WantedBy=default.target`，`ExecStart` 指向 `~/.local/lib/cubby/current/Cubby`。三条取舍：`Type=simple` 因为 `--web-only` 的 `app.run()` 前台阻塞、应用不发 `sd_notify`；`Restart=on-failure` + `RestartSec=3` 让端口被占、配置读坏这类启动失败重试且不打满日志，无限重启由 systemd 默认的 `StartLimitBurst` 兜住；`ReadWritePaths` 只需数据根，配合 `ProtectSystem=strict` 反过来验证了"安装目录只放只读资源"，而 `ExecStart` 指向 `current/Cubby` 而非 PATH 启动器，少一层包装。
+用户级差异：去掉 `User=` / `Group=` 与 `ProtectHome=`，`WantedBy=default.target`，`ExecStart` 指向 `~/.local/lib/cubby/current/Cubby`；默认不写 `Environment=`（数据根走 XDG 默认），显式传 `--data-dir` 时写 `Environment=CUBBY_HOME=<路径>`。系统级 unit 默认写 `Environment=CUBBY_HOME=/var/lib/cubby`。三条取舍：`Type=simple` 因为 `--web-only` 的 `app.run()` 前台阻塞、应用不发 `sd_notify`；`Restart=on-failure` + `RestartSec=3` 让端口被占、配置读坏这类启动失败重试且不打满日志，无限重启由 systemd 默认的 `StartLimitBurst` 兜住；`ReadWritePaths` 只需数据根，配合 `ProtectSystem=strict` 反过来验证了"安装目录只放只读资源"，而 `ExecStart` 指向 `current/Cubby` 而非 PATH 启动器，少一层包装。
 
 ### 3.3 端口、host 与 trusted_hosts
 
@@ -190,7 +190,7 @@ exec python /app/main.py --web-only --port "${CUBBY_PORT:-18080}"
 A. 只绑宿主机回环、前面放反代 —— 令牌不出本机，`Host` 默认就在白名单里：
 
 ```bash
-docker run -d --name cubby --restart unless-stopped -p 127.0.0.1:18080:18080 -v cubby-data:/data ghcr.io/flotiarenor/cubby:1.4.0
+docker run -d --name cubby --restart unless-stopped -p 127.0.0.1:18080:18080 -v cubby-data:/data ghcr.io/flotiarenor/cubby:<版本>
 ```
 
 B. compose 直连局域网 —— 必须给 `trusted_hosts`，否则是 400 标记页：
@@ -198,7 +198,7 @@ B. compose 直连局域网 —— 必须给 `trusted_hosts`，否则是 400 标�
 ```yaml
 services:
   cubby:
-    image: ghcr.io/flotiarenor/cubby:1.4.0
+    image: ghcr.io/flotiarenor/cubby:<版本>
     restart: unless-stopped
     ports: ["18080:18080"]
     environment: {CUBBY_TRUSTED_HOSTS: "127.0.0.1,localhost,nas.local,192.168.1.20"}
@@ -216,10 +216,10 @@ volumes: {cubby-data: {}}
 
 ## 5. ghcr 发布
 
-- **权限**：[release.yml](../.github/workflows/release.yml) 现在只有 `contents: write`；推镜像要 `packages: write`，放在容器工作流自己的顶层，不给整个发布流程放宽。
+- **权限**：[release.yml](../.github/workflows/release.yml) 顶层只有 `contents: read`，只有 publish job 声明 `contents: write`；推镜像要 `packages: write`，放在容器工作流自己的顶层，不给整个发布流程放宽。
 - **登录**（不引入第三方 action，与 `publish` job 用 `gh` 的取向一致）：`echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin`。
 - **tag**：`ghcr.io/<owner>/cubby:<版本>`（版本取自 `python tools/check_version.py --print`）；`:latest` **只给稳定版**、跳过预发布，不推 `main` 与分支名，避免"未发布的代码可以被拉"。
-- **与 release.yml 的关系：独立 workflow，不要塞进 release.yml。** 后者的语义是"自动构建、人工公开"，草稿 Release 对外不可见；而 ghcr 包一旦推送就能被拉。所以镜像在 **Release 已发布之后**再推：`on: release: types: [released]`，条件 `if: github.event.release.prerelease == false`，另留 `workflow_dispatch` 兜底重推。
+- **与 release.yml 的关系：独立 workflow，不要塞进 release.yml。** 后者的语义是"自动构建、人工公开"，草稿 Release 对外不可见；而 ghcr 包一旦推送就能被拉。所以镜像在 **Release 已发布之后**再推：`on: release: types: [published]`，条件 `if: github.event.release.prerelease == false`，另留 `workflow_dispatch` 兜底重推。
 - **可见性**：公开仓库首次推送后包默认继承仓库可见性，仍要在仓库 Packages 页确认一次；public 包 `docker pull` 无需登录，private 需 `docker login ghcr.io`（令牌带 `read:packages`）。
 
 ## 6. AppImage 的再评估

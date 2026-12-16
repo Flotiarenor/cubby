@@ -11,9 +11,8 @@
 > 范围声明：本文描述 2.0 的目标形态。已实装与未实装在文末的「落地状态表」逐项标注；
 > 正文提到"后续"的条目都是**计划，不是现状**。
 
-2.0 被当作**全新安装**处理：1.x 的数据不再被读取（提交 `adfca90` 删除了
-`%APPDATA%/OmniBox` 的迁移代码及其用例，见 `git show --stat adfca90`），
-因此安装方式可以重新设计，不必背"从旧目录搬数据"的包袱。
+2.0 被当作**全新安装**处理：1.x 的数据不再被读取（[paths.py](../shell/backend/paths.py) 的
+数据根解析没有旧目录迁移分支），因此安装方式可以重新设计，不必背"从旧目录搬数据"的包袱。
 
 ---
 
@@ -78,10 +77,13 @@
 | 位置 | 内容 | 生成方 |
 | --- | --- | --- |
 | `.config/` | 主配置 `app.json`、壳偏好 `shell.json`、访问令牌 `auth_token.txt` | `get_config_dir()` 定位置；`app.json` 由 [main.py](../main.py) 的配置加载写、`shell.json` 由 [settings_store.py](../shell/backend/settings_store.py) 写、`auth_token.txt` 由 [auth.py](../shell/backend/auth.py) 写 |
+| `.config/principals.json` | 主体凭据表（令牌哈希与角色） | [principal.py](../shell/backend/principal.py) 的 `PrincipalStore` |
+| `.config/backgrounds/` | 「设置 → 背景」导入的壁纸副本 | [shell_info.py](../shell/backend/shell_info.py) 的背景图库目录 |
 | `.config/plugins/` | 每个插件一个设置文件 `<插件名>.json` | `get_plugins_config_dir()` |
 | `.config/webview/` | WebView2 的 UserDataFolder（浏览器 profile 与 HTTP 缓存） | `get_webview_storage_dir()` |
 | `.config/logs/` | 滚动日志 `cubby.log` | [app_logging.py](../shell/backend/app_logging.py) 的 `get_log_dir()` / `setup_logging()` |
 | `data/` | 索引、缩略图缓存等运行期数据，对应配置里的 `directories.data_root` | `resolve_data_root()`（相对路径锚定到数据根） |
+| `updates/` | 检查更新下载的安装包临时区 | [update_check.py](../shell/backend/update_check.py) 的 `get_updates_dir()` |
 | `plugins/` | 用户自装插件，搜索优先级高于内置插件 | `get_plugin_search_dirs()` |
 
 `data_root` 的相对路径（默认 `./data`）锚定到数据根，不再锚定启动时的工作目录，
@@ -186,7 +188,7 @@ zip 与安装器的分工：
 
 ### 3.4 从 1.4.0 迁移数据
 
-1.4.0 的产物是旧名 `OmniBox-windows-x64.zip`，解压到哪里都行；它的可写数据放在**可执行文件旁边**：
+1.4.0 的产物是旧名 `OmniBox-windows-x64.zip`，解压到哪里都行；它的可写数据默认放在**可执行文件旁边**，程序目录不可写时回退到 `%APPDATA%\OmniBox`（这种情形用 `--source "%APPDATA%\OmniBox"` 指过去）：
 
 | 1.4.0（旧，程序目录旁） | 2.0（默认数据根） | 是否迁移 |
 | --- | --- | --- |
@@ -252,7 +254,8 @@ localStorage 里的旧偏好与播放进度不再读取 —— 这类设置丢�
 
 **迁移后校验。** 脚本结束时检查目标 `.config` 下有 `app.json` 或 `app.yaml`（缺了警告：源里本来
 就没有设置，2.0 按首次运行处理），并要求 `data/group-mesh/identity/principal.json` 的 `name` 真能
-解出来；解不出、或文件不是合法 JSON（被截断/损坏）时预演与落盘都报红、计入失败项、退出码 2。
+解出来；解不出、或文件不是合法 JSON（被截断/损坏）时预演与落盘都会报红，预演不改文件并以 `0`
+退出；带 `--apply` 落盘时计入失败项，退出码 `2`。
 只有"能解析成 JSON 且没有 `format` / `data` 字段"的文件才算明文，交给 2.0 自行升级。落盘后启动
 2.0：它只读数据根，旧目录可以整个删掉；卸载 2.0 默认保留 `%LOCALAPPDATA%\Cubby`。
 
@@ -358,8 +361,8 @@ Windows 构建（[release.yml](../.github/workflows/release.yml) 的 Windows bui
 3. 安装器与 zip / tar.gz 分别上传 artifact，publish job 用 `merge-multiple: true`
    合并后按 `dist/*` 挂进草稿 Release。
 4. 安装器的编译与冒烟（第 1、2 步）抽在 `.github/actions/windows-installer` 里，
-   `package-smoke.yml` 调用同一份 —— 改 `docs/Releases/**` 时就会真编一次，不必等到
-   打 tag。
+   `package-smoke.yml` 调用同一份 —— 改动它列出的打包输入（`.iss`、spec、安装器资源、
+   `docs/Releases/web-only/**` 等）时就会真编一次，不必等到打 tag。
 5. Linux 分支改为在 `debian:12` 容器里构建（glibc 2.36），给包内 `cubby-web.sh` 补可执行位，
    并在同一镜像里经它起服务探 `/health`；宿主的 setup-python 只服务工具脚本，不用于构建。
 6. publish job 在创建或刷新草稿 Release 之后，用

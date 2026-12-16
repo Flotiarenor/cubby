@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 # 设置项 schema 的字段类型：text / number / range / select / checkbox / textarea / directory
 #   directory：目录列表（主要/额外 + 浏览…），由 Shell 共享组件 window.FolderPicker
 #   渲染（shell/frontend/public/shell/folder-picker.js，与 image-viewer 同一份实现）；
-#   值仍是字符串（multi 字段换行分隔），插件侧不用写代码，见 docs/plugin-guide.md §8.2
+#   值仍是字符串（multi 字段换行分隔），插件侧不用写代码，见 docs/plugin-guide.md §7.2
 # 每个设置项示例：
 #   {"key": "per_page", "label": "每页数量", "type": "number",
 #    "default": 40, "min": 1, "max": 500, "help": "说明文字"}
@@ -52,7 +52,7 @@ if TYPE_CHECKING:
 #                           （PluginBase.get_protected_paths）。
 #                        写入语义：键缺失或掩码 = 不改动；空字符串 = 清除；
 #                        其它非空值 = 覆盖。见 save_settings()。
-#                        见 docs/plugin-guide.md §8.2
+#                        见 docs/plugin-guide.md §7.2
 #
 # 注意：adapter_* 方法目前处于规划阶段，
 # 尚未在本基类实现；adapter_process.py 也不应提前引入。
@@ -78,7 +78,7 @@ def admin_only_keys(schema) -> set:
     （`get_file_roots()` / `thumb_dir`），而根由设置项决定。于是"任何持令牌者都能改
     根"等价于"任何持令牌者都能读、删、移本机任意文件" —— 越权不在文件路由里，
     而在设置入口。判定必须发生在**写设置**这一步，且写在基类：插件会覆写
-    `save_settings`（image-viewer 的 `save_folder_settings`），只写在某个插件里
+    `save_settings`（image-viewer 的 `save_folder`），只写在某个插件里
     等于把防护寄托在每个插件的实现细节上。
 
     标记的语义是"改动该键需要管理员主体"（`PrincipalContext.is_admin`）。

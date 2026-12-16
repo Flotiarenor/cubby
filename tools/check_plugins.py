@@ -54,10 +54,10 @@ ALLOWED_SCHEMA_TYPES = {'text', 'number', 'range', 'select', 'checkbox', 'textar
 # 插件额外登记 `<插件>__get_settings_schema`（plugin_manager.py:566-572），其余全看
 # `register_api()`。漏登记的表现是**静默**的：弹窗打得开、每个字段显示 schema 默认值、
 # 点保存必然"保存失败"，前端没有堆栈、读代码也看不出来（image-cleaner 与 group-mesh
-# 都这样漏过，见 docs/plugin-guide.md §8.2）。
+# 都这样漏过，见 docs/plugin-guide.md §7.2）。
 SETTINGS_API_KEYS = ('get_settings', 'save_settings')
 # 后端登记形态：`'get_settings': self.get_settings`（image-viewer 把 save 映射到
-# `save_folder_settings`，键名仍是 save_settings，所以按**键名**判定而不是方法名）
+# `save_folder`，键名仍是 save_settings，所以按**键名**判定而不是方法名）
 SETTINGS_API_KEY_DECL_RE = re.compile(r"""['"](get_settings|save_settings)['"]\s*:""")
 # 前端"会打开设置弹窗"的三种写法
 FRONTEND_SETTINGS_MODAL_RES = (
@@ -67,10 +67,10 @@ FRONTEND_SETTINGS_MODAL_RES = (
 )
 # 设置项上的可选标记（除 type/default/min/max/options/help 之外）：
 #   "secret": True —— 申请 Shell 文件防护：该插件设置文件不得被文件路由返回，
-#   见 PluginBase.get_protected_paths() 与 docs/plugin-guide.md §8.2
+#   见 PluginBase.get_protected_paths() 与 docs/plugin-guide.md §7.2
 #   "admin_only": True —— 该设置项的改动需要管理员主体：它会改变插件对外的能力
 #   边界（媒体根、朗读端点一类），见 PluginBase.save_settings() 与
-#   docs/plugin-guide.md §8.2
+#   docs/plugin-guide.md §7.2
 #
 # 键名里"看起来是凭据"的词：命中却没声明 secret 就是一条真实泄露路径。
 # 匹配方式：先把键名规范化成「小写 + 去掉非字母数字」（refreshToken / API_TOKEN /
@@ -685,7 +685,7 @@ def _check_schema(cls) -> List[str]:
             errors.append(
                 f'{where}.key={key!r} 看起来是凭据类设置项，但没有声明 "secret": True —— '
                 f'凭据会落到设置文件里，必须申请 Shell 文件防护'
-                f'（见 docs/plugin-guide.md §8.2）。若它其实不是凭据，请改用不含 '
+                f'（见 docs/plugin-guide.md §7.2）。若它其实不是凭据，请改用不含 '
                 f'token/secret/password 等词的键名'
             )
 
@@ -787,7 +787,7 @@ def _check_settings_api(plugin_dir: Path, schema) -> Tuple[List[str], List[str]]
         f'`Bridge.call(\'get_settings\')` / `Bridge.call(\'save_settings\')`，'
         f'即 POST /api/<插件>__<方法>，而 PluginManager 只额外登记 get_settings_schema；'
         f'漏登记时弹窗打得开、字段全是默认值、保存必然失败且无报错'
-        f'（见 docs/plugin-guide.md §8.2 与 §3.2 的 register_api 示例）'
+        f'（见 docs/plugin-guide.md §7.2 与 §3.2 的 register_api 示例）'
     )
     return ([message], []) if severity == 'error' else ([], [message])
 

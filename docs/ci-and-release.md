@@ -31,7 +31,7 @@
 
 > `unittest` 这一行里包含插件前端的脚本契约用例：`tests/test_*_js.py` 包装器调用
 > `tests/js/*.mjs`（无 node 时自动 skip），覆盖 `image_viewer_app_split` /
-> `media_player_app_split` / `plugin_asset_contract`（7 个插件前端的资源契约）/
+> `media_player_app_split` / `plugin_asset_contract`（8 个插件前端的资源契约）/
 > `shell_folder_picker` / `image_viewer_roots_list` / `image_viewer_extension_view` /
 > `shell_settings_form` / `image_cleaner_scan`。
 >
@@ -56,6 +56,7 @@ $py = ".\venv\Scripts\python.exe"
 & $py tools/check_plugins.py
 & $py tools/check_plugin_layering.py
 & $py tools/build_icons.py --check
+& $py tools/build_brand.py --check
 & $py tools/check_packaging.py
 & $py tools/check_version.py
 & $py tools/check_tests.py
@@ -96,7 +97,7 @@ node tools/check_frontend_escape.cjs
 > `[NOT_IMPLEMENTED] /-/npm/v1/security/* not implemented yet` —— 工具在跑、结论为空，
 > 这个仓库因此从来没检查过前端依赖漏洞（实装当天查出 5 条）。脚本内部固定
 > `--registry=https://registry.npmjs.org`，不依赖使用者配置；registry 不可达时跳过而非判失败。
-> 当前有 4 条例外（vite 三条 + esbuild 一条，均为 dev server 场景，只能随 vite 8 消除），
+> 当前有 9 条例外（`vite` 八条 + `esbuild` 一条，均为 dev server 场景，只能随 vite 8 消除），
 > 登记在 `tools/check_npm_audit.py` 的 `ACCEPTED`；**登记项会自动过期**：上游修好后不删，
 > 门禁会因为它"已不在报告里"而报错。Vite 跨大版本升级见 §8。
 
@@ -104,7 +105,7 @@ node tools/check_frontend_escape.cjs
 
 ## 2. 工作流
 
-### `ci.yml` —— 每次 push / PR（纯文档改动除外）
+### `ci.yml` —— 每次 push / PR 都启动；纯文档改动只跑 `changes` + `docs`
 
 | job | runner | 内容 |
 | --- | --- | --- |
@@ -207,7 +208,7 @@ HTTP `GET /health`、等到 200 才算过（只连端口不算数：端口通但
 ### `release.yml` —— 半自动发布（自动构建，人工公开）
 
 ```
-推 v* tag → 校验版本 + 全量门禁 → 双平台构建（Windows 另出安装器）→ 建【草稿】Release
+推 v* tag → 版本一致性 + 发布前门禁 → 双平台构建（Windows 另出安装器）→ 建【草稿】Release
                                                       │
                                 你在 Releases 页面核对 → 点 Publish → 才对外可见
 ```
@@ -257,7 +258,7 @@ HTTP `GET /health`、等到 200 才算过（只连端口不算数：端口通但
   别的守卫。
 - tag 必须写成 `v<version>`；`release.yml` 会把 tag 与**它指向提交**里的
   pyproject 版本对齐检查，不一致时第一步就失败，**不会**产出名字与版本不符的安装包。
-- 打 tag 会**触发构建**（全量门禁 + 双平台产物 + 建草稿 Release），但**不会公开**：
+- 打 tag 会**触发构建**（发布前门禁 + 双平台产物 + 建草稿 Release），但**不会公开**：
   公开是另一下人工动作（点 Publish）。所以 tag 是"决定发版"，Publish 是"决定对外可见"。
 - 取值给脚本用：`python tools/check_version.py --print`（只输出裸版本号）。
 
@@ -295,8 +296,8 @@ HTTP `GET /health`、等到 200 才算过（只连端口不算数：端口通但
   `collect_data_files()` 直接抛 `SystemExit`。
 - **不打缓存与用户数据**：跳过 `__pycache__` / `*.pyc` / `.git` / `node_modules`，
   以及 `data/`、`.config/`（后者含 `auth_token.txt`）。
-- **`res/` 必须由 spec 单独收集**：`res/`（仓库级共享资源，目前只有图标 sprite
-  `res/icons/icons.svg`）**不经过 Vite**，所以既不会被 `shell/frontend/dist` 的收集覆盖，
+- **`res/` 必须由 spec 单独收集**：`res/`（仓库级共享资源：图标 sprite 与应用图标、许可证
+  文件）**不经过 Vite**，所以既不会被 `shell/frontend/dist` 的收集覆盖，
   也不会被 `publicDir` 复制。漏掉它的表现是：构建全绿、应用能开，但所有图标都不显示
   （`<use>` 指向的资源 404）。`REQUIRED_PAYLOAD`（静态）与 `check_build_tree.py` 的
   `REQUIRED`（产物）各有一条断言兜住。
@@ -360,10 +361,8 @@ powershell -ExecutionPolicy Bypass -File docs/Releases/build-release.ps1
 bash docs/Releases/build-release.sh
 ```
 
-Linux 本地构建不会自动装窗口绑定：`build-release.sh` 走 `setup-venv.sh --dev`，依赖里没有
-PyGObject，打出的产物与 CI 的差 `gi`/`_gi`（仍然能起 `--web-only`，只是开不了窗）。要与
-CI 产物一致，先按 [development.md](development.md) 的「Linux 运行」装好系统包并在项目
-venv 里 `pip install PyGObject`，再跑脚本。启动器由脚本自己补可执行位并检查存在
+Linux 本地构建会由 `build-release.sh` 固定安装 `PyGObject==3.48.2` 并检查 `import gi`（缺编译
+依赖时脚本按报错提示先装系统包）；它与 CI 用同一版本。启动器由脚本自己补可执行位并检查存在
 （`cubby-web.sh` 不在产物里会直接报错），不需要手工 `chmod`。
 
 ### 产物目录里绝不能有你自己的用户数据
@@ -444,8 +443,8 @@ tar -tzf Cubby-linux-x64.tar.gz | grep -E '^Cubby/(\.config|data)'    # 应为�
      chmod +x .build-dist/Cubby/Cubby .build-dist/Cubby/cubby-web.sh'
    ```
    本机实测：产物在 `debian:12` 里正常启动并通过 `/health`，在 `ubuntu:22.04`
-   （glibc 2.35）里报 `version 'GLIBC_2.36' not found`；开窗冒烟只在 CI 的 `release.yml`
-   里跑，本机要验窗口就按上面的 Xvfb 步骤自己起一次。
+   （glibc 2.35）里报 `version 'GLIBC_2.36' not found`；开窗冒烟在 CI 的 `release.yml` 与
+   `package-smoke.yml` 里都跑，本机要验窗口就按上面的 Xvfb 步骤自己起一次。
 
 **glibc 基线**：PyInstaller **不**打包 glibc，产物只对新版 glibc 前向兼容，所以要在
 "你想支持的最旧发行版"上构建。发布用的 Linux 产物统一在 `debian:12` 容器里构建
@@ -495,7 +494,7 @@ RUF100（未使用的 noqa）会把这些标注判为冗余并删除——它们
 
 ## 6. 收紧路线（不进入 CI）
 
-- **插件后端的类型检查已经进门禁，且没有附加机制**：四个插件按
+- **插件后端的类型检查已经进门禁，且没有附加机制**：各插件按
   [plugin-backend-layout.md](plugin-backend-layout.md) 完成组件化后，`pyright plugins`
   从 664 条错误降到 0 —— 消失的 603 条全是 mixin 分片造成的
   `Cannot access attribute "... " for class "XxxMixin*"` 伪影，剩下的 10 条是
@@ -580,11 +579,10 @@ RUF100（未使用的 noqa）会把这些标注判为冗余并删除——它们
    该路径当前是死代码。
 7. 插件设置文件未 `chmod 0600`（Linux 上权限取决于 umask），而令牌文件是显式
    `0600`；密钥类设置应统一收紧。
-8. `docs/plugin-guide.md` 建议 `Bridge.originalUrl(encodeURIComponent(path))`，
-   与 `base.js` 内部已编码的实现冲突（双重编码）。
-9. **前端工具链落后一个大版本以上，且 Vite 5 已停止接收安全补丁。** 核实结论：
+8. **前端工具链落后一个大版本以上，且 Vite 5 已停止接收安全补丁。** 核实结论：
    - Vite 的支持政策是"当前 minor 常规修复 / 前两个 major 只发安全补丁"（映射
-     `{5:'5.4', 6:'6.4', 7:'7.3'}`）。当前 8.3 → **5.4 什么都不发**，而
+     `{5:'5.4', 6:'6.4', 7:'7.3'}`）。上游最新 8.3 时，当前 5.4.21 已经不在补丁窗口内，
+     **5.4 什么都不发**，而
      `tools/check_npm_audit.py` 里 9 条 vite / esbuild 公告的受影响范围都落在当前大版本，
      唯一的修复路径就是跨大版本（这正是它们被登记为例外的原因）。
    - 最小耦合集：`vite ^8.3.0` + `@vitejs/plugin-vue ^6.0.9` + `vue-tsc ^3.3.11`，
@@ -610,9 +608,9 @@ RUF100（未使用的 noqa）会把这些标注判为冗余并删除——它们
    提交并推到 `main`（这一步只是普通 push，走 `ci.yml` 日常门禁）。
 2. **打 tag 并推送**：
    ```bash
-   git tag v1.2.1 && git push origin v1.2.1
+   git tag v<版本> && git push origin v<版本>
    ```
-   触发 `release.yml`：版本一致性 + 全量门禁 + 双平台构建 + 产物校验 + 建**草稿** Release。
+   触发 `release.yml`：版本一致性 + 发布前门禁 + 双平台构建 + 产物校验 + 建**草稿** Release。
    校验版本没对上、或 tag 不在 `main` 上，这一步就会失败，什么都不会产出。
 3. 等运行结束，去 **Releases** 页面找到那份 **Draft**。核对这几样：
    - **三类产物齐全**：`Cubby-Setup-<版本>.exe`、`Cubby-windows-x64.zip`、

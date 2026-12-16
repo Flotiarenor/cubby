@@ -57,7 +57,7 @@
 | `sync_bookmarks` | 无 | `{ok, data: {kind}}`，占用中返回 `{ok: false, error}` | 启动「同步喜欢」任务，内部先刷新收藏清单再下载 |
 | `refresh_following_lists` | 无 | `{ok}`，占用中返回 `{ok: false, error}` | 只刷新关注清单、不下载 |
 | `refresh_bookmarks_lists` | 无 | `{ok}`，占用中返回 `{ok: false, error}` | 只刷新收藏清单、不下载 |
-| `refresh_downloaded` | 无 | `{ok, total, imported, stale_removed, zero_removed, failed_cleared, incomplete, incomplete_skipped}` | 只导入：把手动放入的作品并入已下载记录（不重置 `done`）；面板不单独提供按钮，由下面的 `verify_downloaded` 覆盖 |
+| `refresh_downloaded` | 无 | `{ok, total, imported, stale_removed, zero_removed, failed_cleared, incomplete, incomplete_skipped}` | 只导入：把手动放入的作品并入已下载记录（不重置 `done`）；面板不单独提供按钮，由 `verify_downloaded` 覆盖 |
 | `verify_downloaded` | 无 | `{ok, started, running}`，占用中返回 `{ok: false, error}` | **启动**本地内容校验（后台任务，立即返回）：导入、移除失效、清 0 字节与失败记录，并把缺页作品的 `done` 重置以便下次同步补齐。进度经 `get_status.library` 回传；旧壳无刷新基建时同步走盘并返回 `{finished: true, ...}` |
 | `cancel_verify` | 无 | `{ok}` | 停止正在跑的本地内容校验 |
 | `retry_failed` | 无 | `{ok, cleared, kind}`，占用中返回 `{ok: false, error}` | 清空 `failed_ids.json` 并按最近任务来源重新同步 |

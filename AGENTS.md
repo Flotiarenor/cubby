@@ -29,6 +29,7 @@ venv/bin/python tools/check_docs.py
 venv/bin/python -m pyright main.py shell tools plugins
 venv/bin/python -m unittest discover -s tests
 venv/bin/python tools/shell_e2e_smoke.py    # 真实浏览器冒烟：需 Chrome + requirements-e2e.txt
+node tools/check_frontend_escape.cjs        # 前端属性注入转义一致性
 ```
 
 门禁脚本合计约 15 秒（`pyright` 一次全范围分析占大半）；`unittest discover` 是全量里最慢的一段，
@@ -78,9 +79,9 @@ Chrome 与 selenium；不进 CI，用法与退出码见 [tools/AGENTS.md](tools/
 ## 与 agent 协作
 
 - 需要在这个仓库里找东西时先问，不要靠大范围搜索硬凑。
-- 本地检出落后于 `origin/main` 时，先提示拉取再继续。
+- 本地检出落后于其上游分支（`origin/main` 或当前分支的上游）时，先提示拉取再继续。
 
 ## 收尾
 
 - 用 `git status` 确认未将构建产物、`data/`、`.config/`、日志纳入提交。
-- 禁止对 `main` / `develop` 执行 force push；禁止移动或删除已发布的 tag。
+- 禁止对 `main` / `develop` 与发布分支（`release/*`）执行 force push；禁止移动或删除已发布的 tag。

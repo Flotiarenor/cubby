@@ -232,7 +232,7 @@ class PlaceholderAgainstImageViewerTest(unittest.TestCase):
                          {'device_id': '', 'share_id': cls.SHARE_ID})
 
         # 通过插件自己的设置 API 把物化目录加成额外图片目录（不重启实例）：
-        # `save_folder_settings` 接受"只传一个 dict"的形态 → 存为全局设置并触发
+        # `save_folder` 接受"只传一个 dict"的形态 → 存为全局设置并触发
         # on_settings_changed，之后 `_roots()` 就会带上它。
         saved = cls.cluster.members[0].call('image-viewer', 'save_settings',
                                            {'extra_roots': str(cls.cache_root)})

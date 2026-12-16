@@ -6,7 +6,7 @@
 - 形态：内嵌 companion；宿主插件是 `image-viewer`。新壳读 `get_extensions` 的 `native` 声明，用 `NativePanel` 在宿主页内容槽渲染原生面板（宿主侧栏/顶栏保留，内容 iframe 用 `v-show` 隐藏），逻辑页是 `frontend/native.html`，只提交 schema blocks 并处理动作；不认 `native` 的旧壳回落 `embedUrl` → `frontend/index.html`。
 - 设置归属：原生面板顶栏的「设置」发 `open-settings`，由壳拦截并用 `PluginSettingsModal` 打开本插件的 `settings_schema`；保存成功后壳向逻辑页回发 `settings-saved`，逻辑页重读扫描缓存。面板不再自绘设置页。`root_dir` 是 `type: "info"` 的只读行，值是宿主「图片相册」的主根；要换目录仍到图片相册的设置里改，本插件不做跨插件写入。
 - 缩略图预览：面板卡片用 `Bridge.thumbUrl(...)` 给出缩略图 URL，点缩略图由壳的 `NativePanel` 打开预览；预览渲染的是同一个缩略图 URL，不另取原图。
-- `manifest.json` 关键字段：`name` = `image-cleaner`；`backend.entry` = `backend/main.py`；`backend.class` = `ImageCleanerPlugin`；`frontend.entry` = `frontend/index.html`；`frontend.route` = `/image-cleaner`；`permissions` = `filesystem:read`、`filesystem:write`；`dependencies` = `["image-viewer"]`；`icon` = `icon:brush-cleaning`；`hidden` = `true`。
+- `manifest.json` 关键字段：`name` = `image-cleaner`；`backend.entry` = `backend/main.py`；`backend.class` = `ImageCleanerPlugin`；`frontend.entry` = `frontend/index.html`；`frontend.route` = `/image-cleaner`；`permissions` = `filesystem:read`、`filesystem:write`；`dependencies` = `["image-viewer"]`；`icon` = `icon:paintbrush`；`hidden` = `true`。
 - 旧内嵌页的宿主容器：`HostChannel.mountToolbar` 的 `container` 取 `host-toolbar`，`selector` 取 `#cleaner-actions`，宿主把它解析到 `image-viewer` 的 `#extension-view-actions`。
 
 ## 文件地图
@@ -63,7 +63,7 @@
 | `get_file_roots` | 无 | `[Path]` | `/file` 允许访问的根列表（转发宿主） |
 | `ensure_thumb` / `get_thumb_data` | `rel_path` | 无 / `(bytes, mime)` | `/thumbs` 代理宿主的缩略图 |
 
-`register_api` 的键名与顺序与迁移前逐字一致，值绑定到对应组件；`tests/test_image_cleaner_api_table.py` 锁定这张表与上面这些入口钩子。
+`register_api` 的键名与顺序与迁移前逐字一致，值绑定到对应组件；`tests/test_image_cleaner_api_table.py` 锁定这张表与这些入口钩子。
 
 ## 前端结构
 

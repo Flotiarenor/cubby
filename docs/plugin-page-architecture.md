@@ -1,6 +1,6 @@
 # 插件页面架构
 
-> 页面骨架由壳渲染，插件 iframe 只提供内容；附属插件用壳的组件渲染 native 面板。
+> 页面骨架由壳渲染，插件 iframe 只提供内容；附属插件用壳的组件渲染 native 面板，view 型入口由壳下发给宿主内容页。
 
 ## 1 结论
 
@@ -8,7 +8,7 @@
 `frontend.chrome` 后，壳用 `PluginChrome` 渲染唯一的页面骨架，插件只保留内容；需要复杂自绘的
 页面保留 content iframe，文字/表单/表格/卡片类附属页面用 native schema 由壳渲染。
 
-这套结构覆盖 5 个侧栏插件与 2 个附属插件：
+这套结构覆盖 5 个侧栏插件与 3 个附属插件：
 
 | 插件 | 页面骨架 | 内容 |
 | --- | --- | --- |
@@ -19,6 +19,7 @@
 | group-mesh | 壳 | content iframe：身份、名单、共享项、远端、路线图 |
 | image-cleaner | 壳 | native 面板：分组复选框、缩略图、进度 |
 | pixiv-sync | 壳 | native 面板：状态、任务、OAuth、确认 |
+| netease-music | 壳（view 型入口） | 媒体播放器内容页渲染视图：每日推荐、推荐歌单、我的喜欢、我的歌单、登录 |
 
 ## 2 结构
 
@@ -115,7 +116,7 @@ flowchart LR
 内容归属枚举。
 
 运行期用 `cubby:chrome` 打补丁：`title` / `subtitle` / `view` / `actions` / `nav` /
-`search` / `status` / `statusItems` / `freshness_scope`。壳只合并声明，不解释业务。
+`search` / `status` / `statusItems` / `badges` / `freshness_scope`。壳只合并声明，不解释业务。
 `freshness_scope` 是内容页当前所在的同步作用域（目录相对路径，空串 = 全部根），由壳按
 插件记住并传给统一刷新的 `autoSync`；归一化在 `core/plugin-chrome-protocol.js` 的
 `normalizeFreshnessScope`，结果按引擎 `scope_start` 的解释对齐：去首尾 `/`、折叠重复
@@ -131,13 +132,13 @@ flowchart LR
 | 方向 | 消息 | 用途 |
 | --- | --- | --- |
 | 壳 → 内容 | `cubby:view` | 切换视图；复合 id（如 `downloads:all`）由内容自行解释 |
-| 壳 → 内容 | `cubby:action` | 顶栏动作；可带 `payload`。声明 `frontend.chrome` 的插件，`settings` 由壳接管、不下发 |
+| 壳 → 内容 | `cubby:action` | 顶栏动作；可带 `payload`。除 image-viewer 外，声明 `frontend.chrome` 的插件 `settings` 由壳接管、不下发 |
 | 壳 → 内容 | `cubby:action`（`settings-saved`） | 壳内设置弹窗保存成功；内容页重读设置并刷新当前视图 |
 | 壳 → 内容 | `cubby:query` | 搜索输入（壳侧 250ms 防抖） |
 | 壳 → 内容 | `cubby:freshness` | 统一刷新的结果：`{plugin, scope, report}`。`report` 是后端同步/校验报告（`action` / `added` / `changed` / `removed` / `invalidated` / 校验任务的 `task` / `scope`），内容页据此决定重载哪一层；紧随其后还会补一条旧的 `cubby:action: refresh`（`payload` 同报告）。两条都处理的页面按 `payload` 判回声：带 `payload` 的 `refresh` 属于刚到的富事件，只重载一次；没有 `payload` 的 `refresh`（旧壳 / 用户动作）照常处理 |
 | 壳 → 内容 | `cubby:appearance` | 本插件背景不透明度、是否跟随壳、壳全局值；内容页据此让出底色 |
 | 内容 → 壳 | `cubby:ready` | 握手，壳补发当前视图 |
-| 内容 → 壳 | `cubby:chrome` | 标题、视图、动作、导航、搜索、状态补丁；`search.value` 回填输入框，`search.clear`（递增序号）清空；`freshness_scope` 上报当前同步作用域 |
+| 内容 → 壳 | `cubby:chrome` | 标题、视图、动作、导航、搜索、状态、徽标补丁；`search.value` 回填输入框，`search.clear`（递增序号）清空；`freshness_scope` 上报当前同步作用域 |
 | 内容 → 壳 | `cubby:open-settings` | 内容页自己的设置入口请求壳开弹窗（如歌词页右上角）；可选 `title` |
 | 内容 → 壳 | `cubby:get-plugin-appearance` | 内容页拉取本插件的背景不透明度（设置页打开时） |
 | 内容 → 壳 | `cubby:set-plugin-alpha` | 内容页写本插件背景不透明度；`follow: true` 表示跟随壳 |
@@ -292,10 +293,8 @@ key 显示到对应输入框。`pixiv-sync` 的 `refresh_token` 是 `secret`，�
   network-location 提供方把远端共享项取到本地目录后回填。插件目录字段不再使用系统目录
   对话框（`system_pick_path('directory')`）；`system_pick_path` 只剩壳自己的设置页选图片。
 - native 预览使用插件给的缩略图 URL，没有单独的原图字段；需要原图时再扩展 schema。
-- image-cleaner 的根目录在后端仍是 `info` 字段，壳设置弹窗里保存的是图片相册的 `root_dir`；
-  多根时只编辑主根，其余根仍到图片相册设置里管理。
-- 设置弹窗、搜索回填与 EQ 尚未纳入 `tools/plugin_ui_audit.py`，目前用一次性 Selenium
-  探针验收；这三项应写成可重复的门禁。
+- image-cleaner 的根目录在后端是 `info` 字段（只读展示），显示的是图片相册的 `root_dir`；要修改请到图片相册的设置里改，多根时只编辑主根，其余根仍到图片相册设置里管理。
+- 设置弹窗、搜索回填与迷你 EQ 已纳入 `tools/plugin_ui_audit.py` 的隔离实例检查（`--base-url` 时跳过这三项）。
 - 迁移前的逐插件 UI e2e 已按壳 chrome 重写（内容页改发 `cubby:view` / `cubby:action`，分隔条改量壳侧栏）；CI 不安装 selenium，这些用例会跳过。
 - 新增插件仍按「chrome 声明」「消息」「native 内容」三节手工接入；脚手架与组件预览页尚未接入。
 
@@ -309,5 +308,5 @@ venv/Scripts/python.exe tools/plugin_ui_audit.py
 venv/Scripts/python.exe -m unittest discover -s tests -p 'test_*_js.py'
 ```
 
-审计工具支持 `--plugin`、`--base-url` 与 `--json`；失败退出 1，环境错误退出 2；不截图，
-断言全部来自 DOM、计算样式与 rect。
+审计工具支持 `--plugin`、`--base-url` 与 `--json`；退出码 `0` 全部检查项 PASS、`1` 有 FAIL、
+`2` 环境或参数错误、`3` 没有 FAIL 但存在 SKIP；不截图，断言全部来自 DOM、计算样式与 rect。

@@ -2,7 +2,7 @@
 
 > 版本：**v1.0（方向定稿）**
 > 日期：2026-08-21
-> 状态：**部分实装**（§2 能力表里多数已满足、§3 的改造已落地；独立运行环境与子进程桥仍未实装，§9–§10 为规划）
+> 状态：**部分实装**（§2 能力表里多数已满足、§3.1–3.3 的改造已落地；§3.4–3.6 的独立运行环境、`adapter_process.py` 与 Worker 协议仍未实装，§9–§10 为规划）
 > 关联文档：`docs/plugin-guide.md`
 
 ---
@@ -36,7 +36,7 @@
 
 ## 3. 主程序需要做的最小改造
 
-> **本节记录的是当初的改造草案，这些改造后来全部已实装**（见 §2 的状态表）。
+> **本节记录的是当初的改造草案：§3.1–3.3 已实装，§3.4–3.6 仍是规划**（见 §2 的状态表）。
 > 下面的代码片段保持历史原样，**不是待办**；真实实现以代码为准：
 > `PluginBase.get_dependency`（`shell/backend/plugin_base.py`）、
 > `Bridge.callPlugin`（`shell/frontend/public/shell/base.js`）、
@@ -57,7 +57,7 @@ def get_dependency(self, name: str):
 ```
 
 约束：
-- 只允许访问 `manifest.dependencies` 声明的插件（未声明时打印告警并返回 None）
+- 只允许访问 `manifest.dependencies` 声明的插件（未声明时记录日志并返回 None）
 - 不引入循环依赖（现有拓扑排序已兜底）
 
 ### 3.2 前端跨插件调用
@@ -153,7 +153,7 @@ class AdapterProcessManager:
 | 项 | 决定 |
 |----|------|
 | 设置存储 | 仍用 SettingsStore，每插件一 JSON |
-| 文件服务 | 复用 `/files`、`/thumbs`、`get_file_roots` |
+| 文件服务 | 复用 `/file`、`/files`、`/thumbs`、`get_file_roots` |
 | 主题/动效 | 复用 shell/effects.css、motion.js |
 | 权限 | 仅记录、不强制：定位为「知情明示」而非沙箱（运行时无法真正拦截进程内插件，见 §4 说明） |
 | 插件发现 | 仍只扫描 `plugins/` 顶层；**不做**嵌套插件目录 |
@@ -672,9 +672,9 @@ CREATE TABLE player_teams (
 
 #### 7. 插件设计（可选，按需拆）
 
-> **下表全部是规划中的插件名，一个都还不存在**：`plugins/` 当前只有 7 个真实插件
-> （`image-viewer`、`media-player`、`manga-library`、`document-reader`、`image-cleaner`、
-> `pixiv-sync`、`netease-music`）。本表用于描述未来形态，不要当作可用的插件清单。
+> **下表全部是规划中的插件名，一个都还不存在**：`plugins/` 当前有 8 个真实插件
+> （`document-reader`、`group-mesh`、`image-cleaner`、`image-viewer`、`manga-library`、
+> `media-player`、`netease-music`、`pixiv-sync`）。本表用于描述未来形态，不要当作可用的插件清单。
 
 | 插件 | 形态 | 后端 API | 前端 |
 |------|------|---------|------|
@@ -706,8 +706,8 @@ CREATE TABLE player_teams (
 
 #### 9. 验收与联调顺序
 
-> 本节第 2~3 步涉及 `alas-manager` / `battle-report-manager`，它们**尚未实装**
-> （见 §7 的说明）。当前可执行的只有第 1 步的通用规范部分与第 4 步的回归检查
+> 本节第 1~3 步依赖的 `adapter_process.py` 与 `alas-manager` / `battle-report-manager`
+> **尚未实装**（见 §7 与 §9.6 的说明）。当前只有第 4 步的回归检查可执行
 > （`tools/check_plugins.py` + `python -m unittest discover -s tests`）。
 
 1. **格子铺单测**：`adapter_process.py` 对假项目（含 venv + 假脚本）测启动/停止/存活/`run_once`

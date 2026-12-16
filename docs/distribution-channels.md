@@ -1,6 +1,6 @@
 # 分发渠道：winget 与 Scoop
 
-状态：计划中（设计定稿，无代码）
+状态：计划中（通道代码与工作流未实装；安装器侧的 ARP 对齐字段已写入 `cubby.iss`）
 
 本文只决定三件事：**要不要进包管理器、进了以后清单写什么、由谁在什么时候更新它**。安装器、数据根与发
 布链的既有约定见[安装与更新](./install-and-update.md)与[CI、打包与发布](./ci-and-release.md)，本文不
@@ -29,18 +29,18 @@
 
 `PackageIdentifier` 取 **`Flotiarenor.Cubby`**：`<Publisher>.<Package>`，只含字母数字与 `.`、`-`，不
 带空格；Publisher 段必须是产物发布者（这里是 GitHub 所有者 `Flotiarenor`），借用他人名字会在审核阶段
-被拒。`PackageVersion` 是**裸版本号**（`1.4.0`，不带 `v`），取自 [pyproject.toml](../pyproject.toml)
+被拒。`PackageVersion` 是**裸版本号**（`<版本>`，不带 `v`），取自 [pyproject.toml](../pyproject.toml)
 的 `[project].version`，与 release tag 去掉 `v` 后逐字符相同（
 [check_version.py](../tools/check_version.py) 保证）；三份文件都声明 `ManifestVersion: 1.6`。
 
 ### 2.2 文件布局与 version 清单
 
-源文件放仓库内 `packaging/winget/Flotiarenor/Cubby/1.4.0/`，由工作流（§6）提交到
+源文件放仓库内 `packaging/winget/Flotiarenor/Cubby/<版本>/`，由工作流（§6）提交到
 `microsoft/winget-pkgs` 的同一路径；目录首字母取标识首字母小写，三份文件是 `Flotiarenor.Cubby.yaml`
 （version）、`.installer.yaml`、`.locale.zh-CN.yaml`。
 
 version 清单只放标识、版本与默认区域，描述性字段（`Publisher` / `PackageName`）属于 locale 清单：
-`PackageIdentifier: Flotiarenor.Cubby`、`PackageVersion: 1.4.0`、`DefaultLocale: zh-CN`、
+`PackageIdentifier: Flotiarenor.Cubby`、`PackageVersion: <版本>`、`DefaultLocale: zh-CN`、
 `ManifestType: version`、`ManifestVersion: 1.6`。`Platform` / `MinimumOSVersion` 可省略；写时取
 `Windows.Desktop` 与 `10.0.0.0`（WebView2 是运行期依赖，Windows 10 以下不在范围内）。
 
@@ -54,7 +54,7 @@ version 清单只放标识、版本与默认区域，描述性字段（`Publishe
 | `UpgradeBehavior` | `install` | 同 AppId 覆盖安装，不需要先卸旧版 |
 | `InstallerSwitches.Silent` | `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART` | 与 [cubby.iss](./Releases/cubby.iss) 的 `WizardSilent` / `UninstallSilent` 分支一致；`SilentWithProgress` 同理，首个开关换成 `/SILENT` |
 | `InstallerUrl` | `https://github.com/Flotiarenor/Cubby/releases/download/v<版本>/Cubby-Setup-<版本>.exe` | 资产名带版本号，不能用 `latest/download` |
-| `InstallerSha256` | `.sha256` 首列（64 位十六进制） | [release.yml](../.github/workflows/release.yml) 的「生成安装器校验和」 |
+| `InstallerSha256` | `.sha256` 首列（64 位十六进制） | [windows-installer/action.yml](../.github/actions/windows-installer/action.yml) 的「生成安装器校验和」 |
 
 `AppsAndFeaturesEntries` 只写一条：`DisplayName: Cubby`、`Publisher: Flotiarenor`、
 `DisplayVersion: <版本>`（见 §2.4 —— `.iss` 现在固定了 `AppVerName=Cubby`，所以显示名不随版本变化；
@@ -64,13 +64,14 @@ version 清单只放标识、版本与默认区域，描述性字段（`Publishe
 
 Inno 的卸载项写在
 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{8C6E4A4F-3B1D-4A7E-9F52-0D2C7B5A6E13}_is1`
-（`<AppId>_is1`，`AppId` 自带花括号）。在 Windows 11 + Inno Setup 6.7.3 上装一次后，键里的值与清单字段的
-对应关系是：
+（`<AppId>_is1`，`AppId` 自带花括号）。在 Windows 11 + Inno Setup 6.7.3 上装一次后（CI 固定
+6.7.1，见 [windows-installer/action.yml](../.github/actions/windows-installer/action.yml)；升级
+Inno 版本前按本节重核），键里的值与清单字段的对应关系是：
 
 | 卸载项里的值（实测） | 来源 | 清单字段 |
 | --- | --- | --- |
-| `DisplayName = Cubby` | `AppVerName=Cubby`（缺省时 Setup 会写成 `Cubby 1.4.0`，每个版本都变） | `AppsAndFeaturesEntries.DisplayName` |
-| `DisplayVersion = 1.4.0` | `AppVersion={#AppVersion}` | `DisplayVersion`（必须等于 `PackageVersion`） |
+| `DisplayName = Cubby` | `AppVerName=Cubby`（缺省时 Setup 会写成 `Cubby <版本>`，每个版本都变） | `AppsAndFeaturesEntries.DisplayName` |
+| `DisplayVersion = <版本>` | `AppVersion={#AppVersion}` | `DisplayVersion`（必须等于 `PackageVersion`） |
 | `Publisher = Flotiarenor` | `AppPublisher=Flotiarenor` | `AppsAndFeaturesEntries.Publisher` 与 locale 的 `Publisher` |
 | `InstallLocation = <安装目录>\` | `DefaultDirName` | 不写 |
 | `UninstallString` / `QuietUninstallString` | Setup 生成 | 不写；winget 直接用 ARP 项卸载 |
@@ -82,7 +83,7 @@ Inno 的卸载项写在
 一个不存在的值，比省略更糟；`inno` 类型靠 `DisplayName` + `Publisher`（必要时加 `DisplayVersion`）与 ARP
 项匹配，这正是 `AppsAndFeaturesEntries` 存在的目的。
 
-（实测方式：`iscc /DAppVersion=1.4.0` 编译后 `/VERYSILENT` 装到临时目录，逐值读出 ARP 项再卸载。
+（实测方式：`iscc /DAppVersion=<版本>` 编译后 `/VERYSILENT` 装到临时目录，逐值读出 ARP 项再卸载。
 `cubby.iss` 的 `AppVerName` / `AppPublisher` / `VersionInfo*` 就是按这张表补上的。）
 
 ### 2.5 locale 清单
@@ -127,8 +128,8 @@ bucket 里 `bucket/cubby.json`。发布 zip 用 `Compress-Archive -Path .build-d
 
 | 字段 | 取值 / 取舍 |
 | --- | --- |
-| `version` | 裸版本号 `1.4.0`，与 `PackageVersion` 同源 |
-| `architecture.64bit.url` / `.hash` | `.../releases/download/v1.4.0/Cubby-windows-x64.zip` / `.sha256` 首列 |
+| `version` | 裸版本号 `<版本>`，与 `PackageVersion` 同源 |
+| `architecture.64bit.url` / `.hash` | `.../releases/download/v<版本>/Cubby-windows-x64.zip` / `.sha256` 首列 |
 | `pre_install` | 在 `$dir` 写空的 `portable.txt`（§4.3） |
 | `persist` | `[".config", "data", "plugins"]` |
 | `shortcuts` | `[["Cubby.exe", "格子铺 Cubby"]]` |
@@ -162,7 +163,7 @@ Scoop 的 `apps\cubby\current` 是指向 `apps\cubby\<版本>` 的联接，**升
 ## 5. 自动更新的联动
 
 - **`checkver`**：Scoop 请求 `GET https://api.github.com/repos/Flotiarenor/Cubby/releases/latest`，
-  取 `tag_name`（形如 `v1.4.0`），`regex` 去 `v` 得 `1.4.0`。`latest` 不含草稿与 prerelease，响应里
+  取 `tag_name`（形如 `v<版本>`），`regex` 去 `v` 得 `<版本>`。`latest` 不含草稿与 prerelease，响应里
   `draft` 恒为 `false`——**草稿阶段取不到版本**。
 - **`autoupdate.hash` 只给 `url`**，指向同版本的 `Cubby-windows-x64.zip.sha256`。该文件是
   `<十六进制> <文件名>` 一行，Scoop 按文件名在文本里找摘要，正好匹配，不需要 `regex`/`jsonpath`。
@@ -194,12 +195,12 @@ Scoop 的 `apps\cubby\current` 是指向 `apps\cubby\<版本>` 的联接，**升
 不作为验收环境）
 
 ```powershell
-winget validate --manifest packaging/winget/Flotiarenor/Cubby/1.4.0
-(Get-FileHash .\Cubby-Setup-1.4.0.exe -Algorithm SHA256).Hash.ToLower()   # 与 .sha256 首列、InstallerSha256 三处一致
+winget validate --manifest packaging/winget/Flotiarenor/Cubby/<版本>
+(Get-FileHash .\Cubby-Setup-<版本>.exe -Algorithm SHA256).Hash.ToLower()   # 与 .sha256 首列、InstallerSha256 三处一致
 ```
 
 **阶段 2：winget 试装**（临时机器）：
-`winget install --manifest packaging/winget/Flotiarenor/Cubby/1.4.0 --silent`，再
+`winget install --manifest packaging/winget/Flotiarenor/Cubby/<版本> --silent`，再
 `winget list --id Flotiarenor.Cubby` 与
 `reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall" /s /f Cubby`。观察：
 `%LOCALAPPDATA%\Programs\Cubby\Cubby.exe` 与 `unins000.exe` 就位；卸载项的 `DisplayName` /
@@ -221,9 +222,9 @@ Get-Item "$env:USERPROFILE\scoop\apps\cubby\current\.config" | Select-Object Lin
 
 | 项 | 命令 | 观察 |
 | --- | --- | --- |
-| 静默参数 | `.\Cubby-Setup-1.4.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=$env:TEMP\cubby.log` | 退出码 0、全程无窗口；日志含 `WebView2 Runtime 未检测到：静默安装不提示` |
+| 静默参数 | `.\Cubby-Setup-<版本>.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=$env:TEMP\cubby.log` | 退出码 0、全程无窗口；日志含 `WebView2 Runtime 未检测到：静默安装不提示` |
 | 卸载保留数据 | 启动一次后 `& "$env:LOCALAPPDATA\Programs\Cubby\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART` | 安装目录消失，`Test-Path "$env:LOCALAPPDATA\Cubby"` 仍为 True |
-| 安装器升级 | 装 1.3.2 → 装 1.4.0 | `winget list` 只有一条且为 1.4.0；`.config` 里 `app.json` 的修改时间不变 |
+| 安装器升级 | 装上一版本 → 装当前版本 | `winget list` 只有一条且为当前版本；`.config` 里 `app.json` 的修改时间不变 |
 | Scoop 升级 | `scoop update cubby` | persist 内容在，`current` 指向新版本目录，联接仍在 |
 | Scoop 卸载 | `scoop uninstall cubby` | `apps\cubby` 消失，`persist\cubby` 仍在 |
 

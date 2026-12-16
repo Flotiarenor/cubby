@@ -9,18 +9,18 @@ Windows 与 Linux 上可以直接跑，用来把协议先跑通、把接口试�
 
 ## 跑起来
 
-在**本目录**下执行（`groupmesh` 是这里的包，靠当前目录进入 `sys.path`）：
+在**仓库根目录**下执行（`groupmesh` 是 `shell` 包的子包，靠仓库根进入 `sys.path`）：
 
 ```bash
 # 自检：密码学、Noise 握手、名单状态机、真实 TCP 端到端
 python -m shell.groupmesh.cli selftest
 ```
 
-依赖只有 `pycryptodome`（已在仓库 `requirements.txt` 中）。若使用仓库的 venv：
+依赖是 `pycryptodome`、`noiseprotocol` 与 `cryptography`（均已在仓库 `requirements.txt` 中）。若使用仓库的 venv：
 
 ```bash
 venv/Scripts/python.exe -m shell.groupmesh.cli selftest        # Windows（仓库根）
-/root/Cubby/venv/bin/python -m shell.groupmesh.cli selftest   # Linux（/root/Cubby）
+venv/bin/python -m shell.groupmesh.cli selftest               # Linux（仓库根）
 ```
 
 ## 两个节点的最小联调
@@ -36,7 +36,7 @@ python -m shell.groupmesh.cli serve  --dir ./a --bind :: --port 19443
 python -m shell.groupmesh.cli init --dir ./b --name bob
 python -m shell.groupmesh.cli join --dir ./b --invite 'gm1:...'
 
-# 群主把 B 的设备写进名单（B 自己 get_device_keys 拿到公钥）
+# 群主把 B 的设备写进名单（B 用 whoami 查看自己的主体与设备公钥）
 python -m shell.groupmesh.cli roster add --dir ./a --principal <B主体公钥> --dev <B设备公钥> --name bob
 
 # B 取文件（IPv6 地址含冒号，--target 必须写成 [地址]:端口）
@@ -85,6 +85,8 @@ python shell/groupmesh/tools/interop_fixture.py --check fixture.json   # 另一�
 | `records.py` | 规范化序列化与签名（保证跨平台字节一致） |
 | `identity.py` | 主体、设备、设备凭据、密钥绑定证明与落盘 |
 | `roster.py` | 团体名单：验证规则 1–6、并发收敛、宽限提示 |
+| `roster_history.py` | 名单历史记录的读写 |
+| `secret_store.py` | 身份密钥信封与系统密钥环 / DPAPI 保护 |
 | `shares.py` | 共享项声明与 ACL 判定 |
 | `registry.py` | 注册记录与注册表（seq 单调、防重放） |
 | `noise.py` | `Noise_XX_25519_ChaChaPoly_BLAKE2s` 握手与传输态 |

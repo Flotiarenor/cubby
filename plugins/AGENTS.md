@@ -12,13 +12,13 @@ plugins/<name>/
 └── frontend/          # 静态页面，入口由 manifest.frontend 指定
 ```
 
-少数插件另有目录：`media-player/tool/`、`media-player/eq-presets/`、`document-reader/tool/`。
+少数插件另有目录：`media-player/tool/`、`media-player/eq-presets/`、`document-reader/tool/`、`pixiv-sync/tool/`。
 
 现有插件：`document-reader` `group-mesh` `image-cleaner` `image-viewer` `manga-library` `media-player` `netease-music` `pixiv-sync`。
 
 ## manifest.json
 
-字段：`name` `version` `displayName` `icon` `description` `dependencies` `keepAlive` `permissions` `backend.{entry,class}` `frontend.{entry,route,chrome}` `minShellVersion`（实例：`plugins/media-player/manifest.json`）。
+字段：`name` `version` `displayName` `icon` `description` `dependencies` `keepAlive` `hidden` `libs` `permissions` `backend.{entry,class}` `frontend.{entry,route,chrome}` `minShellVersion`（实例：`plugins/media-player/manifest.json`）。
 
 `frontend.chrome` 声明壳渲染的页面骨架：`brand`、`nav`、`sidebarOrder`、`toolbar`、`search`、`status`、`freshness`、
 `extensions`。`sidebarOrder` 用 `nav:<组id>` 与 `extensions` 指定侧栏 section 顺序；缺省按 nav
@@ -26,8 +26,7 @@ plugins/<name>/
 iframe 以 `?content=1` 只装内容（插件页禁止 `.view-sub-sidebar`、`.view-toolbar`、
 `.sub-sidebar-brand`、`.obx-nav-item`）。旧的 `content` 字段（内容归属枚举 canvas / native / hybrid）
 已移除，不再有运行时效果：内容形态由"是否声明 `frontend.chrome`"与 `get_extensions()` 的 `native` 声明决定。
-附属插件不写 `frontend.chrome`，而由 `get_extensions()` 返回 `native: {url, title}` 让壳的
-`NativePanel` 渲染，`embedUrl` 只给旧壳回落。
+附属插件不写 `frontend.chrome`：native 面板型（image-cleaner / pixiv-sync）由 `get_extensions()` 返回 `native: {url, title}` 让壳的 `NativePanel` 渲染，`embedUrl` 只给旧壳回落；view 型（netease-music）返回 `view` 条目，由壳下发给宿主内容页渲染。
 
 **每个字段都必须有读取方**：`tools/check_plugins.py` 用 `RUNTIME_FIELD_READERS` 校验，运行时确实无效果的字段要显式登记。
 

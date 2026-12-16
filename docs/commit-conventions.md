@@ -8,7 +8,7 @@
 - 规则本身、措辞排除表与对照例子：[AGENTS.md](../AGENTS.md) 与
   [docs/commit-convention.md](./commit-convention.md)——本文件不重复第三遍。
 
-取值依据取自仓库既有写法：近 150 条非 merge 提交的 subject 平均 48.5 显示列、最长 80 列（中文按 2 列计），
+取值依据取自仓库既有写法：release/2.0 分支最近 150 条非 merge 提交的 subject 平均 45.7 显示列、最长 80 列（中文按 2 列计），
 故硬上限取 80 列；正文普遍是"一个自然段一行"并直接贴命令输出，故行宽放到 400 列。
 
 types: feat, fix, refactor, docs, test, ci, build, chore, perf, revert

@@ -43,7 +43,7 @@
 | `dirs` | 目录键、`dir_mtime`、`file_count`、`size_sum`、`max_mtime`、`version`、`prefix` |
 | `dir_children` | `(parent_key, name)` 两列：某个目录的直接子目录名 |
 | `entries` | 某个目录里纳入索引的文件名与 `(mtime, size)` |
-| `meta` | 标量：`dir_index_version`、`key_layout`、`content_version`、`verify_cursor`、`walked_at` |
+| `meta` | 标量：`dir_index_version`、`key_layout`、`content_version`、`verify_cursor`、`walked_at`、`roots`、`last_sync_at`、`last_verify_at` |
 
 三个版本号分工固定，混用会让"升 schema"被当成"解析规则变了"，触发全库重算：
 
@@ -51,9 +51,12 @@
 - `meta.key_layout`：条目键怎么拼（前缀 + 根内相对路径）；
 - `meta.content_version`：解析规则（封面挑选、单元分组）的版本，由插件的 `freshness_spec` 声明。
 
-`meta.dir_index_version` 与当前版本不符（或旧库根本没有这个键、但表里有行）时**整份清空重建**：
-同一事务清 `dir_children`、`dirs`、`entries`、`meta.content_version`、`meta.verify_cursor`，保留
-`meta.key_layout`，下一次 `sync` 走一次 `walk_full()`。不做旧缓存的原地迁移。
+`meta.dir_index_version` 与当前版本不符，或其余需要重建的情形（旧库缺这个键但只剩 `entries`
+行、目录表为空）时**整份清空重建**：同一事务清 `dir_children`、`dirs`、`entries`、
+`meta.content_version`、`meta.verify_cursor`，保留 `meta.key_layout`，下一次 `sync` 走一次
+`walk_full()`。存量库（缺 marker 且 `dirs` 有行）不重建：从既有目录键就地反推 `dir_children`
+并写 marker，`entries` 原样保留；根前缀未知时跳过反推、下一趟重试。版本不符的真 schema
+变化不做旧缓存的原地迁移。
 
 ## 三段流程
 
@@ -64,10 +67,11 @@
 | 收集 | 引擎的 `_collect` | 无：只比对、写库 | `added` / `changed` / `removed` / `restamped` |
 
 - **核对不读目录内容**：实现里不出现 `os.scandir` / `os.listdir` / `Path.iterdir`，也不 `stat` 文件。
-- **展开是唯一 `scandir` 的地方**，并把每个目录里纳入索引的文件的 `(name, mtime, size)` 一并交回
-  （`ExpandReport.files`）。`(mtime, size)` 取自同一次 `DirEntry.stat()`，收集段不再二次 `stat`。
-- **展开的入参是引擎算出的目录键集合**：`sync` 给"核对报出的变化目录 + `restamp_targets`"，手动
-  校验给"快照里的全部目录"。`DirIndex` 不判断"该扫哪些目录"。
+- **`scandir` 只在展开与全树枚举两处**：`DirIndex.expand` 与 `walk_full()` 共用 `_scan`，不另
+  写第三套遍历；展开把每个目录里纳入索引的文件的 `(name, mtime, size)` 一并交回
+  （`ExpandReport.files`），`(mtime, size)` 取自同一次 `DirEntry.stat()`，收集段不再二次 `stat`。
+- **展开的入参是引擎算出的目录键集合**：`sync` 给"核对报出的变化目录 + `restamp_targets` +
+  库里缺少行的当前根顶层键"，手动校验给"快照里的全部目录"。`DirIndex` 不判断"该扫哪些目录"。
 - **首次运行只有一遍**：`walk_full()` 返回 `{snapshot, files, unreachable_roots}`，收集段直接用
   `files` 落 `entries` 与 `dirs` 行，不再逐目录补扫。
 - **预算**：`max_stat`（`DirIndex` 的构造参数，不进 `FreshnessSpec`）与 `max_dirs_per_sync`

@@ -386,7 +386,7 @@ class ImageViewerMixedTestCase(unittest.TestCase):
         self.assertEqual(s['sort_order'], 'desc')
 
     def test_global_settings_persist_across_instances(self):
-        """全局设置必须能读回：壳设置面板与 save_folder_settings('') 写的是插件级键
+        """全局设置必须能读回：壳设置面板与 save_folder('') 写的是插件级键
         （sort_by / row_height / …），而 get_settings 原先只读 folders['__global__']
         （全仓没有写入方），于是"保存到全局"当场生效、重启后静默回落到硬默认值。"""
 
