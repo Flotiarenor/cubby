@@ -10,6 +10,7 @@
 """
 
 import sys
+import sysconfig
 from pathlib import Path
 
 _SPEC_DIR = Path(SPECPATH).resolve()
@@ -35,6 +36,28 @@ BUILD_DIR = PROJECT_ROOT / '.build-linux'
 # gi 钩子把 GTK / WebKitGTK 的 typelib 与共享库链打进产物（理由见 spec_common）。
 EXCLUDES = list(GI_REPOSITORY_EXCLUDES)
 
+
+def _libpython_binaries() -> list:
+    """官方 python 镜像把 libpython 放在 /usr/local/lib，PyInstaller 有时不会自动收集。
+
+    缺了它，产物在目标发行版里启动即报：
+    ``Failed to load Python shared library .../libpython3.x.so.1.0``。
+    同时收录 symlink 与解析后的 SONAME 文件，保证产物根目录有 loader 要找的名字。
+    """
+    libdir = sysconfig.get_config_var('LIBDIR')
+    ldlib = sysconfig.get_config_var('LDLIBRARY')
+    if not libdir or not ldlib:
+        return []
+    candidate = Path(str(libdir)) / str(ldlib)
+    if not candidate.exists():
+        return []
+    result = []
+    for path in (candidate, candidate.resolve()):
+        if path.exists() and all(Path(str(old[0])).name != path.name for old in result):
+            result.append((str(path), '.'))
+    return result
+
+
 a = Analysis(
     [str(PROJECT_ROOT / 'main.py')],
     pathex=[],
@@ -55,6 +78,9 @@ a = Analysis(
 # 打进产物的一份会与系统 WebKitGTK 依赖的那份同时进进程，两份 glib 互不认识。
 # 剔除后由 loader 在系统路径里解析，与系统 GTK 保持一致。
 a.binaries = filter_system_libraries(a.binaries)
+# 官方 python:3.12-slim-bookworm 的 libpython 没有自动进 TOC；缺失时显式补入。
+if not any(Path(str(entry[0])).name.startswith('libpython') for entry in a.binaries):
+    a.binaries.extend(_libpython_binaries())
 
 # gi 钩子即使只被 libcairo 这类外围 typelib 触发，也会把 typelib 收进 gi_typelibs/。
 # typelib 必须与系统里的库版本匹配，因此一律不随产物分发。

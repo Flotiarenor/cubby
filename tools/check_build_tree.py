@@ -162,6 +162,12 @@ def main(argv: list) -> int:
         if not (dist / rel).is_file():
             errors.append(f'产物缺少必需文件: {rel}')
 
+    # Linux 产物必须自带 libpython 共享库：目标发行版不像构建容器那样在系统路径里
+    # 有 /usr/local/lib/libpython3.x.so.1.0；缺了它启动直接报 "Failed to load Python
+    # shared library"（官方 python 镜像上 PyInstaller 曾漏收，见 cubby-linux.spec）。
+    if os.name != 'nt' and not any(dist.rglob('libpython*.so*')):
+        errors.append('产物缺少 libpython 共享库（启动时会找不到 libpython3.x.so.1.0）')
+
     # .sh 启动器必须可执行（Windows 没有 POSIX 可执行位，只对非 Windows 产物判）
     launcher = dist / WEB_ONLY_LAUNCHER
     if (os.name != 'nt' and launcher.is_file()
