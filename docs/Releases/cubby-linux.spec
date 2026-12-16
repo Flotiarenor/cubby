@@ -102,6 +102,9 @@ exe = EXE(
     a.scripts,
     [],
     [],
+    # onedir 模式：依赖与数据由 COLLECT 放到目录里；否则 bootloader 走 onefile 的
+    # _MEI 解包路径，Linux 上找不到只在产物目录里的 libpython。
+    exclude_binaries=True,
     name='Cubby.bin',
     debug=False,
     bootloader_ignore_signals=False,
