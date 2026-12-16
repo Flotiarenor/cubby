@@ -35,6 +35,33 @@ BUILD_DIR = PROJECT_ROOT / '.build-linux'
 # gi 钩子把 GTK / WebKitGTK 的 typelib 与共享库链打进产物（理由见 spec_common）。
 EXCLUDES = list(GI_REPOSITORY_EXCLUDES)
 
+
+def _libpython_binaries() -> list:
+    """收集当前解释器的 libpython（官方 python 镜像不会自动进 PyInstaller TOC）。
+
+    缺了它，产物在目标发行版里启动即报：
+    ``Failed to load Python shared library .../libpython3.x.so.1.0``。
+    同时收录 symlink 与解析后的 SONAME 文件，保证产物根目录有 loader 要找的名字；
+    只收当前 major.minor，避免把系统里另一套 Python（例如 apt 带来的 3.11）混进来。
+    """
+    major, minor = sys.version_info[:2]
+    stem = f'libpython{major}.{minor}.so'
+    roots = {Path(sys.base_prefix), Path(sys.prefix), Path('/usr/local'), Path('/usr')}
+    found = []
+    for root in roots:
+        for libdir in (root / 'lib', root / 'lib64', root / 'lib' / 'x86_64-linux-gnu'):
+            if not libdir.is_dir():
+                continue
+            for path in sorted(libdir.glob(stem + '*')):
+                if path.name not in {Path(str(old[0])).name for old in found}:
+                    found.append((path.name, str(path), 'BINARY'))
+                resolved = path.resolve()
+                if (resolved.exists()
+                        and resolved.name not in {Path(str(old[0])).name for old in found}):
+                    found.append((resolved.name, str(resolved), 'BINARY'))
+    return found
+
+
 a = Analysis(
     [str(PROJECT_ROOT / 'main.py')],
     pathex=[],
@@ -55,6 +82,14 @@ a = Analysis(
 # 打进产物的一份会与系统 WebKitGTK 依赖的那份同时进进程，两份 glib 互不认识。
 # 剔除后由 loader 在系统路径里解析，与系统 GTK 保持一致。
 a.binaries = filter_system_libraries(a.binaries)
+# 官方 python:3.12-slim-bookworm 的 libpython 没有自动进 TOC；按当前解释器版本补齐。
+# 注意不能只看 "有没有任意 libpython"：apt 的 gobject-introspection 会带来系统
+# python3.11 的 libpython3.11，它不能替代 3.12，否则产物仍会在目标机上报缺 3.12。
+existing_names = {Path(str(entry[0])).name for entry in a.binaries}
+for dest_name, source, typecode in _libpython_binaries():
+    if dest_name not in existing_names:
+        a.binaries.append((dest_name, source, typecode))
+        existing_names.add(dest_name)
 
 # gi 钩子即使只被 libcairo 这类外围 typelib 触发，也会把 typelib 收进 gi_typelibs/。
 # typelib 必须与系统里的库版本匹配，因此一律不随产物分发。
@@ -67,6 +102,9 @@ exe = EXE(
     a.scripts,
     [],
     [],
+    # onedir 模式：依赖与数据由 COLLECT 放到目录里；否则 bootloader 走 onefile 的
+    # _MEI 解包路径，Linux 上找不到只在产物目录里的 libpython。
+    exclude_binaries=True,
     name='Cubby.bin',
     debug=False,
     bootloader_ignore_signals=False,

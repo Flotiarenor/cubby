@@ -43,6 +43,8 @@ exe = EXE(
     a.scripts,              # 只包含启动脚本
     [],
     [],
+    # onedir 模式：依赖与数据由 COLLECT 放到目录里，可执行文件不再内嵌 PKG。
+    exclude_binaries=True,
     name='Cubby',
     # 可执行文件的图标：不设时是 PyInstaller 的默认图标——任务栏、标题栏、Alt+Tab
     # 与资源管理器里看到的都会是它。这个文件由 tools/build_brand.py 生成。

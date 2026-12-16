@@ -77,8 +77,8 @@ else
         done
     fi
 
-    require_cmd node "Node.js 18+ (https://nodejs.org)"
-    require_cmd npm  "npm 9+"
+    require_cmd node "Node.js 24+ (https://nodejs.org)"
+    require_cmd npm  "npm 10+"
 
     info "构建 Vue 前端..."
     if [ ! -f "$PROJECT_ROOT/shell/frontend/package.json" ]; then

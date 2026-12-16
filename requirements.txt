@@ -8,50 +8,56 @@
 
 # --- Web 框架 ---
 Flask==3.1.3
-Werkzeug==3.1.8
+Werkzeug==3.1.9
 Jinja2==3.1.6
-MarkupSafe==3.0.3
+MarkupSafe==3.0.4
 itsdangerous==2.2.0
 blinker==1.9.0
-click==8.3.3
+click==8.5.1
 colorama==0.4.6
 
 # --- 桌面窗口与 Python/JS 桥接 ---
 pywebview==6.2.1
-bottle==0.13.4
+bottle==0.13.5
 proxy_tools==0.1.0
-# pythonnet 3.2.1 声明 Requires-Python >=3.11,<3.16：本文件因此只支持 Python 3.11–3.15，
-# pyproject.toml 的 requires-python、pyrightconfig、CI 矩阵与 setup-venv 脚本的版本门禁
-# 都按这一区间写死，改这里要一起改。
+# pythonnet 3.2.1 声明 Requires-Python >=3.11,<3.16：本文件支持 Python 3.12–3.15
+# （测试基线 3.12.16 与 3.15.3，推荐 3.15.3）；3.11 已停止支持。pyproject.toml 的
+# requires-python、pyrightconfig、CI 矩阵与 setup-venv 脚本的版本门禁都按这一区间写死，
+# 改这里要一起改。
 pythonnet==3.2.1
 clr_loader==0.3.1
-cffi==2.0.0
-pycparser==3.0
-typing_extensions==4.15.0
+cffi==2.1.1
+pycparser==3.12
+typing_extensions==4.16.0
 
 # --- 网络请求 ---
 requests==2.34.2
-urllib3==2.7.0
-certifi==2026.4.22
-idna==3.18
-charset-normalizer==3.4.7
+urllib3==2.8.1
+certifi==2026.11.20
+idna==3.22
+charset-normalizer==3.5.3
+# edge-tts 的传递依赖；显式固定，避免旧 venv 继续停在有公告的 aiohttp/multidict 上
+aiohttp==3.14.5
+multidict==7.3.0
 
 # --- 媒体与内容处理 ---
-pillow==12.2.0
+pillow==13.0.0
 mutagen==1.48.1
 natsort==8.4.0
 # group-mesh 的 Noise 封装与 manga-library 的接口响应解密共用
-pycryptodome==3.23.0
+pycryptodome==4.8.0
 # document-reader 用它嗅探 .txt 的编码（HIDDEN_IMPORTS 里也有，缺了会被静默跳过）
-chardet==7.4.3
+chardet==7.7.0
 
 # --- document-reader 的朗读（TTS）---
-edge-tts==7.2.8
+edge-tts==7.4.2
 # Markdown 渲染（backend/markdown.py 用它把章节正文转成可读段落）
-markdown-it-py==4.2.0
+markdown-it-py==4.4.0
 mdurl==0.1.2
 
 # --- group-mesh 协议内核 ---
 noiseprotocol==0.3.1
+# 固定 50.0.1：51.x 的 cp315 轮子会依赖 3.15 的 python3t.dll，PyInstaller 6.22.3
+# 目前不会收集它，打包后 cryptography 导入失败；50.0.1 的 abi3 轮子可正常打包。
 cryptography==50.0.1
 keyring==25.7.0

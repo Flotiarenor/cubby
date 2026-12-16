@@ -80,7 +80,11 @@ def resolve_in_share(root: str, relative: str) -> str:
     parts = [p for p in normalized.split('/') if p not in ('', '.')]
     if any(p == '..' for p in parts):
         raise PathRejected(f'路径含 .. 段，拒绝: {relative!r}')
-    if os.path.isabs(normalized) or (len(normalized) > 1 and normalized[1] == ':'):
+    # Python 3.13 起 Windows 的 ntpath.isabs('/etc/passwd') 返回 False（单前导斜杠
+    # 不再视为绝对路径）；显式补上前导斜杠判断，保持"绝对路径一律拒绝"的协议约定。
+    if normalized.startswith('/') or os.path.isabs(normalized) or (
+        len(normalized) > 1 and normalized[1] == ':'
+    ):
         raise PathRejected(f'拒绝绝对路径: {relative!r}')
 
     root_abs = os.path.realpath(os.path.abspath(root))

@@ -103,9 +103,9 @@ graph TB
 
 ### 环境要求
 
-- Python 3.11–3.15（上界由 `requirements.txt` 的 `pythonnet` 决定）
-- Node.js 18+
-- npm 9+
+- Python 3.12–3.15（测试基线 3.12.16 与 3.15.3，推荐 3.15.3；3.11 已停止支持；Linux 发布构建用 3.12.16）
+- Node.js 24+（Vite 8 要求至少 20.19 / 22.12；构建与 CI 统一使用 24）
+- npm 10+
 - Windows：PowerShell 5.1+
 - Linux：bash / Python venv
 
