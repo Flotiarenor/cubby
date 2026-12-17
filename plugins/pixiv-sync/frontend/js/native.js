@@ -5,15 +5,17 @@
 // 画出来。用户操作以 cubby:native-action 回到这里，这里调后端后重新提交 blocks。
 //
 // 三条约束：
-// - 本页在壳里是 display:none 的 iframe，页面内的 Toast / modal 用户看不见，
-//   所以提示与两步确认一律用 banner / actions block 表达，不弹窗；
+// - 本页在壳里是 display:none 的 iframe，页面内的 Toast / 弹窗用户看不见；提示与可重来的
+//   二次确认用 banner / actions block，不可逆操作（清除 Token）用 confirm block，由壳的
+//   NativePanel 画成面板内的模态层；
 // - 不读宿主 DOM，也不读 parent 上的宿主对象；后端能力只走 Bridge.call；
 // - 轮询只在本页进行：重复的 cubby:native-init 与反复调度都不会叠出第二个定时器，
 //   iframe 被壳移除时（pagehide / beforeunload）停掉定时器。
 //
 // 版式：提交 blocks 时带 `layout: 'document'`，壳据此把正文收窄到 960px、组间放 24px。
-// 页面结构是「状态行 → 指标 → （有任务时）同步任务 → 操作 → 账号 → 说明」；
-// 主操作只有一个主按钮，刷新与重试是链接型第三级动作。
+// 页面结构是「状态行 → 指标 →（运行中或上次失败时）同步任务 →（有待补或上次补齐结果时）
+// 信息待补 → 操作 →（有索引记录或校验在跑时）本地内容 → 账号 → 说明」；两个同步方向同权
+// （accent，不设主按钮），刷新与重试是链接型第三级动作。
 (function () {
   'use strict';
 
@@ -50,6 +52,18 @@
     following: '同步关注作品',
     bookmarks: '同步收藏作品',
   };
+  const MISSING_FIELDS = {
+    title: '标题',
+    user_name: '作者',
+    tags: '标签',
+  };
+  const GIF_DIRECTIONS = {
+    to_webp: '转 WebP',
+    to_gif: '回退 GIF',
+  };
+  const UNKNOWN_REASONS = {
+    source_lost_author_unknown: '来源 404 且作者无法确认',
+  };
   /** 文档式版：壳把正文收窄到 960px 居中，组间 24px。 */
   const state = {
     view: 'main',           // main / oauth
@@ -59,11 +73,17 @@
     statusError: '',
     tokenConfigured: false,
     notice: null,           // {tone, text}：操作结果，走 Toast，不进 blocks
-    libraryBusy: false,     // 上一次 get_status 里本地校验是否在跑（用于完成时补提示）
+    // 是否观察到本地校验任务（library.task）在跑：被动同步也会让 library.busy 为真，
+    // 只在任务本身跑过之后才在收尾时补「校验完成」提示，不把被动同步当成校验。
+    libraryVerifyPending: false,
     pending: null,          // {text, confirm, cancel}：可重来的 inline 二次确认
     confirm: null,          // {title, text, confirm, cancel}：不可逆操作的阻断确认
+    // 单张行草稿：change 动作只写这里，不触发 render、不进 signature；提交成功清空、
+    // 失败保留。blocks 里的字段值每次渲染都从这里取。
+    manual: { target: '', overwrite: false },
     oauth: { url: '', code: '' },
-    submitting: false,
+    // 进行中的动作计数：放行的取消动作结束时不会把别处正在进行的动作一起放行。
+    submitting: 0,
   };
 
   let pollTimer = null;
@@ -138,9 +158,36 @@
     return !!task && ACTIVE_STATES[String(task.state)] === true;
   }
 
+  /** 本地内容校验（含被动同步）是否在跑；与下面各任务忙判据一起组成统一的禁用口径。 */
+  function libraryBusy() {
+    const library = (state.status && state.status.library) || null;
+    return !!(library && library.busy);
+  }
+
   function taskBusy() {
     const status = state.status || {};
-    return state.submitting || !!status.running || taskActive(taskOf());
+    return state.submitting > 0 || !!status.running || taskActive(taskOf())
+      || libraryBusy() || recheckBusy() || fillBusy() || gifBusy() || infoBusy();
+  }
+
+  function recheckBusy() {
+    const recheck = (state.status && state.status.recheck) || null;
+    return !!(recheck && recheck.busy);
+  }
+
+  function fillBusy() {
+    const fill = (state.status && state.status.manual_fill) || null;
+    return !!(fill && fill.busy);
+  }
+
+  function gifBusy() {
+    const gif = (state.status && state.status.gif_batch) || null;
+    return !!(gif && gif.busy);
+  }
+
+  function infoBusy() {
+    const info = (state.status && state.status.info_fill) || null;
+    return !!(info && info.busy);
   }
 
   function taskKindLabel(task) {
@@ -153,6 +200,7 @@
 
   // 主视图之外有表单（OAuth 授权码）：轮询期间不重发 blocks，否则
   // SchemaRenderer 会按新 blocks 重建表单值，用户正在输入的内容被清掉。
+  // 单张行的草稿（state.manual）不在签名里：输入本身不触发重发，重发时字段值也取自草稿。
   function signature() {
     return JSON.stringify({
       view: state.view,
@@ -200,24 +248,57 @@
   }
 
   /**
-   * 指标区：四格同级数字。
-   *
-   * 第 4 格在“有失败跳过”时让给失败计数，否则显示“其他作品”（`other_done`：
-   * 既不在关注名单也不在收藏名单的已下载作品，例如手动同步或手动放入的图）；
-   * 这两者是不同字段，不能互相顶替。
+   * 指标区：关注/收藏合并一格；手动来源按“可用/失效”拆两格。
+   * 可用显示总数，hint 补完整/缺页；失效显示仅本地保留数。旧后端缺新字段时退回
+   * 原来的 manual 一格，避免状态接口升级顺序造成空白。
    */
   function statsBlock() {
     const status = state.status || {};
     const failed = num(status.failed_skipped);
+    const manualDone = status.manual_done == null
+      ? num(status.other_done) : num(status.manual_done);
+    const manualTotal = status.manual_total == null
+      ? manualDone : num(status.manual_total);
+    const manualIncomplete = status.manual_incomplete == null
+      ? Math.max(0, manualTotal - manualDone) : num(status.manual_incomplete);
     const metrics = [
       { label: '已下载', value: fmt(status.downloaded_total), hint: '张' },
-      { label: '关注待下', value: fmt(status.pending_following), hint: '共 ' + fmt(status.following_total) },
-      { label: '收藏待下', value: fmt(status.pending_bookmarks), hint: '共 ' + fmt(status.bookmarks_total) },
+      {
+        label: '关注/收藏待下',
+        value: fmt(status.pending_following) + '/' + fmt(status.pending_bookmarks),
+        hint: '共 ' + fmt(status.following_total) + '/' + fmt(status.bookmarks_total),
+      },
     ];
+    if (status.manual_available_total == null) {
+      if (manualTotal > 0 || manualDone > 0) {
+        metrics.push({
+          label: 'manual',
+          value: fmt(manualDone),
+          hint: manualIncomplete > 0
+            ? '共 ' + fmt(manualTotal) + ' · 缺页 ' + fmt(manualIncomplete)
+            : '共 ' + fmt(manualTotal),
+        });
+      }
+    } else {
+      const availableTotal = num(status.manual_available_total);
+      const availableDone = num(status.manual_available_done);
+      const availableIncomplete = status.manual_available_incomplete == null
+        ? Math.max(0, availableTotal - availableDone)
+        : num(status.manual_available_incomplete);
+      const lost = num(status.manual_lost_total);
+      if (availableTotal > 0) {
+        metrics.push({
+          label: '来源可用',
+          value: fmt(availableTotal),
+          hint: '完整 ' + fmt(availableDone) + ' · 缺页 ' + fmt(availableIncomplete),
+        });
+      }
+      if (lost > 0) {
+        metrics.push({ label: '仅本地', value: fmt(lost), hint: '标签不可得' });
+      }
+    }
     if (failed > 0) {
       metrics.push({ label: '失败跳过', value: fmt(failed), hint: '可重试', tone: 'danger' });
-    } else {
-      metrics.push({ label: '其他作品', value: fmt(status.other_done), hint: '不在名单内' });
     }
     return { type: 'stats', id: 'status-stats', metrics: metrics };
   }
@@ -304,10 +385,343 @@
     return { type: 'section', id: 'task-section', title: '同步任务', blocks: blocks };
   }
 
+  function gifDirectionLabel(direction) {
+    return GIF_DIRECTIONS[String(direction || '')] || 'GIF 处理';
+  }
+
+  /**
+   * 后台任务终态的可见性：失败（`success === false` / `state === 'failed'` / 带 `errors`）
+   * 与取消要留在页面上，不能只靠一次性 Toast。运行中的任务 `success` 也是 false，
+   * 所以只在任务不再运行时调用。
+   */
+  function taskOutcomeBlocks(task, idPrefix, label) {
+    if (!task) return [];
+    const stateName = String(task.state || '');
+    if (stateName === 'queued' || stateName === 'running') return [];
+    const errors = (Array.isArray(task.errors) ? task.errors : [])
+      .map(item => String(item == null ? '' : item))
+      .filter(Boolean);
+    const totalErrors = Math.max(num(task.error_count), errors.length);
+    // 只看 state：BackgroundTask 的 cancelled 是 stop 事件标志，任务正常结束之后才请求
+    // 取消也会把它置真，不能据此把已完成的任务标成「已停止」。
+    if (stateName === 'cancelled') {
+      return [text(
+        idPrefix + '-cancelled',
+        label + '已停止' + (totalErrors ? '，记录了 ' + fmt(totalErrors) + ' 条错误' : ''),
+        'muted',
+      )];
+    }
+    const shown = errors.slice(0, 3).join('；') + (totalErrors > 3 ? '；等 ' + fmt(totalErrors) + ' 条' : '');
+    if (task.success === false || stateName === 'failed') {
+      return [{
+        type: 'banner',
+        id: idPrefix + '-failed',
+        tone: 'danger',
+        icon: 'icon:triangle-alert',
+        text: label + '失败：' + (shown || '未返回错误详情'),
+      }];
+    }
+    if (errors.length) {
+      return [text(idPrefix + '-errors', label + '记录了错误：' + shown, 'danger')];
+    }
+    return [];
+  }
+
+  /** GIF 批量转换/回退的进度、上次摘要与结构化失败明细。 */
+  function gifBlocks() {
+    const gif = (state.status && state.status.gif_batch) || null;
+    if (!gif) return [];
+    const out = [];
+    if (gif.busy && gif.task) {
+      const task = gif.task;
+      const total = num(task.total);
+      const processed = num(task.processed);
+      // 单条重试（retry_one）的任务 kind 与批量相同，只有 extra.mode 能区分。
+      const extra = (task.extra && typeof task.extra === 'object') ? task.extra : {};
+      const mode = String(extra.mode || '');
+      const kind = String(task.kind || '');
+      const retryOne = mode === 'retry_one';
+      const retry = retryOne || mode === 'retry_all' || kind.includes('retry');
+      const toGif = String(extra.direction || '') === 'to_gif' || kind.endsWith('to_gif');
+      const progressText = retryOne ? '重试单条 GIF'
+        : (retry ? '重试 GIF 失败项' : (toGif ? '回退原 GIF' : '全部转 WebP'));
+      out.push({
+        type: 'progress',
+        id: 'gif-progress',
+        value: processed,
+        total: total,
+        indeterminate: total <= 0,
+        text: progressText,
+        detail: [String(task.current || '处理中'), '页 ' + fmt(processed) + '/' + fmt(total)].join(' · '),
+        cancel: { id: 'cancel-gif-batch', label: '停止 GIF 任务', variant: 'link' },
+      });
+    } else if (gif.last_report) {
+      const report = gif.last_report;
+      const mode = String(report.mode || 'all');
+      let prefix = '上次 GIF 转 WebP';
+      if (mode === 'retry_all') prefix = '上次重试 GIF 失败项';
+      else if (mode === 'retry_one') prefix = '上次重试单条 GIF';
+      else if (String(report.direction || '') === 'to_gif') prefix = '上次回退原 GIF';
+      const parts = [prefix + '：完成 ' + fmt(report.completed) + ' / 目标 ' + fmt(report.targets)];
+      if (num(report.failed)) parts.push('失败 ' + fmt(report.failed));
+      if (num(report.skipped)) parts.push('跳过 ' + fmt(report.skipped));
+      out.push(text('gif-summary', parts.join(' · ')));
+    }
+    if (!gif.busy) out.push(...taskOutcomeBlocks(gif.task, 'gif-task', 'GIF 批量'));
+    const failures = Array.isArray(gif.failures) ? gif.failures : [];
+    if (failures.length) {
+      const locked = taskBusy() || !state.tokenConfigured;
+      out.push({
+        type: 'list',
+        id: 'gif-failures',
+        items: failures.map(failure => ({
+          title: '作品 ' + failure.id + ' · 第 ' + (num(failure.page) + 1) + ' 页',
+          sub: String(failure.reason || '未知错误'),
+          meta: gifDirectionLabel(failure.direction) + (failure.url ? ' · ' + failure.url : ''),
+          actions: [{
+            id: 'gif-retry-one',
+            label: '重试',
+            size: 'sm',
+            disabled: locked,
+            payload: { id: failure.id, page: failure.page, direction: failure.direction },
+          }],
+        })),
+      });
+      out.push({
+        type: 'actions',
+        id: 'gif-failure-actions',
+        actions: [{
+          id: 'gif-retry-failed',
+          label: '重试失败项（' + fmt(failures.length) + '）',
+          size: 'sm',
+          disabled: locked,
+        }],
+      });
+    }
+    return out;
+  }
+
+  /** 补齐缺页的后台进度、上次结果与结构化失败明细。 */
+  function fillBlocks() {
+    const fill = (state.status && state.status.manual_fill) || null;
+    if (!fill) return [];
+    const out = [];
+    if (fill.busy && fill.task) {
+      const task = fill.task;
+      const total = num(task.total);
+      const processed = num(task.processed);
+      out.push({
+        type: 'progress',
+        id: 'fill-progress',
+        value: processed,
+        total: total,
+        indeterminate: total <= 0,
+        text: '补齐缺页',
+        detail: [String(task.current || '准备补齐…'), '作品 ' + fmt(processed) + '/' + fmt(total)].join(' · '),
+        cancel: { id: 'cancel-manual-fill', label: '停止补齐', variant: 'link' },
+      });
+    } else if (fill.last_report) {
+      const report = fill.last_report;
+      const parts = ['上次补齐缺页：补齐 ' + fmt(report.completed) + ' / 目标 ' + fmt(report.targets)];
+      if (num(report.errors)) parts.push('失败 ' + fmt(report.errors));
+      if (report.remaining != null) parts.push('剩余 ' + fmt(report.remaining));
+      out.push(text('fill-summary', parts.join(' · ')));
+    }
+    if (!fill.busy) out.push(...taskOutcomeBlocks(fill.task, 'fill-task', '补齐缺页'));
+    const failures = Array.isArray(fill.failures) ? fill.failures : [];
+    if (failures.length) {
+      const locked = taskBusy() || !state.tokenConfigured;
+      out.push({
+        type: 'list',
+        id: 'fill-failures',
+        items: failures.map(failure => ({
+          title: '作品 ' + failure.id,
+          sub: String(failure.reason || '未知错误'),
+          actions: [{
+            id: 'fill-retry-one',
+            label: '重试',
+            size: 'sm',
+            disabled: locked,
+            payload: { id: failure.id },
+          }],
+        })),
+      });
+      out.push({
+        type: 'actions',
+        id: 'fill-failure-actions',
+        actions: [{
+          id: 'fill-retry-failed',
+          label: '重试失败项（' + fmt(failures.length) + '）',
+          size: 'sm',
+          disabled: locked,
+        }],
+      });
+    }
+    return out;
+  }
+
+  function missingText(missing) {
+    const list = Array.isArray(missing) ? missing : [];
+    const labels = list.map(key => MISSING_FIELDS[String(key)] || String(key));
+    return labels.length ? labels.join('、') : '无';
+  }
+
+  function unknownReason(reason) {
+    const value = String(reason || '').trim();
+    if (!value) return '来源不可确认';
+    return UNKNOWN_REASONS[value] || value;
+  }
+
+  function infoFillSummary(report) {
+    if (!report) return '';
+    const parts = ['上次补齐元数据：目标 ' + fmt(report.targets)];
+    if (num(report.filled)) parts.push('补齐 ' + fmt(report.filled));
+    if (num(report.lost)) parts.push('转仅本地 ' + fmt(report.lost));
+    if (num(report.incomplete)) parts.push('仍缺字段 ' + fmt(report.incomplete));
+    if (num(report.errors)) parts.push('失败 ' + fmt(report.errors));
+    if (report.remaining != null) parts.push('剩余 ' + fmt(report.remaining));
+    return parts.join('，');
+  }
+
+  /** 信息待补：元数据缺字段的作品与 unknown 条目统一展示、单条或批量处理。 */
+  function infoPendingBlock() {
+    const status = state.status || {};
+    const pending = status.metadata_pending || { count: 0, items: [] };
+    const unknown = status.unknown_works || { count: 0, items: [] };
+    const pendingItems = Array.isArray(pending.items) ? pending.items : [];
+    const unknownItems = Array.isArray(unknown.items) ? unknown.items : [];
+    const pendingCount = num(pending.count);
+    const unknownCount = num(unknown.count);
+    // 列表在后端截断到前 100 条：count 大于已返回条目，或后端给了 truncated 标记。
+    const pendingTruncated = pending.truncated === true || pendingCount > pendingItems.length;
+    const unknownTruncated = unknown.truncated === true || unknownCount > unknownItems.length;
+    const info = status.info_fill || null;
+    const infoOutcome = (info && !info.busy)
+      ? taskOutcomeBlocks(info.task, 'info-task', '补齐元数据') : [];
+    const lastReport = info && info.last_report ? infoFillSummary(info.last_report) : '';
+    if (!pendingCount && !unknownCount && !(info && info.busy) && !lastReport
+        && !infoOutcome.length) return null;
+    const locked = taskBusy() || !state.tokenConfigured;
+    const blocks = [];
+    const parts = [];
+    if (pendingCount) parts.push('元数据待补 ' + fmt(pendingCount) + ' 条');
+    if (unknownCount) parts.push('来源未知 ' + fmt(unknownCount) + ' 条');
+    if (parts.length) blocks.push(text('info-pending-meta', parts.join(' · ')));
+    if (pendingCount) {
+      blocks.push({
+        type: 'list',
+        id: 'metadata-pending',
+        items: pendingItems.map(item => ({
+          title: '作品 ' + item.id + ' · ' + (String(item.title || '').trim() || '无标题'),
+          sub: '缺失：' + missingText(item.missing),
+          meta: String(item.user_name || '').trim() || '作者未知',
+          actions: [{
+            id: 'fill-metadata-one',
+            label: '补齐',
+            size: 'sm',
+            disabled: locked,
+            payload: { id: item.id },
+          }],
+        })),
+      });
+      blocks.push({
+        type: 'actions',
+        id: 'metadata-actions',
+        actions: [{
+          id: 'fill-metadata-all',
+          label: '全部补齐（' + fmt(pendingCount) + '）',
+          size: 'sm',
+          disabled: locked,
+        }],
+      });
+      if (pendingTruncated) {
+        blocks.push(text(
+          'metadata-pending-truncated',
+          '仅显示前 ' + fmt(pendingItems.length) + ' 条，另有 '
+            + fmt(Math.max(0, pendingCount - pendingItems.length)) + ' 条未显示',
+        ));
+      }
+    }
+    if (unknownCount) {
+      blocks.push({
+        type: 'list',
+        id: 'unknown-works',
+        items: unknownItems.map(item => ({
+          title: '作品 ' + item.id,
+          sub: unknownReason(item.reason)
+            + (num(item.detected_at) > 0 ? ' · 发现于 ' + timeText(item.detected_at) : ''),
+          meta: '来源未知',
+          actions: [{
+            id: 'unknown-to-local',
+            label: '记为仅本地',
+            size: 'sm',
+            disabled: locked,
+            payload: { id: item.id },
+          }],
+        })),
+      });
+      if (unknownTruncated) {
+        blocks.push(text(
+          'unknown-truncated',
+          '仅显示前 ' + fmt(unknownItems.length) + ' 条，另有 '
+            + fmt(Math.max(0, unknownCount - unknownItems.length)) + ' 条未显示',
+        ));
+      }
+    }
+    if (info && info.busy && info.task) {
+      const task = info.task;
+      const total = num(task.total);
+      const processed = num(task.processed);
+      blocks.push({
+        type: 'progress',
+        id: 'info-fill-progress',
+        value: processed,
+        total: total,
+        indeterminate: total <= 0,
+        text: '补齐元数据',
+        detail: [
+          String(task.current || '准备查询…'),
+          '已处理 ' + fmt(processed) + '/' + fmt(total),
+        ].join(' · '),
+        cancel: { id: 'cancel-metadata-fill', label: '停止补齐', variant: 'link' },
+      });
+    }
+    blocks.push(...infoOutcome);
+    if (lastReport) blocks.push(text('info-fill-summary', lastReport));
+    return { type: 'section', id: 'info-pending-section', title: '信息待补', blocks: blocks };
+  }
+
+  /** 来源重校验的进度与上次摘要；按钮已移到操作区维护行。 */
+  function recheckBlocks() {
+    const recheck = (state.status && state.status.recheck) || null;
+    if (recheck && recheck.busy && recheck.task) {
+      const task = recheck.task;
+      const total = num(task.total);
+      const processed = num(task.processed);
+      return [{
+        type: 'progress',
+        id: 'recheck-progress',
+        value: processed,
+        total: total,
+        indeterminate: total <= 0,
+        text: '重校验来源',
+        detail: [
+          String(task.current || '扫描中'),
+          '目标 ' + fmt(total),
+          '已处理 ' + fmt(processed),
+        ].join(' · '),
+        cancel: { id: 'cancel-recheck', label: '取消重校验', variant: 'link' },
+      }];
+    }
+    if (recheck && recheck.last_report) {
+      return [text('recheck-summary', recheckSummary(recheck.last_report))];
+    }
+    return [];
+  }
+
   function actionsSection() {
-    // 校验在跑时也禁用同步：两者都会改写已下载记录，后端也会拒绝。
-    const library = (state.status && state.status.library) || null;
-    const busy = taskBusy() || !!(library && library.busy);
+    // 同步、本地校验、补齐缺页、来源重校验、GIF 批量与信息补齐共用一个忙判据。
+    const busy = taskBusy();
     // 没有 Token 时同步/刷新/重试都会在后台线程里认证失败，按钮直接禁用，
     // 把入口收窄到「获取 Token」与顶栏设置。
     const locked = busy || !state.tokenConfigured;
@@ -327,11 +741,112 @@
     }
     const blocks = [{ type: 'actions', id: 'main-actions', actions: main }];
     if (secondary.length) blocks.push({ type: 'actions', id: 'secondary-actions', actions: secondary });
+    blocks.push(manualRow());
+    blocks.push(gifRow());
+    const incomplete = num((state.status || {}).manual_available_incomplete);
+    const maintenance = [];
+    if (incomplete > 0) {
+      maintenance.push({
+        id: 'fill-missing',
+        label: '补齐缺页（' + fmt(incomplete) + '）',
+        size: 'sm',
+        disabled: locked,
+      });
+    }
+    maintenance.push(
+      { id: 'rebuild-all', label: '全量重建', size: 'sm', disabled: locked },
+      { id: 'verify-library', label: '校验本地内容', size: 'sm', disabled: busy },
+      { id: 'recheck-sources', label: '重校验来源', size: 'sm', disabled: locked },
+    );
+    blocks.push({
+      type: 'row',
+      id: 'maintenance-row',
+      label: '维护',
+      blocks: [{ type: 'actions', id: 'maintenance-actions', actions: maintenance }],
+    });
+    blocks.push(...gifBlocks(), ...fillBlocks(), ...recheckBlocks());
     return {
       type: 'section',
       id: 'actions-section',
       title: '操作',
       blocks: blocks,
+    };
+  }
+
+  /** GIF 行：开关（即时保存）+ 全部转 WebP；右侧 actions 负责回退原 GIF。 */
+  function gifRow() {
+    const status = state.status || {};
+    const busy = taskBusy();
+    const locked = busy || !state.tokenConfigured;
+    return {
+      type: 'row',
+      id: 'gif-row',
+      label: 'GIF',
+      blocks: [
+        {
+          type: 'form',
+          id: 'gif-form',
+          layout: 'inline',
+          fields: [{
+            key: 'gif_webp',
+            label: '下载时 GIF 默认转 WebP',
+            type: 'switch',
+            value: !!status.gif_to_webp,
+            disabled: busy,
+            change: { id: 'gif-default-change' },
+          }],
+          submit: { id: 'gif-all-webp', label: '全部转 WebP', size: 'sm', disabled: locked },
+        },
+        {
+          type: 'actions',
+          id: 'gif-actions',
+          actions: [{ id: 'gif-restore', label: '回退原 GIF', size: 'sm', disabled: locked }],
+        },
+      ],
+    };
+  }
+
+  /** 单张作品：操作区内的一行紧凑表单，外层统一用 row 提供标签。 */
+  function manualRow() {
+    return {
+      type: 'row',
+      id: 'manual-row',
+      label: '单张',
+      blocks: [manualInlineForm()],
+    };
+  }
+
+  function manualInlineForm() {
+    const busy = taskBusy();
+    return {
+      type: 'form',
+      id: 'manual-form',
+      layout: 'inline',
+      fields: [
+        {
+          key: 'work',
+          label: '',
+          type: 'text',
+          value: state.manual.target,
+          placeholder: '作品 ID / 链接',
+          // 输入时把草稿交给逻辑页（只更新 state.manual，不重发 blocks）：轮询重绘时
+          // 字段值仍取自草稿，输入不会被清掉。
+          change: { id: 'manual-draft' },
+        },
+        {
+          key: 'overwrite',
+          label: '覆盖已有',
+          type: 'switch',
+          value: state.manual.overwrite,
+          change: { id: 'manual-draft' },
+        },
+      ],
+      submit: {
+        id: 'single-download',
+        label: '下载',
+        size: 'sm',
+        disabled: busy || !state.tokenConfigured,
+      },
     };
   }
 
@@ -344,20 +859,36 @@
     if (library && num(library.entries) > 0) {
       parts.push('本地索引 ' + fmt(library.entries) + ' 项');
     }
-    // 同步或校验在跑时，维护动作一律禁用（两者都会改写已下载记录，后端也互斥）。
-    const busy = taskBusy() || !!(library && library.busy);
-    const blocks = [text('account-status', parts.join(' · '))];
-    blocks.push({
-      type: 'actions',
-      id: 'account-actions',
-      actions: [
-        // 本地核对是唯一的维护入口：同步任务不做本地遍历，手动放进目录的图
-        // 必须点这里才会并入已下载记录（另一条兼容入口 refresh_downloaded 只做导入）。
-        { id: 'verify-library', label: '校验本地内容', size: 'sm', disabled: busy },
-        { id: 'logout', label: '清除 Token', variant: 'danger', size: 'sm', disabled: busy },
+    // 同步、校验、重校验或补齐缺页在跑时，清除 Token 也禁用。
+    const busy = taskBusy();
+    return {
+      type: 'section',
+      id: 'account-section',
+      title: '账号',
+      blocks: [
+        text('account-status', parts.join(' · ')),
+        {
+          type: 'actions',
+          id: 'account-actions',
+          actions: [
+            { id: 'logout', label: '清除 Token', variant: 'danger', size: 'sm', disabled: busy },
+          ],
+        },
       ],
-    });
-    return { type: 'section', id: 'account-section', title: '账号与维护', blocks: blocks };
+    };
+  }
+
+  function recheckSummary(report) {
+    if (!report) return '';
+    const parts = ['上次重校验：目标 ' + fmt(report.targets)];
+    if (num(report.imported)) parts.push('补来源 ' + fmt(report.imported));
+    if (num(report.incomplete)) parts.push('缺页 ' + fmt(report.incomplete));
+    if (num(report.local_confirmed)) parts.push('本地确认 ' + fmt(report.local_confirmed));
+    if (num(report.unavailable)) parts.push('不可下载 ' + fmt(report.unavailable));
+    if (num(report.unknown)) parts.push('未知 ' + fmt(report.unknown));
+    if (num(report.old_ugoira)) parts.push('旧动图重新入队 ' + fmt(report.old_ugoira));
+    if (num(report.errors)) parts.push('失败 ' + fmt(report.errors));
+    return parts.join('，');
   }
 
   function mainBlocks() {
@@ -387,8 +918,9 @@
       alertBlocks(),
       statsBlock(),
       taskSection(),
-      librarySection(),
+      infoPendingBlock(),
       actionsSection(),
+      librarySection(),
       accountSection(),
       text(
         'hint',
@@ -500,7 +1032,7 @@
         { id: 'oauth-close', label: '返回', icon: 'icon:arrow-left' },
         {
           id: 'oauth-restart', label: '重新获取登录地址', icon: 'icon:key-round',
-          disabled: state.submitting,
+          disabled: state.submitting > 0,
         },
       ];
     }
@@ -508,7 +1040,7 @@
     return [
       {
         id: 'refresh-status', label: '刷新状态', icon: 'icon:refresh-cw',
-        disabled: state.submitting,
+        disabled: state.submitting > 0,
       },
       { id: 'oauth-start', label: '获取 Token', icon: 'icon:key-round', disabled: busy },
       { id: 'open-config', label: '画师名单文件', icon: 'icon:folder-open', disabled: busy },
@@ -550,18 +1082,26 @@
         state.status = result;
         state.tokenConfigured = !!result.token_configured;
         state.statusError = '';
-        // 校验从"在跑"变成"不在跑"的这一刻补一条结果提示：进度块消失后，
-        // 光看页面是看不出校验完成还是被停掉的。
+        // 校验任务从"在跑"变成"不在跑"的这一刻补一条结果提示：进度块消失后，
+        // 光看页面是看不出校验完成还是被停掉的。`library.busy` 也覆盖被动同步，
+        // 所以只有观察到校验任务（library.task）本身在跑之后才结算，不把被动同步
+        // 误报成校验完成。
         const library = result.library || null;
+        const task = library && library.task ? library.task : null;
         const busy = !!(library && library.busy);
-        if (state.libraryBusy && !busy) {
+        const taskState = task ? String(task.state || '') : '';
+        const taskRunning = taskState === 'queued' || taskState === 'running';
+        if (taskRunning) state.libraryVerifyPending = true;
+        if (state.libraryVerifyPending && !busy && task && !taskRunning) {
           state.notice = {
-            tone: (library && library.task && String(library.task.state) === 'done')
-              ? 'success' : 'muted',
-            text: verifySummary(library && library.task),
+            tone: taskState === 'done' ? 'success' : 'muted',
+            text: verifySummary(
+              task,
+              library && typeof library.entries === 'number' ? library.entries : null,
+            ),
           };
+          state.libraryVerifyPending = false;
         }
-        state.libraryBusy = busy;
       } else {
         state.statusError = '后端返回的状态不是对象';
       }
@@ -642,6 +1182,10 @@
     if (state.status && state.status.library && state.status.library.busy) {
       return STATUS_RUNNING_MS;
     }
+    if (recheckBusy()) return STATUS_RUNNING_MS;
+    if (fillBusy()) return STATUS_RUNNING_MS;
+    if (gifBusy()) return STATUS_RUNNING_MS;
+    if (infoBusy()) return STATUS_RUNNING_MS;
     if (num(state.status && state.status.rate_limit_cooldown) > 0) return STATUS_COOLDOWN_MS;
     return STATUS_IDLE_MS;
   }
@@ -816,6 +1360,40 @@
     await loadStatus();
   }
 
+  async function singleDownload(payload) {
+    const values = (payload && payload.values) || {};
+    const target = String(values.work == null ? '' : values.work).trim();
+    const overwrite = !!values.overwrite;
+    state.manual.target = target;
+    state.manual.overwrite = overwrite;
+    if (!target) {
+      state.notice = { tone: 'danger', text: '请输入作品 ID 或 Pixiv 链接' };
+      return;
+    }
+    try {
+      // 单张下载同时可能写文件、去重记录与清单 done：有同步/校验在跑时由后端拒绝。
+      // 注意 Bridge.call 的参数是位置参数；传对象会落到 target 形参上而无法解析。
+      const result = await Bridge.call('download_work', target, overwrite);
+      if (result && result.ok) {
+        state.notice = {
+          tone: 'success',
+          text: result.message || ('作品 ' + target + ' 已下载'),
+        };
+        state.manual.target = '';
+        state.manual.overwrite = false;
+      } else {
+        state.notice = {
+          tone: 'danger',
+          text: '单张下载失败：' + ((result && result.error) || '未知错误'),
+        };
+      }
+    } catch (e) {
+      state.notice = { tone: 'danger', text: '单张下载失败：' + errText(e) };
+    }
+    await loadStatus();
+    restartPoll(nextDelay());
+  }
+
   async function openConfig() {
     try {
       const result = await Bridge.call('open_config');
@@ -837,6 +1415,16 @@
     state.pending = {
       text: '清除失败跳过记录并立即重新同步一次？同步会先刷新名单再下载新作。',
       confirm: { id: 'retry-failed-confirm', label: '清除并重试', variant: 'danger' },
+      cancel: { id: 'pending-cancel', label: '取消' },
+    };
+  }
+
+  function askRebuild() {
+    state.notice = null;
+    state.pending = {
+      text: '全量重建会重新扫描全部关注画师并补齐/下载缺失作品（不删除本地文件）；'
+        + '按每轮 150 次请求、轮间 90 秒运行，遇到限流会自动等冷却后继续，可能耗时较长。',
+      confirm: { id: 'rebuild-start', label: '开始全量重建', variant: 'accent' },
       cancel: { id: 'pending-cancel', label: '取消' },
     };
   }
@@ -903,15 +1491,18 @@
     return parts.join(' · ');
   }
 
-  /** 校验结束时的结果文案；计数来自引擎任务 extra 里的 pass_end 摘要。 */
-  function verifySummary(task) {
+  /**
+   * 校验结束时的结果文案；「共 N 张」取本地索引条目数（文件数），与「本地内容」区的
+   * entries 同口径；任务 extra 里的 total 是作品数，只在缺 entries 时不再冒充图片数。
+   */
+  function verifySummary(task, entries) {
     if (task && String(task.state) === 'cancelled') return '本地内容校验已停止';
     const extra = (task && task.extra) || {};
-    const total = num(extra.total);
     const imported = num(extra.imported);
     const stale = num(extra.stale_removed);
     const incomplete = num(extra.incomplete);
-    const parts = ['本地内容已校验：共 ' + fmt(total) + ' 张'];
+    const parts = [entries == null ? '本地内容已校验'
+      : '本地内容已校验：共 ' + fmt(entries) + ' 张'];
     if (imported) parts.push('新增 ' + fmt(imported));
     if (stale) parts.push('移除失效 ' + fmt(stale));
     if (incomplete) parts.push('缺页重新入队 ' + fmt(incomplete));
@@ -921,13 +1512,14 @@
 
   /** 校验本地内容：启动后台任务，进度由轮询的 get_status.library 带回来。 */
   async function verifyLibrary() {
+    let finished = null;
     try {
       const result = await Bridge.call('verify_downloaded');
       if (result && result.ok === false) {
         state.notice = { tone: 'danger', text: '校验启动失败：' + (result.error || '未知错误') };
       } else if (result && result.finished) {
-        // 旧壳没有刷新基建：同步走盘后直接拿到了结果
-        state.notice = { tone: 'success', text: verifySummary({ extra: result, state: 'done' }) };
+        // 旧壳没有刷新基建：同步走盘后直接拿到了结果；条数改为读随后重读的索引条目数
+        finished = result;
       } else {
         state.notice = { tone: 'muted', text: '正在校验本地内容，进度见「本地内容」' };
       }
@@ -935,7 +1527,278 @@
       state.notice = { tone: 'danger', text: '校验启动失败：' + errText(e) };
     }
     await loadStatus();
+    if (finished) {
+      const library = (state.status && state.status.library) || null;
+      const entries = library && library.available !== false
+        && typeof library.entries === 'number' ? library.entries : null;
+      state.notice = {
+        tone: 'success',
+        text: verifySummary({ extra: finished, state: 'done' }, entries),
+      };
+    }
     restartPoll(STATUS_RUNNING_MS);
+  }
+
+  /** 重校验来源：补录本地真图、绑定作者、清理占位图；进度由 get_status.recheck 带回来。 */
+  async function recheckSources() {
+    try {
+      const result = await Bridge.call('recheck_sources');
+      if (result && result.ok === false) {
+        state.notice = { tone: 'danger', text: '重校验启动失败：' + (result.error || '未知错误') };
+      } else {
+        state.notice = { tone: 'muted', text: '正在重校验来源，进度见「操作」' };
+      }
+    } catch (e) {
+      state.notice = { tone: 'danger', text: '重校验启动失败：' + errText(e) };
+    }
+    await loadStatus();
+    restartPoll(STATUS_RUNNING_MS);
+  }
+
+  async function saveGifDefault(payload) {
+    const values = (payload && payload.values) || {};
+    const checked = !!values.gif_webp;
+    try {
+      const result = await Bridge.call('save_settings', { gif_to_webp: checked });
+      if (result && result.success === false) {
+        state.notice = { tone: 'danger', text: '保存 GIF 设置失败：' + (result.error || '未知错误') };
+      } else {
+        state.notice = { tone: 'success', text: checked ? '已开启下载时 GIF 转 WebP' : '已关闭下载时 GIF 转 WebP' };
+      }
+    } catch (e) {
+      state.notice = { tone: 'danger', text: '保存 GIF 设置失败：' + errText(e) };
+    }
+    await loadStatus();
+  }
+
+  async function startGifBatch(direction) {
+    try {
+      const method = direction === 'to_gif' ? 'restore_gifs' : 'gif_to_webp_all';
+      const result = await Bridge.call(method);
+      if (result && result.ok === false) {
+        state.notice = { tone: 'danger', text: 'GIF 批量任务启动失败：' + (result.error || '未知错误') };
+      } else {
+        state.notice = {
+          tone: 'muted',
+          text: direction === 'to_gif' ? '正在回退原 GIF，进度见操作区' : '正在把 GIF 转 WebP，进度见操作区',
+        };
+      }
+    } catch (e) {
+      state.notice = { tone: 'danger', text: 'GIF 批量任务启动失败：' + errText(e) };
+    }
+    await loadStatus();
+    restartPoll(STATUS_RUNNING_MS);
+  }
+
+  async function cancelGifBatch() {
+    try {
+      const result = await Bridge.call('cancel_gif_batch');
+      state.notice = result && result.ok === false
+        ? { tone: 'danger', text: '停止 GIF 任务失败：' + (result.error || '未知错误') }
+        : { tone: 'muted', text: '已请求停止 GIF 批量任务' };
+    } catch (e) {
+      state.notice = { tone: 'danger', text: '停止 GIF 任务失败：' + errText(e) };
+    }
+    await loadStatus();
+  }
+
+  /** 启动补齐 manual 缺页；进度与取消走 manual_fill 投影。 */
+  async function fillMissing() {
+    try {
+      const result = await Bridge.call('fill_missing_pages');
+      if (result && result.ok === false) {
+        state.notice = { tone: 'danger', text: '补齐缺页启动失败：' + (result.error || '未知错误') };
+      } else {
+        state.notice = { tone: 'muted', text: '正在补齐手动缺页，进度见「操作」' };
+      }
+    } catch (e) {
+      state.notice = { tone: 'danger', text: '补齐缺页启动失败：' + errText(e) };
+    }
+    await loadStatus();
+    restartPoll(STATUS_RUNNING_MS);
+  }
+
+  async function cancelManualFill() {
+    try {
+      const result = await Bridge.call('cancel_manual_fill');
+      state.notice = result && result.ok === false
+        ? { tone: 'danger', text: '停止补齐缺页失败：' + (result.error || '未知错误') }
+        : { tone: 'muted', text: '已请求停止补齐缺页' };
+    } catch (e) {
+      state.notice = { tone: 'danger', text: '停止补齐缺页失败：' + errText(e) };
+    }
+    await loadStatus();
+  }
+
+  function payloadId(payload) {
+    const value = payload && payload.id;
+    return value == null || value === '' ? null : value;
+  }
+
+  /** 启动元数据补齐任务（批量或单条），进度由 get_status.info_fill 带回。 */
+  async function startMetadataTask(method, label, ...args) {
+    state.pending = null;
+    try {
+      const result = await Bridge.call(method, ...args);
+      if (result && result.ok === false) {
+        state.notice = { tone: 'danger', text: label + '启动失败：' + (result.error || '未知错误') };
+      } else {
+        state.notice = { tone: 'muted', text: '正在' + label + '，进度见「信息待补」' };
+      }
+    } catch (e) {
+      state.notice = { tone: 'danger', text: label + '启动失败：' + errText(e) };
+    }
+    await loadStatus();
+    restartPoll(STATUS_RUNNING_MS);
+  }
+
+  async function fillMetadata() {
+    await startMetadataTask('fill_metadata', '补齐元数据');
+  }
+
+  async function fillMetadataOne(payload) {
+    const id = payloadId(payload);
+    if (id == null) {
+      state.notice = { tone: 'danger', text: '补齐元数据失败：缺少作品 ID' };
+      return;
+    }
+    await startMetadataTask('fill_metadata_one', '补齐作品 ' + id + ' 元数据', id);
+  }
+
+  async function cancelMetadataFill() {
+    try {
+      const result = await Bridge.call('cancel_metadata_fill');
+      state.notice = result && result.ok === false
+        ? { tone: 'danger', text: '停止信息补齐失败：' + (result.error || '未知错误') }
+        : { tone: 'muted', text: '已请求停止信息补齐' };
+    } catch (e) {
+      state.notice = { tone: 'danger', text: '停止信息补齐失败：' + errText(e) };
+    }
+    await loadStatus();
+  }
+
+  /** unknown 转仅本地会写入来源失效记录：先就地确认，确认前不调后端。 */
+  function askUnknownToLocal(payload) {
+    const id = payloadId(payload);
+    if (id == null) return;
+    state.notice = null;
+    state.pending = {
+      text: '把作品 ' + id + ' 记为仅本地（来源失效）？本地图片会保留，不会删除。',
+      confirm: { id: 'unknown-to-local-confirm', label: '记为仅本地', payload: { id: id } },
+      cancel: { id: 'pending-cancel', label: '取消' },
+    };
+  }
+
+  async function unknownToLocal(payload) {
+    state.pending = null;
+    const id = payloadId(payload);
+    if (id == null) {
+      state.notice = { tone: 'danger', text: '记为仅本地失败：缺少作品 ID' };
+      return;
+    }
+    try {
+      const result = await Bridge.call('unknown_to_local', id);
+      if (result && result.ok === false) {
+        state.notice = { tone: 'danger', text: '记为仅本地失败：' + (result.error || '未知错误') };
+      } else {
+        state.notice = { tone: 'success', text: '作品 ' + id + ' 已记为仅本地（来源失效）' };
+      }
+    } catch (e) {
+      state.notice = { tone: 'danger', text: '记为仅本地失败：' + errText(e) };
+    }
+    await loadStatus();
+    restartPoll(nextDelay());
+  }
+
+  /** 重试 GIF 失败项：全部失败项或单条（按作品、页码、方向定位）。 */
+  async function retryGifFailures() {
+    state.pending = null;
+    try {
+      const result = await Bridge.call('retry_gif_failures');
+      if (result && result.ok === false) {
+        state.notice = { tone: 'danger', text: '重试 GIF 失败项失败：' + (result.error || '未知错误') };
+      } else {
+        state.notice = { tone: 'muted', text: '正在重试 GIF 失败项，进度见操作区' };
+      }
+    } catch (e) {
+      state.notice = { tone: 'danger', text: '重试 GIF 失败项失败：' + errText(e) };
+    }
+    await loadStatus();
+    restartPoll(STATUS_RUNNING_MS);
+  }
+
+  async function retryGifOne(payload) {
+    state.pending = null;
+    const id = payloadId(payload);
+    if (id == null) {
+      state.notice = { tone: 'danger', text: '重试 GIF 失败项失败：缺少作品 ID' };
+      return;
+    }
+    const page = payload && payload.page != null ? payload.page : 0;
+    const direction = payload && payload.direction ? String(payload.direction) : '';
+    try {
+      const result = await Bridge.call('retry_gif_failure', id, page, direction);
+      if (result && result.ok === false) {
+        state.notice = { tone: 'danger', text: '重试 GIF 失败项失败：' + (result.error || '未知错误') };
+      } else {
+        state.notice = { tone: 'muted', text: '正在重试作品 ' + id + ' 的 GIF 处理，进度见操作区' };
+      }
+    } catch (e) {
+      state.notice = { tone: 'danger', text: '重试 GIF 失败项失败：' + errText(e) };
+    }
+    await loadStatus();
+    restartPoll(STATUS_RUNNING_MS);
+  }
+
+  /** 重试补齐缺页失败项：全部或单条。 */
+  async function retryFillFailures() {
+    state.pending = null;
+    try {
+      const result = await Bridge.call('retry_fill_failures');
+      if (result && result.ok === false) {
+        state.notice = { tone: 'danger', text: '重试补齐失败项失败：' + (result.error || '未知错误') };
+      } else {
+        state.notice = { tone: 'muted', text: '正在重试补齐缺页失败项，进度见操作区' };
+      }
+    } catch (e) {
+      state.notice = { tone: 'danger', text: '重试补齐失败项失败：' + errText(e) };
+    }
+    await loadStatus();
+    restartPoll(STATUS_RUNNING_MS);
+  }
+
+  async function retryFillOne(payload) {
+    state.pending = null;
+    const id = payloadId(payload);
+    if (id == null) {
+      state.notice = { tone: 'danger', text: '重试补齐失败项失败：缺少作品 ID' };
+      return;
+    }
+    try {
+      const result = await Bridge.call('retry_fill_failure', id);
+      if (result && result.ok === false) {
+        state.notice = { tone: 'danger', text: '重试补齐失败项失败：' + (result.error || '未知错误') };
+      } else {
+        state.notice = { tone: 'muted', text: '正在重试作品 ' + id + ' 的补齐缺页，进度见操作区' };
+      }
+    } catch (e) {
+      state.notice = { tone: 'danger', text: '重试补齐失败项失败：' + errText(e) };
+    }
+    await loadStatus();
+    restartPoll(STATUS_RUNNING_MS);
+  }
+
+  /** 停止来源重校验。 */
+  async function cancelRecheck() {
+    try {
+      const result = await Bridge.call('cancel_recheck');
+      state.notice = result && result.ok === false
+        ? { tone: 'danger', text: '停止重校验失败：' + (result.error || '未知错误') }
+        : { tone: 'muted', text: '已请求停止重校验' };
+    } catch (e) {
+      state.notice = { tone: 'danger', text: '停止重校验失败：' + errText(e) };
+    }
+    await loadStatus();
   }
 
   /** 停止本地内容校验。 */
@@ -964,9 +1827,21 @@
 
   async function handleAction(action, payload) {
     if (!action) return;
+    // 单张行草稿：输入或切换只更新本地状态，不重发 blocks（否则重建表单会打断输入），
+    // 也不进 signature；提交时用表单值，成功清空、失败保留（见 singleDownload）。
+    if (action === 'manual-draft') {
+      const values = (payload && payload.values) || {};
+      if (Object.prototype.hasOwnProperty.call(values, 'work')) {
+        state.manual.target = String(values.work == null ? '' : values.work);
+      }
+      if (Object.prototype.hasOwnProperty.call(values, 'overwrite')) {
+        state.manual.overwrite = !!values.overwrite;
+      }
+      return;
+    }
     // 两个「取消」任何时候都要能关闭确认层，否则弹窗会被 submitting 卡住。
-    if (state.submitting && action !== 'pending-cancel' && action !== 'confirm-cancel') return;
-    state.submitting = true;
+    if (state.submitting > 0 && action !== 'pending-cancel' && action !== 'confirm-cancel') return;
+    state.submitting += 1;
     try {
       switch (action) {
         case 'reload':
@@ -1020,8 +1895,65 @@
         case 'verify-library':
           await verifyLibrary();
           break;
+        case 'rebuild-all':
+          askRebuild();
+          break;
+        case 'rebuild-start':
+          await startTask('rebuild_following', '全量重建');
+          break;
         case 'cancel-verify':
           await cancelVerify();
+          break;
+        case 'recheck-sources':
+          await recheckSources();
+          break;
+        case 'fill-missing':
+          await fillMissing();
+          break;
+        case 'cancel-manual-fill':
+          await cancelManualFill();
+          break;
+        case 'fill-metadata-all':
+          await fillMetadata();
+          break;
+        case 'fill-metadata-one':
+          await fillMetadataOne(payload);
+          break;
+        case 'cancel-metadata-fill':
+          await cancelMetadataFill();
+          break;
+        case 'unknown-to-local':
+          askUnknownToLocal(payload);
+          break;
+        case 'unknown-to-local-confirm':
+          await unknownToLocal(payload);
+          break;
+        case 'gif-default-change':
+          await saveGifDefault(payload);
+          break;
+        case 'gif-all-webp':
+          await startGifBatch('to_webp');
+          break;
+        case 'gif-restore':
+          await startGifBatch('to_gif');
+          break;
+        case 'cancel-gif-batch':
+          await cancelGifBatch();
+          break;
+        case 'gif-retry-failed':
+          await retryGifFailures();
+          break;
+        case 'gif-retry-one':
+          await retryGifOne(payload);
+          break;
+        case 'fill-retry-failed':
+          await retryFillFailures();
+          break;
+        case 'fill-retry-one':
+          await retryFillOne(payload);
+          break;
+        case 'cancel-recheck':
+          await cancelRecheck();
           break;
         case 'logout-confirm':
           await clearToken();
@@ -1040,13 +1972,16 @@
         case 'open-config':
           await openConfig();
           break;
+        case 'single-download':
+          await singleDownload(payload);
+          break;
         default:
           break;
       }
     } catch (e) {
       state.notice = { tone: 'danger', text: '操作失败：' + errText(e) };
     } finally {
-      state.submitting = false;
+      state.submitting = Math.max(0, state.submitting - 1);
     }
     render();
   }

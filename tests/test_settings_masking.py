@@ -161,6 +161,8 @@ class PixivSyncMaskingTests(unittest.TestCase):
 
     这条用例直接构造真实的 PixivSyncPlugin，而不是拿一个
     自造的 schema 模拟 —— 它是这轮改动真正要保护的那个凭据。
+    顺带锁住设置弹窗新增的 `type: "switch"` 字段（`gif_to_webp`）的保存往返：
+    布尔值按 schema 写入，`get_settings()` / `setting()` 读回同一取值。
     """
 
     def setUp(self):
@@ -190,6 +192,7 @@ class PixivSyncMaskingTests(unittest.TestCase):
         instance = cls(manifest=manifest, config={'directories': {'data_root': str(data_root)}})
         instance._settings_store = SettingsStore(str(self.tmp / 'config' / 'plugins'))
         instance._plugin_manager = manager
+        self.addCleanup(instance.on_unload)
         return instance
 
     def test_real_plugin_get_settings_masks_refresh_token(self):
@@ -216,6 +219,19 @@ class PixivSyncMaskingTests(unittest.TestCase):
 
         stored = instance._settings_store.get('pixiv-sync')
         self.assertEqual(stored['refresh_token'], REAL_TOKEN, '真凭据被掩码覆盖了')
+
+    def test_real_plugin_switch_setting_round_trip(self):
+        """设置弹窗的 switch 字段（gif_to_webp）保存布尔值后可读回同一取值。"""
+        instance = self._build_real_instance()
+
+        self.assertIs(instance.get_settings()['gif_to_webp'], True, 'schema default 为 True')
+
+        self.assertEqual(instance.save_settings({'gif_to_webp': False}), {'success': True})
+        self.assertIs(instance.get_settings()['gif_to_webp'], False)
+        self.assertIs(instance.setting('gif_to_webp', True), False)
+
+        self.assertEqual(instance.save_settings({'gif_to_webp': True}), {'success': True})
+        self.assertIs(instance.get_settings()['gif_to_webp'], True)
 
 
 class _OverridingPlugin(_Plugin):

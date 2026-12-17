@@ -12,7 +12,7 @@
       "漫画/<作品名>/<页码>.jpg": "漫画根（示例库根下的 漫画/），一册一个文件夹，页按文件名排序"
     },
     "壁纸": "宽幅（建议 2560×1440）若干张，导入「设置 → 背景」的图片库，供 12/13 两张使用",
-    "pixiv合成状态": "11-pixiv-sync 不联网、不需要账号、不需要真实凭据：面板的可见内容由壳的 NativePanel + SchemaRenderer 按隐藏逻辑页提交的 blocks 渲染，因此脚本改成「伪造数据源」——把隐藏逻辑页的 `Bridge.call('get_status')` 换成一份示例状态（字段与 backend/main.py 的返回一致），再由场景点壳侧顶栏「刷新状态」触发一次真实渲染，数字、单位与版式都来自线上代码。「下载根」展示的是示例状态里的 `root_dir`，与实例的 download_dir 设置无关。用到的脚本是 tools/scenes/pixiv_status.js。",
+    "pixiv合成状态": "11-pixiv-sync 不联网、不需要账号、不需要真实凭据：面板的可见内容由壳的 NativePanel + SchemaRenderer 按隐藏逻辑页提交的 blocks 渲染，因此脚本改成「伪造数据源」——把隐藏逻辑页的 `Bridge.call('get_status')` 换成一份示例状态（字段与 backend/pixiv_sync/status.py 的返回一致，含 recheck / info_fill / metadata_pending / unknown_works / library 与失败项的空形状），再由场景点壳侧顶栏「刷新状态」触发一次真实渲染，数字、单位与版式都来自线上代码。「下载根」不伪造，展示的是实例真实的 download_dir。用到的脚本是 tools/scenes/pixiv_status.js。",
     "页架构": "标题 / 导航 / 顶栏动作 / 状态栏 / 校验控件由壳的 PluginChrome 渲染（.plugin-page[data-active-view]、.plugin-nav-item[data-view-id]、.plugin-title、.plugin-actions、.plugin-freshness），内容 iframe（iframe.plugin-iframe）里只有内容；native 面板（相册清理 / Pixiv 同步）在壳文档里渲染 blocks，隐藏逻辑页只是 iframe.native-panel-frame。"
   },
   "scenes": [
@@ -646,8 +646,12 @@
         "已连接",
         "下载根",
         "已下载 1,466 张",
-        "共 1,240",
-        "共 186",
+        "共 1,240/186",
+        "来源可用 35",
+        "仅本地 7",
+        "补齐缺页（2）",
+        "全部转 WebP",
+        "回退原 GIF",
         "失败跳过 7",
         "Token 已配置",
         "画师名单 12 位"

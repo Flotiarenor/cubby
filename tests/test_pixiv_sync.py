@@ -7,14 +7,17 @@
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import io
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime
 from pathlib import Path
 from typing import ClassVar
+from unittest import mock
 from urllib.parse import parse_qs, urlparse
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -25,12 +28,14 @@ for p in (str(PLUGIN_BACKEND), str(PLUGIN_LIBS), str(PLUGIN_TOOL)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
+import pixiv_backfill_following as backfill_tool
 import pixiv_purge_non_original as purge
 from pixiv_mini import PixivCancelled, PixivClient, PixivError
 from pixiv_sync import artist as artist_mod
-from pixiv_sync import download, scan, store
+from pixiv_sync import download, follow, scan, store
 from pixiv_sync.db import WorksDB
 from pixiv_sync.download import process_illust
+from pixiv_sync.limiter import RateLimitError
 
 
 class _StaticLimiter:
@@ -63,13 +68,13 @@ def _fake_env(**kwargs):
 class _FakeP:
     """只提供 pixiv_sync 模块需要的方法/属性（配合 _fake_env 使用）。"""
 
-    def __init__(self, tmp: Path, *, max_artists: int = 0, scan_workers: int = 1):
+    def __init__(self, tmp: Path, *, max_requests: int = 0, scan_workers: int = 1):
         self.tmp = tmp
         self._cancel_flag = False
         self._task_lock = threading.Lock()
         self._tasks_file = lambda: tmp / ".cache" / "pixiv-sync" / "tasks.json"
         self._rate_limiter = _StaticLimiter()
-        self._max_artists = lambda: max_artists
+        self._max_requests = lambda: max_requests
         self._scan_workers = lambda: scan_workers
         self._max_download = lambda: 0
         self._workers = lambda: 1
@@ -119,13 +124,13 @@ def _new_task():
     }
 
 
-def _work_item(iid: int, tags=None, uid: int = 1) -> dict:
+def _work_item(iid: int, tags=None, uid: int = 1, create_date: str | None = None) -> dict:
     return {
         "id": iid,
         "type": "illust",
         "title": f"w{iid}",
         "page_count": 1,
-        "create_date": f"2026-01-{iid % 28 + 1:02d}T00:00:00+00:00",
+        "create_date": create_date or f"2026-01-{iid % 28 + 1:02d}T00:00:00+00:00",
         "user": {"id": uid, "name": f"A{uid}"},
         "urls": [f"https://img/{iid}.jpg"],
         "tags": tags or [],
@@ -133,13 +138,14 @@ def _work_item(iid: int, tags=None, uid: int = 1) -> dict:
     }
 
 
-def _raw_illust(iid: int, uid: int = 1) -> dict:
+def _raw_illust(iid: int, uid: int = 1, create_date: str | None = None,
+                work_type: str = "illust") -> dict:
     return {
         "id": iid,
-        "type": "illust",
+        "type": work_type,
         "title": f"w{iid}",
         "page_count": 1,
-        "create_date": f"2026-01-{iid % 28 + 1:02d}T00:00:00+00:00",
+        "create_date": create_date or f"2026-01-{iid % 28 + 1:02d}T00:00:00+00:00",
         "user": {"id": uid, "name": f"A{uid}"},
         "meta_pages": [],
         "meta_single_page": {"original_image_url": f"https://img/{iid}.jpg"},
@@ -202,8 +208,9 @@ class _FakeFollowingClient:
 
     user_id = 1
 
-    def __init__(self, pages_by_uid=None, follow_pages=None):
+    def __init__(self, pages_by_uid=None, follow_pages=None, manga_by_uid=None):
         self.pages_by_uid = pages_by_uid or {}
+        self.manga_by_uid = manga_by_uid or {}
         self.follow_pages = list(follow_pages or [])
         self.calls = []
         self._follow_index = 0
@@ -235,7 +242,8 @@ class _FakeFollowingClient:
 
     def user_illusts(self, uid, **params):
         self.calls.append((uid, dict(params)))
-        pages = self.pages_by_uid.get(uid, [])
+        work_type = str(params.get("type") or "illust")
+        pages = (self.manga_by_uid if work_type == "manga" else self.pages_by_uid).get(uid, [])
         cursor = int(params.get("offset", 0))
         return pages[cursor] if cursor < len(pages) else {"illusts": [], "next_url": None}
 
@@ -616,18 +624,27 @@ class PixivSyncCoreTests(unittest.TestCase):
             self.assertEqual(info["done_uids"], [1, 2])
             self.assertEqual({i["id"] for i in items}, {11, 10, 9, 21, 20, 19})
             # 画师 2 必须只拉到已知尾巴（offset=1），而不是全量扫到 offset=2。
-            uid2_offsets = [c[1].get("offset") for c in p.client.calls if c[0] == 2]
+            uid2_offsets = [
+                c[1].get("offset")
+                for c in p.client.calls
+                if c[0] == 2 and c[1].get("type") == "illust"
+            ]
             self.assertEqual(uid2_offsets, [None, "1"])
-            # 画师 1 的新作已由聚合流入库 → 兜底第一页就命中已知尾巴。
-            uid1_offsets = [c[1].get("offset") for c in p.client.calls if c[0] == 1]
-            self.assertEqual(uid1_offsets, [None])
+            # 画师 1 的新作 11 由聚合流收集，但它不算「已知尾巴」：兜底仍要翻到
+            # 阶段 2 之前已入库的 10 才停（否则画师第二页起的新作会被跳过）。
+            uid1_offsets = [
+                c[1].get("offset")
+                for c in p.client.calls
+                if c[0] == 1 and c[1].get("type") == "illust"
+            ]
+            self.assertEqual(uid1_offsets, [None, "1"])
 
-    def test_following_tail_batch_not_split_by_max_artists(self):
-        """max_artists 只约束「全量拉历史」；增量尾巴批次一次扫完，不被拆批。
+    def test_following_tail_batch_not_split_by_max_requests(self):
+        """请求预算只约束「全量拉历史」；增量尾巴批次一次扫完，不被拆批。
 
-        对应历史回归 18a125e：增量扫描被单轮画师数上限拆分后退回全量扫描。
+        对应历史回归 18a125e：增量扫描被单轮全量上限拆分后退回全量扫描。
         """
-        with _fake_env(max_artists=1, scan_workers=1) as (_, p):
+        with _fake_env(max_requests=1, scan_workers=1) as (_, p):
             p.client = _FakeFollowingClient({
                 1: [
                     {"illusts": [_raw_illust(11, 1)], "next_url": "/v1/user/illusts?offset=1"},
@@ -653,10 +670,532 @@ class PixivSyncCoreTests(unittest.TestCase):
             self.assertEqual({i["id"] for i in items}, {11, 10, 9, 21, 20, 19})
             # 每个画师都只翻两页就命中已知尾巴
             for uid in (1, 2):
-                offsets = [c[1].get("offset") for c in p.client.calls if c[0] == uid]
+                offsets = [
+                    c[1].get("offset")
+                    for c in p.client.calls
+                    if c[0] == uid and c[1].get("type") == "illust"
+                ]
                 self.assertEqual(offsets, [None, "1"])
 
 
+
+    def test_new_artist_full_scan_still_runs_incremental_for_old_artists(self):
+        """新关注画师全量扫完后，同一轮必须继续补老画师的新作。
+
+        回归：铺底阶段只要 `complete` 变成 True 就直接 return，导致「刚关注
+        一位画师」的那次同步只下载新画师的作品，老画师从上次同步以来的新作
+        整批漏掉；再点一次同步才会补。
+        """
+        with _fake_env(scan_workers=1) as (_, p):
+            p.client = _FakeFollowingClient(
+                {
+                    1: [{"illusts": [_raw_illust(11, 1, "2026-12-10T00:00:00+09:00")],
+                         "next_url": None}],
+                    2: [{"illusts": [_raw_illust(30, 2, "2026-12-16T00:00:00+09:00")],
+                         "next_url": None}],
+                },
+                follow_pages=[
+                    {"illusts": [_raw_illust(30, 2, "2026-12-16T00:00:00+09:00")],
+                     "next_url": "/v2/illust/follow?offset=1"},
+                    {"illusts": [
+                        _raw_illust(11, 1, "2026-12-10T00:00:00+09:00"),
+                        _raw_illust(10, 1, "2026-12-01T00:00:00+09:00"),
+                    ], "next_url": "/v2/illust/follow?offset=2"},
+                    {"illusts": [_raw_illust(10, 1, "2026-12-01T00:00:00+09:00")],
+                     "next_url": None},
+                ],
+            )
+            p._db_wrapper.save_pending("following", [
+                _work_item(10, uid=1, create_date="2026-12-01T00:00:00+09:00"),
+            ], {"complete": True, "done_uids": [1]})
+
+            items, info = scan.collect_following_pending(p, _new_task(), set())
+            self.assertEqual({i["id"] for i in items}, {10, 11, 30})
+            self.assertTrue(info["complete"])
+            # 老画师 1 由聚合流补齐；不锁定实现（改成逐画师尾巴也只允许 1 页，
+            # 不允许为它翻到第 2 页做全量扫）。
+            uid1_offsets = [
+                c[1].get("offset")
+                for c in p.client.calls
+                if c[0] == 1 and c[1].get("type") == "illust"
+            ]
+            self.assertTrue(all(offset is None for offset in uid1_offsets))
+
+    def test_follow_stream_waits_for_derived_floor_before_stopping(self):
+        """聚合流不能只看「整页已入库」就停：新画师的全量作品会抬高已知集合。
+
+        回归：刚关注的画师被全量扫过后，它的最新作品已全部入库；follow 流第一页
+        可能全是它的作品。此时更旧的时间带里仍有老画师的新作（例如晚于老画师
+        自己已知作品、但早于新画师最新作品的那些），只看整页已入库会提前停。
+        本用例走的是无 `synced_at` 时的退化下界（min(各画师最新已知)）；
+        落盘 `synced_at` 的下界见 test_follow_stream_uses_stored_synced_at。
+        """
+        with _fake_env(scan_workers=1) as (_, p):
+            p.client = _FakeFollowingClient(
+                {1: [], 2: []},
+                follow_pages=[
+                    {"illusts": [_raw_illust(30, 2, "2026-12-16T00:00:00+09:00")],
+                     "next_url": "/v2/illust/follow?offset=1"},
+                    {"illusts": [
+                        _raw_illust(11, 1, "2026-12-10T00:00:00+09:00"),
+                        _raw_illust(10, 1, "2026-12-01T00:00:00+09:00"),
+                    ], "next_url": "/v2/illust/follow?offset=2"},
+                    {"illusts": [_raw_illust(10, 1, "2026-12-01T00:00:00+09:00")],
+                     "next_url": None},
+                ],
+            )
+            p._db_wrapper.save_pending("following", [
+                _work_item(10, uid=1, create_date="2026-12-01T00:00:00+09:00"),
+                _work_item(30, uid=2, create_date="2026-12-16T00:00:00+09:00"),
+            ], {"complete": True, "done_uids": [1, 2]})
+
+            items, info = scan.collect_following_pending(p, _new_task(), set())
+            self.assertEqual({i["id"] for i in items}, {10, 11, 30})
+            self.assertTrue(info["complete"])
+            # 一直翻到最旧作品回到同步时间下界才停，且没有退化成逐画师请求。
+            self.assertEqual({c[0] for c in p.client.calls}, {None})
+            self.assertEqual([c[1].get("offset") for c in p.client.calls],
+                             [None, "1", "2"])
+
+    def test_follow_stream_known_page_triggers_fallback_when_floor_not_reached(self):
+        """整页已入库但时间还没回到下界、流就结束 → 必须转逐画师兜底。"""
+        with _fake_env(scan_workers=1) as (_, p):
+            p.client = _FakeFollowingClient(
+                {
+                    1: [{"illusts": [
+                        _raw_illust(11, 1, "2026-12-10T00:00:00+09:00"),
+                        _raw_illust(10, 1, "2026-12-01T00:00:00+09:00"),
+                    ], "next_url": None}],
+                    2: [{"illusts": [_raw_illust(30, 2, "2026-12-16T00:00:00+09:00")],
+                         "next_url": None}],
+                },
+                follow_pages=[
+                    {"illusts": [_raw_illust(30, 2, "2026-12-16T00:00:00+09:00")],
+                     "next_url": None},
+                ],
+            )
+            p._db_wrapper.save_pending("following", [
+                _work_item(10, uid=1, create_date="2026-12-01T00:00:00+09:00"),
+                _work_item(30, uid=2, create_date="2026-12-16T00:00:00+09:00"),
+            ], {"complete": True, "done_uids": [1, 2]})
+
+            items, info = scan.collect_following_pending(p, _new_task(), set())
+            self.assertEqual({i["id"] for i in items}, {10, 11, 30})
+            self.assertTrue(info["complete"])
+            self.assertTrue([c for c in p.client.calls
+                             if c[0] == 1 and c[1].get("type") == "illust"])
+
+    def test_new_artist_full_scan_includes_manga(self):
+        """新画师全量扫底必须同时拉 illust 与 manga，否则漫画作品永远漏。"""
+        with _fake_env(scan_workers=1) as (_, p):
+            p.client = _FakeFollowingClient(
+                {2: [{"illusts": [_raw_illust(30, 2)], "next_url": None}]},
+                follow_pages=[],
+                manga_by_uid={2: [{"illusts": [_raw_illust(31, 2, work_type="manga")],
+                                   "next_url": None}]},
+            )
+            p._db_wrapper.save_pending("following", [],
+                                       {"complete": True, "done_uids": []})
+
+            items, info = scan.collect_following_pending(p, _new_task(), set())
+            self.assertEqual({i["id"] for i in items}, {30, 31})
+            self.assertTrue(info["complete"])
+            self.assertTrue(any(c[0] == 2 and c[1].get("type") == "manga"
+                                for c in p.client.calls))
+
+    def test_follow_stream_uses_stored_synced_at(self):
+        """上次完整同步时间已落盘时，以它为下界；不能每轮都退化成最老已知日期。"""
+        with _fake_env(scan_workers=1) as (_, p):
+            p.client = _FakeFollowingClient(
+                {1: [], 2: []},
+                follow_pages=[
+                    {"illusts": [_raw_illust(30, 2, "2026-12-16T00:00:00+09:00")],
+                     "next_url": "/v2/illust/follow?offset=1"},
+                    {"illusts": [_raw_illust(11, 1, "2026-12-10T00:00:00+09:00")],
+                     "next_url": None},
+                ],
+            )
+            stored = datetime.fromisoformat("2026-12-16T00:00:00+09:00").timestamp()
+            p._db_wrapper.save_pending("following", [
+                _work_item(10, uid=1, create_date="2026-12-01T00:00:00+09:00"),
+                _work_item(30, uid=2, create_date="2026-12-16T00:00:00+09:00"),
+            ], {"complete": True, "done_uids": [1, 2], "synced_at": stored})
+
+            items, info = scan.collect_following_pending(p, _new_task(), set())
+            self.assertEqual({i["id"] for i in items}, {10, 30})
+            self.assertTrue(info["complete"])
+            self.assertNotEqual(info["synced_at"], stored)
+            self.assertEqual([c[1].get("offset") for c in p.client.calls], [None])
+
+    def test_fallback_tail_uses_pre_stage2_known_ids(self):
+        """R3：翻页上限截断后兜底；本轮聚合流刚收的新作不算已知尾巴。
+
+        画师 1 有 31 件新作（超过一页）：聚合流只翻到其中最新的一件就被
+        MAX_FOLLOW_PAGES 截断；兜底尾巴如果把这件当已知，就会在第 1 页命中并停，
+        第 2 页的 70 永久漏掉。用阶段 2 之前的已知 id 快照才能翻到 70。
+        """
+        with mock.patch.object(follow, "MAX_FOLLOW_PAGES", 2), \
+                _fake_env(scan_workers=1) as (_, p):
+            def a_date(i):
+                if i == 100:
+                    return "2026-02-10T00:00:00+09:00"
+                return "2026-02-02T00:%02d:00+09:00" % (i - 70)
+
+            a_all = [_raw_illust(i, 1, a_date(i)) for i in range(100, 69, -1)]
+            p.client = _FakeFollowingClient(
+                {
+                    1: [
+                        {"illusts": a_all[:30],
+                         "next_url": "/v1/user/illusts?offset=1"},
+                        {"illusts": a_all[30:], "next_url": None},
+                    ],
+                    2: [{"illusts": [
+                        _raw_illust(201, 2, "2026-02-09T12:00:00+09:00"),
+                        _raw_illust(200, 2, "2026-02-09T06:00:00+09:00"),
+                    ], "next_url": None}],
+                },
+                follow_pages=[
+                    {"illusts": [
+                        _raw_illust(100, 1, a_date(100)),
+                        _raw_illust(201, 2, "2026-02-09T12:00:00+09:00"),
+                        _raw_illust(200, 2, "2026-02-09T06:00:00+09:00"),
+                    ], "next_url": "/v2/illust/follow?offset=1"},
+                    {"illusts": [
+                        _raw_illust(99, 1, a_date(99)),
+                        _raw_illust(98, 1, a_date(98)),
+                    ], "next_url": "/v2/illust/follow?offset=2"},
+                    {"illusts": [_raw_illust(97, 1, a_date(97))],
+                     "next_url": None},
+                ],
+            )
+            stored = datetime.fromisoformat("2026-02-01T00:00:00+09:00").timestamp()
+            p._db_wrapper.save_pending("following", [
+                _work_item(1, uid=1, create_date="2026-01-01T00:00:00+09:00"),
+                _work_item(200, uid=2, create_date="2026-02-09T06:00:00+09:00"),
+                _work_item(201, uid=2, create_date="2026-02-09T12:00:00+09:00"),
+            ], {"complete": True, "done_uids": [1, 2], "synced_at": stored})
+
+            items, info = scan.collect_following_pending(p, _new_task(), set())
+            got = {i["id"] for i in items}
+            self.assertTrue(info["complete"])
+            self.assertIn(70, got, "画师 1 第 2 页的新作必须补上")
+            self.assertEqual(got, {1, 200, 201} | set(range(70, 101)))
+            stream_offsets = [c[1].get("offset") for c in p.client.calls
+                              if c[0] is None]
+            self.assertEqual(stream_offsets, [None, "1"])
+            uid1_offsets = [c[1].get("offset") for c in p.client.calls
+                            if c[0] == 1 and c[1].get("type") == "illust"]
+            self.assertEqual(uid1_offsets, [None, "1"])
+
+    def test_first_full_build_skips_follow_stream_and_sets_floor(self):
+        """R24：首次铺底（无断点、无 synced_at）扫完全部画师后直接写下界、不进阶段 2。
+
+        回归：铺底完成后仍走聚合流，退化下界会打满 MAX_FOLLOW_PAGES 页再全员兜底。
+        """
+        with _fake_env(scan_workers=1) as (_, p):
+            p.client = _FakeFollowingClient({
+                1: [{"illusts": [_raw_illust(10, 1, "2020-01-01T00:00:00+09:00")],
+                     "next_url": None}],
+                2: [{"illusts": [_raw_illust(20, 2, "2026-12-02T00:00:00+09:00")],
+                     "next_url": None}],
+            })
+
+            items, info = scan.collect_following_pending(p, _new_task(), set())
+            self.assertEqual({i["id"] for i in items}, {10, 20})
+            self.assertTrue(info["complete"])
+            self.assertIn("synced_at", info)
+            self.assertEqual(info["done_uids"], [1, 2])
+            # 没有聚合流请求；每个画师只各拉 illust / manga 一次（无兜底尾巴）。
+            self.assertFalse([c for c in p.client.calls if c[0] is None])
+            self.assertEqual(len(p.client.calls), 4)
+
+    def test_old_db_without_floor_still_runs_follow_stream(self):
+        """R24 边界：老库有完整断点但没有 synced_at → 仍走阶段 2 回补新作。"""
+        with _fake_env(scan_workers=1) as (_, p):
+            p.client = _FakeFollowingClient(
+                {1: [], 2: []},
+                follow_pages=[{
+                    "illusts": [_raw_illust(10, 1, "2026-12-01T00:00:00+09:00")],
+                    "next_url": None,
+                }],
+            )
+            p._db_wrapper.save_pending("following", [
+                _work_item(10, uid=1, create_date="2026-12-01T00:00:00+09:00"),
+                _work_item(20, uid=2, create_date="2026-12-02T00:00:00+09:00"),
+            ], {"complete": True, "done_uids": [1, 2]})
+
+            _, info = scan.collect_following_pending(p, _new_task(), set())
+            self.assertTrue(info["complete"])
+            self.assertEqual([c[1].get("offset") for c in p.client.calls
+                              if c[0] is None], [None])
+
+    def test_scan_worker_inherits_task_client_context(self):
+        """R2：逐画师线程池的 worker 必须继承调用方的任务级 client 上下文。"""
+        with _fake_env(scan_workers=2) as (_, p):
+            task_client = _FakeFollowingClient({
+                1: [{"illusts": [_raw_illust(11, 1)], "next_url": None}],
+                2: [{"illusts": [_raw_illust(21, 2)], "next_url": None}],
+            })
+            ctx: "contextvars.ContextVar[_FakeFollowingClient | None]" = (
+                contextvars.ContextVar("probe_task_client", default=None)
+            )
+            ctx.set(task_client)
+            p._client = lambda: ctx.get()  # type: ignore[method-assign]
+            p._db_wrapper.save_pending("following", [],
+                                       {"complete": True, "done_uids": []})
+
+            items, info = scan.collect_following_pending(p, _new_task(), set())
+            self.assertTrue(info["complete"])
+            self.assertEqual({i["id"] for i in items}, {11, 21})
+
+    def test_stage2_checkpoint_write_keeps_current_meta(self):
+        """R51：阶段 2 途中写库必须带当前断点，不能写成 done_uids=[] / complete=True。"""
+        class _FailingStream(_FakeFollowingClient):
+            def illust_follow(self, restrict="public", offset=None):
+                if offset:
+                    raise PixivError("GET /v2/illust/follow HTTP 429: rate limited")
+                return super().illust_follow(restrict=restrict, offset=offset)
+
+        with _fake_env(scan_workers=1) as (_, p):
+            p.client = _FailingStream(
+                {1: [{"illusts": [_raw_illust(11, 1, "2026-12-10T00:00:00+09:00")],
+                      "next_url": None}]},
+                follow_pages=[{
+                    "illusts": [_raw_illust(11, 1, "2026-12-10T00:00:00+09:00")],
+                    "next_url": "/v2/illust/follow?offset=1",
+                }],
+            )
+            stored = datetime.fromisoformat("2026-12-01T00:00:00+09:00").timestamp()
+            p._db_wrapper.save_pending("following", [
+                _work_item(10, uid=1, create_date="2026-12-01T00:00:00+09:00"),
+            ], {"complete": True, "done_uids": [1], "synced_at": stored})
+
+            with self.assertRaises(RateLimitError):
+                scan.collect_following_pending(p, _new_task(), set())
+            _, scan_meta = p._db_wrapper.load_pending("following")
+            self.assertEqual(scan_meta["done_uids"], [1])
+            self.assertTrue(scan_meta["complete"])
+            self.assertEqual(scan_meta["synced_at"], stored)
+
+    def test_cancelled_stage2_does_not_advance_floor(self):
+        """R53：阶段 2 取消时下一轮不能拿到推进后的下界。"""
+        class _CancelOnFirstStream(_FakeFollowingClient):
+            def __init__(self, *args, target=None, **kwargs):
+                super().__init__(*args, **kwargs)
+                self._target = target
+
+            def illust_follow(self, restrict="public", offset=None):
+                page = super().illust_follow(restrict=restrict, offset=offset)
+                if offset is None and self._target is not None:
+                    self._target._cancel_flag = True
+                return page
+
+        with _fake_env(scan_workers=1) as (_, p):
+            p.client = _CancelOnFirstStream(
+                {1: [{"illusts": [_raw_illust(11, 1, "2026-12-10T00:00:00+09:00")],
+                      "next_url": None}]},
+                follow_pages=[
+                    {"illusts": [_raw_illust(11, 1, "2026-12-10T00:00:00+09:00")],
+                     "next_url": "/v2/illust/follow?offset=1"},
+                    {"illusts": [_raw_illust(10, 1, "2026-12-01T00:00:00+09:00")],
+                     "next_url": None},
+                ],
+                target=p,
+            )
+            stored = datetime.fromisoformat("2026-12-01T00:00:00+09:00").timestamp()
+            p._db_wrapper.save_pending("following", [
+                _work_item(10, uid=1, create_date="2026-12-01T00:00:00+09:00"),
+            ], {"complete": True, "done_uids": [1], "synced_at": stored})
+
+            items, info = scan.collect_following_pending(p, _new_task(), set())
+            self.assertFalse(info["complete"])
+            self.assertEqual(info["synced_at"], stored)
+            # 取消后仍保存了途中收到的作品（断点保护），但下界没动。
+            self.assertIn(11, {i["id"] for i in items})
+            _, scan_meta = p._db_wrapper.load_pending("following")
+            self.assertEqual(scan_meta["synced_at"], stored)
+
+    def test_old_artist_tail_includes_manga(self):
+        """R53：旧画师（有记录）的增量尾巴也要拉 manga，不能只补 illust。"""
+        with _fake_env(scan_workers=1) as (_, p):
+            p.client = _FakeFollowingClient(
+                {1: [{"illusts": [
+                    _raw_illust(11, 1, "2026-12-10T00:00:00+09:00"),
+                    _raw_illust(10, 1, "2026-12-01T00:00:00+09:00"),
+                ], "next_url": None}]},
+                follow_pages=[],
+                manga_by_uid={1: [{"illusts": [
+                    _raw_illust(16, 1, "2026-12-11T00:00:00+09:00",
+                                work_type="manga"),
+                    _raw_illust(15, 1, "2026-12-02T00:00:00+09:00",
+                                work_type="manga"),
+                ], "next_url": None}]},
+            )
+            p._db_wrapper.save_pending("following", [
+                _work_item(10, uid=1, create_date="2026-12-01T00:00:00+09:00"),
+                _work_item(15, uid=1, create_date="2026-12-02T00:00:00+09:00"),
+            ], {"complete": True, "done_uids": []})
+
+            items, info = scan.collect_following_pending(p, _new_task(), set())
+            self.assertTrue(info["complete"])
+            self.assertEqual({i["id"] for i in items}, {10, 11, 15, 16})
+            self.assertTrue(any(c[0] == 1 and c[1].get("type") == "manga"
+                                for c in p.client.calls))
+
+    def test_429_criterion_requires_http_status(self):
+        """R22 同形：429 判据只看 HTTP 状态，id 里含 429 的网络错误不算限流。"""
+        with _fake_env(scan_workers=1) as (_, p):
+            class _NotRateLimit(_FakeFollowingClient):
+                def illust_follow(self, restrict="public", offset=None):
+                    raise PixivError(
+                        "GET /v2/illust/follow?user_id=4291 HTTP 500: boom")
+
+            p.client = _NotRateLimit({1: [], 2: []}, follow_pages=[])
+            p._db_wrapper.save_pending("following", [
+                _work_item(10, uid=1, create_date="2026-12-01T00:00:00+09:00"),
+                _work_item(20, uid=2, create_date="2026-12-02T00:00:00+09:00"),
+            ], {"complete": True, "done_uids": [1, 2]})
+
+            with self.assertRaises(PixivError):
+                scan.collect_following_pending(p, _new_task(), set())
+
+    def test_backfill_merges_rows_and_clears_flag(self):
+        """R52：回补标记下全量拉取但保留现有行；完成后清标记、写下界、跳过阶段 2。"""
+        with _fake_env(scan_workers=1) as (_, p):
+            p.client = _FakeFollowingClient(
+                {
+                    1: [{"illusts": [
+                        _raw_illust(11, 1, "2026-12-10T00:00:00+09:00"),
+                        _raw_illust(10, 1, "2026-12-01T00:00:00+09:00"),
+                    ], "next_url": None}],
+                    2: [{"illusts": [
+                        _raw_illust(21, 2, "2026-12-11T00:00:00+09:00"),
+                        _raw_illust(20, 2, "2026-12-02T00:00:00+09:00"),
+                    ], "next_url": None}],
+                },
+                follow_pages=[],
+            )
+            stored = datetime.fromisoformat("2026-12-01T00:00:00+09:00").timestamp()
+            p._db_wrapper.save_pending("following", [
+                _work_item(5, uid=1, create_date="2026-11-01T00:00:00+09:00"),
+                _work_item(10, uid=1, create_date="2026-12-01T00:00:00+09:00"),
+                _work_item(20, uid=2, create_date="2026-12-02T00:00:00+09:00"),
+            ], {"complete": False, "done_uids": [], "synced_at": stored,
+                "backfill": True})
+
+            items, info = scan.collect_following_pending(p, _new_task(), set())
+            got = {i["id"] for i in items}
+            self.assertEqual(got, {5, 10, 11, 20, 21})
+            self.assertTrue(info["complete"])
+            self.assertNotIn("backfill", info)
+            self.assertNotEqual(info["synced_at"], stored)
+            self.assertFalse([c for c in p.client.calls if c[0] is None])
+            # 收尾由 runner 全量写回（扫描途中只写逐画师断点）。
+            p._db_wrapper.save_pending("following", items, info)
+            _, scan_meta = p._db_wrapper.load_pending("following")
+            self.assertNotIn("backfill", scan_meta)
+
+    def test_backfill_is_batched_by_max_requests_and_resumes(self):
+        """R52：回补受请求预算分批，未完成保留标记与进度，下轮续跑后清除。"""
+        with _fake_env(scan_workers=1, max_requests=2) as (_, p):
+            p.client = _FakeFollowingClient(
+                {
+                    1: [{"illusts": [
+                        _raw_illust(11, 1, "2026-12-10T00:00:00+09:00"),
+                        _raw_illust(10, 1, "2026-12-01T00:00:00+09:00"),
+                    ], "next_url": None}],
+                    2: [{"illusts": [
+                        _raw_illust(21, 2, "2026-12-11T00:00:00+09:00"),
+                        _raw_illust(20, 2, "2026-12-02T00:00:00+09:00"),
+                    ], "next_url": None}],
+                },
+                follow_pages=[],
+            )
+            p._db_wrapper.save_pending("following", [
+                _work_item(10, uid=1, create_date="2026-12-01T00:00:00+09:00"),
+                _work_item(20, uid=2, create_date="2026-12-02T00:00:00+09:00"),
+            ], {"complete": False, "done_uids": [], "backfill": True})
+
+            _, info = scan.collect_following_pending(p, _new_task(), set())
+            self.assertFalse(info["complete"])
+            self.assertTrue(info["backfill"])
+            self.assertEqual(len(info["done_uids"]), 1)
+
+            items, info2 = scan.collect_following_pending(p, _new_task(), set())
+            self.assertTrue(info2["complete"])
+            self.assertNotIn("backfill", info2)
+            self.assertEqual({i["id"] for i in items}, {10, 11, 20, 21})
+
+    def test_request_budget_mid_artist_is_not_marked_done(self):
+        """预算在画师翻页途中断掉时，该画师不记 done，下轮预算足够后再扫完。"""
+        with _fake_env(scan_workers=1, max_requests=1) as (_, p):
+            p.client = _FakeFollowingClient(
+                {
+                    1: [{"illusts": [
+                        _raw_illust(11, 1, "2026-12-10T00:00:00+09:00"),
+                        _raw_illust(10, 1, "2026-12-01T00:00:00+09:00"),
+                    ], "next_url": None}],
+                },
+                follow_pages=[],
+            )
+            p._db_wrapper.save_pending("following", [
+                _work_item(10, uid=1, create_date="2026-12-01T00:00:00+09:00"),
+            ], {"complete": False, "done_uids": [], "backfill": True})
+
+            _, info = scan.collect_following_pending(p, _new_task(), set())
+            self.assertFalse(info["complete"])
+            self.assertTrue(info["backfill"])
+            self.assertEqual(info["done_uids"], [])
+
+            p._max_requests = lambda: 2
+            items, info2 = scan.collect_following_pending(p, _new_task(), set())
+            self.assertTrue(info2["complete"])
+            self.assertNotIn("backfill", info2)
+            self.assertEqual({i["id"] for i in items}, {10, 11})
+
+    def test_backfill_tool_sets_flag_and_keeps_progress(self):
+        """R52：工具需确认才置标记；重复运行不重置已完成的画师进度。"""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "pixiv").mkdir()
+            db_path = root / ".cache" / "pixiv-sync" / "works.db"
+            db = WorksDB(db_path, threading.Lock())
+            stored = datetime.fromisoformat("2026-12-01T00:00:00+09:00").timestamp()
+            try:
+                db.save_pending("following", [], {
+                    "complete": True, "done_uids": [1], "synced_at": stored,
+                })
+            finally:
+                db.close()  # Windows 下不关连接会让临时目录清不掉
+
+            meta, err = backfill_tool.load_scan_meta(db_path)
+            self.assertIsNone(err)
+            self.assertEqual(meta["complete"], True)
+
+            # 非交互且未加 --yes：不置位。
+            with mock.patch.object(backfill_tool, "is_tty", return_value=False), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(backfill_tool.main(["--root", str(root)]), 1)
+            meta, _ = backfill_tool.load_scan_meta(db_path)
+            self.assertNotIn("backfill", meta)
+
+            # 确认后置位：清进度、保留 synced_at。
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(
+                    backfill_tool.main(["--root", str(root), "--yes"]), 0)
+            meta, _ = backfill_tool.load_scan_meta(db_path)
+            self.assertTrue(meta["backfill"])
+            self.assertFalse(meta["complete"])
+            self.assertEqual(meta["done_uids"], [])
+            self.assertEqual(meta["synced_at"], stored)
+
+            # 模拟已扫过一位画师，重复运行工具不得重置进度。
+            meta["done_uids"] = [1]
+            updated, err = backfill_tool.mark_backfill(db_path, meta)
+            self.assertIsNone(err)
+            self.assertEqual(updated["done_uids"], [1])
+            again, _ = backfill_tool.load_scan_meta(db_path)
+            self.assertEqual(again["done_uids"], [1])
 
     def test_bookmarks_incremental_stops_at_known_tail(self):
         with _fake_env() as (_, p):
@@ -749,6 +1288,12 @@ class PixivSyncCoreTests(unittest.TestCase):
             (root / "123456_p1.png").write_bytes(b"x")
             self.assertEqual(store.scan_local(root)[0], {123456})
 
+    def test_artist_sanitize_removes_path_separators(self):
+        """路径分隔符直接删掉；这是 トプ/topu 与旧目录 トプtopu 能继续对齐的规则。"""
+        self.assertEqual(artist_mod.sanitize("トプ/topu"), "トプtopu")
+        self.assertEqual(artist_mod.sanitize("A\\B"), "AB")
+        self.assertEqual(artist_mod.sanitize("a:b"), "a_b")
+
     def test_artist_collision_new_artist_uses_uid_suffix(self):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
@@ -787,6 +1332,29 @@ class PixivSyncCoreTests(unittest.TestCase):
             )
             self.assertEqual(sub, tmp / "pixiv" / "Alice (1)")
             self.assertTrue((sub / "10.jpg").exists())
+
+    def test_db_list_update_refreshes_author_names_without_extra_scan(self):
+        """清单更新里顺手更新作者名；无需另扫作者详情。"""
+        with tempfile.TemporaryDirectory() as td:
+            db = WorksDB(Path(td) / "works.db", threading.Lock())
+            try:
+                item = _work_item(31, ["a"], uid=7)
+                item["user"]["name"] = "Old Name"
+                db.save_pending("following", [item], {})
+                conn = db.conn()
+                self.assertEqual(conn.execute(
+                    "SELECT name FROM authors WHERE user_id=7").fetchone()[0], "Old Name")
+                conn.execute("UPDATE authors SET state='archived' WHERE user_id=7")
+                conn.commit()
+                item["user"]["name"] = "New Name"
+                db.replace_artist("following", 7, [item], {})
+                self.assertEqual(conn.execute(
+                    "SELECT name, state FROM authors WHERE user_id=7").fetchone(),
+                    ("New Name", "archived"))
+                self.assertEqual(conn.execute(
+                    "SELECT user_name FROM works WHERE id=31").fetchone()[0], "New Name")
+            finally:
+                db.close()
 
     def test_db_replacing_list_cleans_stale_tags(self):
         with tempfile.TemporaryDirectory() as td:

@@ -24,6 +24,7 @@ class CachePaths:
         # 宿主取值延后到第一次真正需要时：宿主实例由壳在依赖全部加载后注入。
         self._host_root = host_root
         self._active_root: Optional[Path] = None
+        self._depth = 0
 
     # ---------- 根 ----------
 
@@ -37,13 +38,21 @@ class CachePaths:
         return Path(self._host_root())
 
     def begin_task(self) -> None:
-        """任务开始：固定本次任务的下载根（重复调用不改变已固定的值）。"""
-        if self._active_root is None:
+        """任务开始：固定下载根；嵌套调用只增深度，不改变已固定的值。"""
+        if self._depth == 0:
             self._active_root = self.root()
+        self._depth += 1
 
     def finish_task(self) -> None:
-        """任务结束：解除固定，下一次取根重新跟设置走。"""
-        self._active_root = None
+        """任务结束：深度归零后才解除固定，下一次取根重新跟设置走。"""
+        if self._depth > 0:
+            self._depth -= 1
+        if self._depth == 0:
+            self._active_root = None
+
+    def active_depth(self) -> int:
+        """当前固定根的嵌套深度；0 表示没有任务固定。"""
+        return self._depth
 
     def reset(self) -> None:
         """设置变更后丢弃固定根；运行中的变更由入口延迟到任务结束再调用。"""

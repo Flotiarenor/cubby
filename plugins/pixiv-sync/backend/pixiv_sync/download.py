@@ -8,22 +8,23 @@
   下载 zip 帧序列并转成动画 WebP 保存（见 ugoira.py）；不再把 zip 当 jpg 下载。
 """
 
+import contextvars
 import logging
-import os
 import shutil
 import tempfile
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
-from urllib.parse import urlparse
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from pixiv_mini import PixivCancelled, PixivError
 
 from . import artist as artist_mod
 from . import tasks as tasks_mod
 from . import ugoira as ugoira_mod
+from .gif_convert import convert_downloaded_gif
 from .limiter import RateLimitError
+from .local_pages import has_page, safe_ext
 
 log = logging.getLogger(__name__)
 
@@ -78,11 +79,6 @@ def _work_id(illust: Dict[str, Any]):
         return None
 
 
-def _safe_ext(url: str) -> str:
-    ext = os.path.splitext(urlparse(url).path)[1].lower()
-    return ext if ext in {".jpg", ".jpeg", ".png", ".gif", ".webp"} else ".jpg"
-
-
 def process_ugoira(p, illust: Dict[str, Any], task: Dict[str, Any], ids: Set[int], failed: Set[int], sub) -> None:
     """下载一个 ugoira 动图作品并转成动画 WebP（全部成功才入去重集合）。
 
@@ -131,7 +127,7 @@ def process_ugoira(p, illust: Dict[str, Any], task: Dict[str, Any], ids: Set[int
         try:
             meta = client.ugoira_metadata(iid)
         except PixivError as e:
-            if "429" in str(e):
+            if "HTTP 429" in str(e):
                 raise RateLimitError(
                     "触发 Pixiv 限流（429），任务已停止，请等待冷却后重试"
                 ) from None
@@ -211,11 +207,16 @@ def process_illust(p, illust: Dict[str, Any], task: Dict[str, Any], ids: Set[int
             # 页与页之间也检查取消：一个作品可能有很多页，别让用户等整件下完。
             if p._cancel_flag:
                 raise PixivCancelled("已取消")
-            ext = _safe_ext(url)
-            name = f"{iid}{ext}" if len(urls) == 1 else f"{iid}_p{idx}{ext}"
+            ext = safe_ext(url)
+            multi = len(urls) > 1
+            stem = f"{iid}_p{idx}" if multi else str(iid)
+            name = f"{stem}{ext}"
             try:
-                # True=新下载；False=文件已存在（视为已下载）；PixivError=失败
-                p._client().download(url, path=str(target), name=name)
+                # 已有同页文件（含转成 .webp 的 GIF 页）就跳过下载；否则下载并计数。
+                if not has_page(target, stem):
+                    p._client().download(url, path=str(target), name=name)
+                if ext == ".gif" and bool(p.setting("gif_to_webp", True)):
+                    convert_downloaded_gif(target / name)
                 ok += 1
             except PixivCancelled:
                 raise
@@ -249,7 +250,8 @@ def process_illust(p, illust: Dict[str, Any], task: Dict[str, Any], ids: Set[int
             tasks_mod.persist_task(p._tasks_file(), task)
 
 
-def download_pending(p, task: Dict[str, Any], ids: Set[int], failed: Set[int], kind: str) -> None:
+def download_pending(p, task: Dict[str, Any], ids: Set[int], failed: Set[int], kind: str,
+                     renames: Optional[List[Tuple[str, str]]] = None) -> None:
     """从清单下载待下载部分（画师/喜欢共用逻辑）。
 
     注意：works.done 只供展示统计，下载筛选一律以 downloaded_ids.json（ids）和
@@ -304,7 +306,7 @@ def download_pending(p, task: Dict[str, Any], ids: Set[int], failed: Set[int], k
             if uid:
                 sub = artist_mod.artist_dir(
                     p._root(), p._artists_file(), uid, str(user.get("name") or uid),
-                    cache=artist_cache, persist=False,
+                    cache=artist_cache, persist=False, renames=renames,
                 )
             else:
                 sub = p._root() / "pixiv" / "未分类"
@@ -333,7 +335,12 @@ def download_pending(p, task: Dict[str, Any], ids: Set[int], failed: Set[int], k
                 sub, illust = next(it)
             except StopIteration:
                 return
-            running[pool.submit(process_illust, p, illust, task, ids, failed, sub)] = illust
+            # 任务级 client（及取消令牌）放在 ContextVar 里；线程池 worker 不继承调用方
+            # 上下文，必须把当前上下文复制进去，否则 worker 里的 p._client() 会落回共享缓存。
+            ctx = contextvars.copy_context()
+            running[pool.submit(
+                ctx.run, process_illust, p, illust, task, ids, failed, sub
+            )] = illust
 
         for _ in range(workers):
             if p._cancel_flag:
