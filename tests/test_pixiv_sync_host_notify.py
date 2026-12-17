@@ -99,7 +99,7 @@ class PixivSyncHostNotifyTests(unittest.TestCase):
 
         `cancel_after` 模拟"下载途中用户点了取消"：同一趟里已写出的文件仍要通知宿主。
         """
-        def fake_download(_operand, task, _ids, _failed, _kind):
+        def fake_download(_operand, task, _ids, _failed, _kind, _renames=None):
             task['downloaded'] = int(task.get('downloaded') or 0) + count
             if cancel_after:
                 self.runner._cancel_event.set()

@@ -57,3 +57,7 @@ class TaskWorkspace:
 
     def finish(self) -> None:
         self._paths.finish_task()
+
+    def pinned(self) -> bool:
+        """是否仍有任务固定着下载根（嵌套任务的深度大于 0）。"""
+        return self._paths.active_depth() > 0

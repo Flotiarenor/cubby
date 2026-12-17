@@ -115,6 +115,7 @@ class AuthenticateRotationWriteBackTests(unittest.TestCase):
         cls._get_host = lambda self: _HostStub(self.config['directories']['data_root'])
         plugin = cls({'name': PLUGIN_NAME},
                      {'directories': {'data_root': str(self.data_root)}})
+        self.addCleanup(plugin.on_unload)
         plugin._settings_store = store
         return plugin
 

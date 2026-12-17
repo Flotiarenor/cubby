@@ -12,13 +12,19 @@ from pathlib import Path
 from threading import RLock
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from . import db_schema
+from .source_repair import has_usable_urls, normalize_urls
 from .store import expected_pages
 
 log = logging.getLogger(__name__)
 
 def _item_to_work_value(item: Dict[str, Any]) -> tuple:
-    """item dict → works 行（除 id/kind 外的剩余列）。"""
+    """item dict → works 行（除 id/kind 外的剩余列，含 source_state）。"""
     user = item.get("user") or {}
+    urls = normalize_urls(item.get("urls"))
+    source_state = "available" if has_usable_urls(urls) else "lost"
+    if source_state == "lost":
+        urls = []
     return (
         item.get("type"),
         str(item.get("title") or ""),
@@ -26,9 +32,10 @@ def _item_to_work_value(item: Dict[str, Any]) -> tuple:
         item.get("create_date"),
         int(user.get("id") or 0),
         str(user.get("name") or ""),
-        json.dumps(item.get("urls") or [], ensure_ascii=False),
+        json.dumps(urls, ensure_ascii=False),
         json.dumps(item.get("tags") or [], ensure_ascii=False),
         1 if item.get("done") else 0,
+        source_state,
     )
 
 
@@ -56,8 +63,8 @@ def _insert_work_row(conn: sqlite3.Connection, kind: str, item: Dict[str, Any]) 
         return None
     conn.execute(
         "INSERT OR REPLACE INTO works"
-        " (id, kind, type, title, page_count, create_date, user_id, user_name, urls, tags_json, done)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        " (id, kind, type, title, page_count, create_date, user_id, user_name, urls, tags_json, done, source_state)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
         (wid, kind, *_item_to_work_value(item)),
     )
     for tname in item.get("tags") or []:
@@ -70,6 +77,38 @@ def _insert_work_row(conn: sqlite3.Connection, kind: str, item: Dict[str, Any]) 
                 (wid, row[0]),
             )
     return wid
+
+
+def _remember_authors(conn: sqlite3.Connection, items: List[Dict[str, Any]]) -> None:
+    """用本批 API 作者名顺手更新 authors/works；不另扫作者详情，保留归档状态。"""
+    names: Dict[int, str] = {}
+    for item in items:
+        user = item.get("user") or {}
+        try:
+            uid = int(user.get("id") or 0)
+        except (TypeError, ValueError):
+            continue
+        name = str(user.get("name") or "").strip()
+        if uid and name:
+            names[uid] = name
+    for uid, name in names.items():
+        row = conn.execute("SELECT name FROM authors WHERE user_id=?", (uid,)).fetchone()
+        changed = False
+        if row is None:
+            conn.execute(
+                "INSERT INTO authors(user_id, name, state) VALUES(?,?, 'active')",
+                (uid, name),
+            )
+            changed = True
+        elif str(row[0] or "") != name:
+            conn.execute("UPDATE authors SET name=? WHERE user_id=?", (name, uid))
+            changed = True
+        if changed:
+            conn.execute(
+                "UPDATE works SET user_name=? WHERE user_id=?"
+                " AND (user_name IS NULL OR user_name<>?)",
+                (name, uid, name),
+            )
 
 
 def _save_scan(conn: sqlite3.Connection, kind: str, scan: Optional[dict]) -> None:
@@ -96,26 +135,7 @@ class WorksDB:
                     conn = sqlite3.connect(str(self._path), check_same_thread=False)
                     conn.execute("PRAGMA journal_mode=WAL")
                     conn.execute("PRAGMA busy_timeout=5000")
-                    conn.execute(
-                        "CREATE TABLE IF NOT EXISTS tags ("
-                        " id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE NOT NULL)"
-                    )
-                    conn.execute(
-                        "CREATE TABLE IF NOT EXISTS works ("
-                        " id INTEGER PRIMARY KEY, kind TEXT NOT NULL,"
-                        " title TEXT, type TEXT, page_count INTEGER, create_date TEXT,"
-                        " user_id INTEGER, user_name TEXT,"
-                        " urls TEXT, tags_json TEXT,"
-                        " done INTEGER DEFAULT 0)"
-                    )
-                    conn.execute(
-                        "CREATE TABLE IF NOT EXISTS work_tags ("
-                        " work_id INTEGER, tag_id INTEGER, PRIMARY KEY(work_id, tag_id))"
-                    )
-                    conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
-                    conn.execute("CREATE INDEX IF NOT EXISTS idx_works_kind_done ON works(kind, done)")
-                    conn.execute("CREATE INDEX IF NOT EXISTS idx_tags_name ON tags(name)")
-                    conn.commit()
+                    db_schema.ensure_schema(conn)
                     self._conn = conn
         return self._conn
 
@@ -146,6 +166,7 @@ class WorksDB:
                 conn.execute("DELETE FROM works WHERE kind=?", (kind,))
                 for item in items:
                     _insert_work_row(conn, kind, item)
+                _remember_authors(conn, items)
                 _save_scan(conn, kind, scan)
                 conn.commit()
             except Exception as e:
@@ -159,11 +180,13 @@ class WorksDB:
             _, scan = self.load_pending(kind)
         self.save_pending(kind, items, scan)
 
-    def replace_artist(self, kind: str, uid: int, items: List[Dict[str, Any]], scan: dict):
+    def replace_artist(self, kind: str, uid: int, items: List[Dict[str, Any]],
+                       scan: Optional[dict] = None):
         """只替换清单中某个画师的作品行（关注刷新断点续扫用）。
 
         相比 save_pending 的全量 DELETE + 重插，这里是增量事务，避免扫描很多
-        画师时每次都重写整张 works 表。
+        画师时每次都重写整张 works 表。`scan` 为 None 时不改现有断点（由调用方在
+        整段扫描结束时再写）。
         """
         conn = self.conn()
         with self._lock:
@@ -179,11 +202,39 @@ class WorksDB:
                 )
                 for item in items:
                     _insert_work_row(conn, kind, item)
+                _remember_authors(conn, items)
                 _save_scan(conn, kind, scan)
                 conn.commit()
             except Exception as e:
                 conn.rollback()
                 log.error(f"[pixiv-sync] 增量保存画师 {uid} 清单失败: {e}")
+                raise
+
+    def begin_backfill(self, kind: str = "following") -> dict:
+        """置位 kind 的 scan.backfill；已有回补进度时保留，不重置。"""
+        conn = self.conn()
+        with self._lock:
+            try:
+                row = conn.execute(
+                    "SELECT value FROM meta WHERE key=?", (f"scan_{kind}",)
+                ).fetchone()
+                try:
+                    meta = json.loads(row[0]) if row and row[0] else {}
+                except (TypeError, ValueError):
+                    meta = {}
+                if not isinstance(meta, dict):
+                    meta = {}
+                if not meta.get("backfill"):
+                    meta["backfill"] = True
+                    meta["complete"] = False
+                    meta["done_uids"] = []
+                conn.execute("BEGIN")
+                _save_scan(conn, kind, meta)
+                conn.commit()
+                return meta
+            except Exception as e:
+                conn.rollback()
+                log.error(f"[pixiv-sync] 置位回补标记失败: {e}")
                 raise
 
     def load_pending(self, kind: str) -> Tuple[List[Dict[str, Any]], Optional[dict]]:

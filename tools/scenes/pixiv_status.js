@@ -30,8 +30,33 @@
     bookmarks_total: 186,
     bookmarks_done: 186,
     pending_bookmarks: 0,
+    manual_total: 42,
+    manual_done: 40,
+    manual_incomplete: 2,
+    manual_available_total: 35,
+    manual_available_done: 33,
+    manual_available_incomplete: 2,
+    manual_lost_total: 7,
     other_done: 42,
     failed_skipped: 7,
+    gif_to_webp: true,
+    gif_batch: {
+      available: true, busy: false, task: null, last_report: null,
+      failures: [], failure_count: 0,
+    },
+    manual_fill: {
+      available: true, busy: false, task: null, last_report: null,
+      failures: [], failure_count: 0,
+    },
+    recheck: { available: true, busy: false, task: null, last_report: null },
+    info_fill: { available: true, busy: false, task: null, last_report: null },
+    metadata_pending: { count: 0, items: [], truncated: false },
+    unknown_works: { count: 0, items: [], truncated: false },
+    // 本地内容区：示例库没有索引/校验记录时整块不出现，避免带出实例的真实计数。
+    library: {
+      available: true, busy: false, task: null, entries: 0, dirs: 0,
+      last_verify_at: 0, version_stale: false, stale_dirs: 0,
+    },
   };
   win.Bridge.call = function (method) {
     const result = real.apply(null, arguments);
