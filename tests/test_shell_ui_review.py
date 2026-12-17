@@ -12,7 +12,7 @@ Selenium 验收；组件里的生命周期、焦点作用域与消息边界一�
    **接线事实**（某个 SFC 用了哪份共享实现、某个监听器注册在哪个生命周期里），
    而不是可以抽成函数的判定规则。凡是能抽成函数的判定都已经搬进 ``src/core``。
 
-两条都必须能真的失败。先红后绿的具体输出与 Selenium 取证见 ``.review/shell-ui.md``。
+两条都必须能真的失败。
 """
 
 from __future__ import annotations
@@ -34,6 +34,46 @@ SCHEMA_VAR = 'SETTINGS_SCHEMA'
 
 def read(path: Path) -> str:
     return path.read_text(encoding='utf-8')
+
+
+def _theme_css_tokens(css: str) -> dict[str, dict[str, str]]:
+    """解析 ``variables.css`` 的亮色与暗色 token，供对比度断言使用。"""
+    blocks: dict[str, dict[str, str]] = {}
+    for name, selector in (('light', ':root {'), ('dark', '[data-theme="dark"] {')):
+        start = css.find(selector)
+        if start < 0:
+            raise AssertionError(f'variables.css 缺 {selector}')
+        block = css[start:css.find('}', start)]
+        blocks[name] = {
+            key: value.strip()
+            for key, value in re.findall(r'(--[a-z0-9-]+)\s*:\s*([^;]+);', block)
+        }
+    return blocks
+
+
+def _resolve_token(value: str, tokens: dict[str, str]) -> str:
+    for _ in range(5):
+        match = re.fullmatch(r'var\((--[a-z0-9-]+)\)', value.strip())
+        if not match:
+            break
+        value = tokens.get(match.group(1), value)
+    return value.strip()
+
+
+def _relative_luminance(color: str) -> float:
+    match = re.fullmatch(r'#([0-9a-fA-F]{6})', color.strip())
+    if not match:
+        raise AssertionError(f'不是可计算的十六进制颜色: {color!r}')
+    channels = [int(match.group(1)[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+    linear = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+
+def contrast_ratio(foreground: str, background: str) -> float:
+    first = _relative_luminance(foreground)
+    second = _relative_luminance(background)
+    high, low = max(first, second), min(first, second)
+    return (high + 0.05) / (low + 0.05)
 
 
 def _schema_type_literals(path: Path) -> set[str]:
@@ -196,7 +236,7 @@ class ShellSourceContractTests(unittest.TestCase):
     def test_freshness_remounts_when_native_panel_recreates_mount_point(self) -> None:
         """native 面板开关会销毁/重建顶栏，``Freshness.mount`` 不能只做一次。
 
-        复现（Selenium，见 .review/shell-ui.md）：图片相册打开「相册清理」面板再关掉，
+        复现（Selenium）：图片相册打开「相册清理」面板再关掉，
         ``.plugin-freshness`` 容器还在但里面是空的 —— 同步/校验控件永久消失。
         """
         source = read(SRC / 'components' / 'PluginChrome.vue')
@@ -207,7 +247,7 @@ class ShellSourceContractTests(unittest.TestCase):
     def test_focus_trap_scopes_to_topmost_nested_dialog(self) -> None:
         """设置弹窗里再开目录选择器时，Tab 循环必须以最上层那层为界。
 
-        复现（Selenium，见 .review/shell-ui.md）：FolderPicker 打开后第一次 Tab
+        复现（Selenium）：FolderPicker 打开后第一次 Tab
         就落到背景的关闭按钮，Enter 会把整个设置弹窗关掉、未保存的改动丢失。
         """
         source = read(SRC / 'core' / 'use-dialog-focus.ts')
@@ -263,6 +303,168 @@ class ShellSourceContractTests(unittest.TestCase):
         unknown = {plugin: sorted(types - union)
                    for plugin, types in sorted(used.items()) if types - union}
         self.assertEqual(unknown, {}, f'插件用了契约外的字段类型: {unknown}')
+
+    def test_switch_uses_shared_shell_switch(self) -> None:
+        """native `switch` 与设置弹窗必须复用壳级组件，并传状态、标签与禁用态。"""
+        renderer = read(SRC / 'components' / 'SchemaRenderer.vue')
+        self.assertIn("import ShellSwitch from './ShellSwitch.vue'", renderer)
+        self.assertIn('<ShellSwitch', renderer)
+        self.assertIn(':model-value="!!formValues[field.key]"', renderer)
+        self.assertIn(':label="field.label || field.key"', renderer)
+        self.assertIn(':disabled="!!field.disabled"', renderer)
+        self.assertIn('@update:model-value="setSwitchValue(field, $event)"', renderer)
+        switch = read(SRC / 'components' / 'ShellSwitch.vue')
+        for token in (
+            'box-sizing: border-box',
+            'role="switch"',
+            ':aria-checked="modelValue"',
+            '--shell-switch-width: 36px',
+            '--shell-switch-thumb: 16px',
+            'transform: translateX(var(--shell-switch-travel))',
+            'var(--shell-switch-duration) ease',
+            'var(--text-on-accent)',
+        ):
+            self.assertIn(token, switch)
+        settings = read(SRC / 'components' / 'PluginSettingsModal.vue')
+        self.assertIn("import ShellSwitch from './ShellSwitch.vue'", settings)
+        self.assertIn("field.type === 'switch'", settings)
+        self.assertIn(':disabled="!!field.disabled"', settings)
+        self.assertIn(':control-id="fieldId(field)"', settings)
+        self.assertIn('setSwitchValue(field.key, $event)', settings)
+
+    def test_shell_switch_contrast_and_forced_colors(self) -> None:
+        """关闭态轨道/滑块对页面背景与彼此都不低于 3:1，并带强制颜色适配。"""
+        tokens = _theme_css_tokens(
+            read(PROJECT_ROOT / 'shell' / 'frontend' / 'public' / 'shell' / 'variables.css'))
+        switch = read(SRC / 'components' / 'ShellSwitch.vue')
+        raw: dict[str, str] = {}
+        for key, name in (
+            ('track', '--shell-switch-track'),
+            ('track_checked', '--shell-switch-track-checked'),
+            ('thumb_off', '--shell-switch-thumb-off'),
+            ('thumb_checked', '--shell-switch-thumb-checked'),
+        ):
+            match = re.search(rf'{re.escape(name)}\s*:\s*([^;]+);', switch)
+            self.assertIsNotNone(match, f'ShellSwitch.vue 缺少 {name}')
+            assert match is not None
+            raw[key] = match.group(1).strip()
+        for theme in ('light', 'dark'):
+            theme_tokens = tokens[theme]
+            resolved = {key: _resolve_token(value, theme_tokens) for key, value in raw.items()}
+            for background_name in ('--bg-app', '--bg-surface'):
+                background = _resolve_token(theme_tokens[background_name], theme_tokens)
+                self.assertGreaterEqual(
+                    contrast_ratio(resolved['track'], background), 3.0,
+                    f'{theme} 关闭态轨道 {resolved["track"]} 对 {background_name} {background} 不足 3:1')
+                self.assertGreaterEqual(
+                    contrast_ratio(resolved['track_checked'], background), 3.0,
+                    f'{theme} 开启态轨道 {resolved["track_checked"]} 对 {background_name} {background} 不足 3:1')
+            self.assertGreaterEqual(
+                contrast_ratio(resolved['thumb_off'], resolved['track']), 3.0,
+                f'{theme} 关闭态滑块与轨道对比不足 3:1')
+            self.assertGreaterEqual(
+                contrast_ratio(resolved['thumb_checked'], resolved['track_checked']), 3.0,
+                f'{theme} 开启态滑块与轨道对比不足 3:1')
+        self.assertIn('@media (forced-colors: active)', switch)
+        self.assertIn('forced-color-adjust: none', switch)
+        self.assertIn('background: Highlight;', switch)
+        self.assertIn('background: HighlightText;', switch)
+
+    def test_form_change_contract_matches_renderer_payload(self) -> None:
+        """`change` 只要求 id/payload；可编辑字段变化时发 `{values: {[key]: value}}`。"""
+        content = read(SRC / 'core' / 'plugin-content.ts')
+        self.assertRegex(
+            content,
+            r"change\?:\s*Pick<\s*SchemaAction,\s*'id'\s*\|\s*'payload'\s*>",
+        )
+        renderer = read(SRC / 'components' / 'SchemaRenderer.vue')
+        self.assertIn('if (!field.change) return', renderer)
+        self.assertIn('fire(field.change, { values: { [field.key]: value } })', renderer)
+        for handler in (
+            '@input="setFieldText(field, $event)"',
+            '@input="setFieldNumber(field, $event)"',
+            '@change="setFieldText(field, $event)"',
+            '@change="setFieldChecked(field, $event)"',
+            '@update:model-value="setSwitchValue(field, $event)"',
+        ):
+            self.assertIn(handler, renderer)
+        self.assertIn('syncDirectory(field, true)', renderer)
+
+    def test_form_draft_is_preserved_across_blocks_resend(self) -> None:
+        """blocks 重发时保留用户草稿：初值未变保留、旧草稿回声保留、提交后接受插件值。
+
+        对应 S2 的 `manual-draft` 草稿：`work`/`overwrite` 的输入经 `change` 异步回写，
+        blocks 重发可能仍带旧草稿；用户连续输入时插件回写会滞后一到多个 blocks。
+        """
+        renderer = read(SRC / 'components' / 'SchemaRenderer.vue')
+        self.assertIn('const fieldBaseline = new Map', renderer)
+        self.assertIn('const dirtyFields = new Set', renderer)
+        self.assertRegex(renderer, r'const previous = fieldBaseline\.get\(field\.key\)')
+        self.assertRegex(renderer, r'const changed = previous !== undefined && previous !== incoming')
+        # 两个保留分支：初值没变；初值变了但带 change 的字段本地值仍不同（旧草稿回声）。
+        self.assertRegex(
+            renderer,
+            r'const keepLocal = dirty && \(\s*previous === incoming\s*'
+            r'\|\| \(changed && field\.change !== undefined && local !== incoming\)',
+        )
+        self.assertRegex(renderer, r'if \(keepLocal && local !== undefined\)')
+        self.assertRegex(renderer, r'fieldBaseline\.set\(field\.key, incoming\)')
+        # 输入即标脏；提交后清脏，使插件成功清空/失败保留的初值都按权威值接受。
+        self.assertRegex(
+            renderer,
+            r'function setFieldValue[\s\S]{0,200}?dirtyFields\.add\(field\.key\)',
+        )
+        self.assertRegex(
+            renderer,
+            r'if \(notify\) \{\s*dirtyFields\.add\(field\.key\)',
+        )
+        self.assertRegex(
+            renderer,
+            r'function submitForm[\s\S]{0,600}?if \(block\.submit\) \{\s*'
+            r'for \(const field of block\.fields \|\| \[\]\) dirtyFields\.delete\(field\.key\)',
+        )
+
+    def test_switch_field_renders_help_and_hint(self) -> None:
+        """switch 字段与其它字段一样渲染 help/hint，不能只挂在 label 分支里。"""
+        renderer = read(SRC / 'components' / 'SchemaRenderer.vue')
+        self.assertGreaterEqual(renderer.count('field.hint || field.help'), 2)
+        self.assertRegex(
+            renderer,
+            r"""<template v-if="field\.type === 'switch'">[\s\S]{0,500}?field\.hint \|\| field\.help""",
+        )
+
+    def test_settings_modal_switch_label_is_associated(self) -> None:
+        """设置弹窗的 switch 标签用 for 关联控件，禁用态标签与控件同步置灰。"""
+        settings = read(SRC / 'components' / 'PluginSettingsModal.vue')
+        self.assertRegex(
+            settings,
+            r"""<label[\s\S]{0,400}?:for="fieldId\(field\)"[\s\S]{0,120}?\{\{ field\.label \|\| field\.key \}\}""",
+        )
+        self.assertIn(':control-id="fieldId(field)"', settings)
+        self.assertIn('settings-switch-label--disabled', settings)
+        switch = read(SRC / 'components' / 'ShellSwitch.vue')
+        self.assertIn('controlId?: string', switch)
+        self.assertIn(':id="controlId || undefined"', switch)
+        self.assertIn(":class=\"{ 'is-disabled': disabled }\"", switch)
+        self.assertIn('.shell-switch.is-disabled .shell-switch-label', switch)
+
+    def test_settings_dialog_focus_first_field_includes_switch(self) -> None:
+        """只有 switch 字段的 settings_schema 打开时，初始焦点也要能落到开关上。"""
+        source = read(SRC / 'core' / 'use-dialog-focus.ts')
+        self.assertRegex(source, r"""focusFirstField\(\)[\s\S]{0,600}?button\[role="switch"\]""")
+
+    def test_row_block_and_inline_form_contracts(self) -> None:
+        """row 用 `schema-inline-row*` 避开列表行 `.schema-row`；row 内表单字段能被初始化。"""
+        renderer = read(SRC / 'components' / 'SchemaRenderer.vue')
+        self.assertIn("block.type === 'row'", renderer)
+        self.assertIn('class="schema-inline-row"', renderer)
+        self.assertIn('class="schema-inline-row-label"', renderer)
+        self.assertIn('class="schema-actions-label"', renderer)
+        self.assertRegex(renderer, r'if \(Array\.isArray\(block\.blocks\)\) walkBlocks')
+        self.assertIn('schema-form--inline', renderer)
+        page_css = read(SRC / 'styles' / 'plugin-page.css')
+        self.assertIn('.schema-inline-row-body > .schema-stack', page_css)
+        self.assertIn('.schema-form--inline', page_css)
 
     def test_secret_mask_matches_the_backend_contract(self) -> None:
         """掩码回传 = 不改动；前后端必须用同一个字面量，否则会被当成新值写入。"""

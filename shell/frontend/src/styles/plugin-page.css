@@ -810,6 +810,37 @@
   border-radius: 12px;
   background: var(--bg-surface);
 }
+/* 操作区的紧凑表单：去掉卡片，标签、输入、开关、提交按钮同一行；窄容器换行。 */
+.schema-form--inline {
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.schema-form-label { flex: 0 0 auto; font-size: 13px; color: var(--text-secondary); }
+.schema-form--inline .schema-form-section {
+  flex: 0 1 auto;
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  min-width: 0;
+  max-width: 100%;
+}
+.schema-form--inline .schema-form-section + .schema-form-section {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+.schema-form--inline .field { flex-direction: row; align-items: center; gap: 8px; }
+.schema-form--inline .field--text { flex: 0 1 320px; width: 320px; max-width: 100%; }
+.schema-form--inline .field--text input { width: 100%; min-width: 0; }
+.schema-form--inline .schema-actions { flex: 0 0 auto; }
+
 /* 目录字段：只读输入框 + 「选择…」。路径由系统对话框写入，避免手打错路径。 */
 .schema-directory { display: flex; align-items: center; gap: 8px; }
 .schema-directory input { flex: 1; min-width: 0; }
@@ -820,6 +851,16 @@
 }
 .schema-directory .btn { flex-shrink: 0; }
 .schema-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.schema-actions-label { flex: 0 0 auto; font-size: 13px; color: var(--text-secondary); }
+.schema-inline-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.schema-inline-row-label { flex: 0 0 auto; font-size: 13px; color: var(--text-secondary); }
+.schema-inline-row-body { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.schema-inline-row-body > .schema-stack {
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 /* 批量操作保留在内容底部：滚动时贴底，和旧页面的 footer 一致。 */
 .schema-actions--bulk-actions {
   position: sticky;

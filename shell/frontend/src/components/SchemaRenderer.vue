@@ -8,6 +8,7 @@
  */
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import Icon from './Icon.vue'
+import ShellSwitch from './ShellSwitch.vue'
 import type {
   SchemaAction,
   SchemaBlock,
@@ -34,6 +35,15 @@ const checked = ref<Record<string, boolean>>({})
 const formValues = ref<Record<string, string | number | boolean>>({})
 /** directory 字段的路径列表；multi 字段可有多行，提交时序列化为换行文本。 */
 const dirs = ref<Record<string, string[]>>({})
+/**
+ * 表单字段的草稿保护：`fieldBaseline` 记录上一次 blocks 给出的初值，
+ * `dirtyFields` 记录用户已经编辑过、尚未与插件回写值对齐的字段。
+ *
+ * blocks 重发很频繁（按钮动作、轮询），不能每次都用插件下发的初值覆盖用户输入：
+ * 用户刚敲下的字符可能还没随 `change` 动作回写到插件的草稿里，重发带来的仍是旧值。
+ */
+const fieldBaseline = new Map<string, string | number | boolean>()
+const dirtyFields = new Set<string>()
 /** 正在选择目录的字段 key；空串表示没有进行中的选择。 */
 const picking = ref('')
 const pickError = ref('')
@@ -151,8 +161,18 @@ function directoryText(rows: string[], multi: boolean): string {
   return multi ? paths.join('\n') : (paths[0] || '')
 }
 
-function syncDirectory(field: SchemaField): void {
-  formValues.value[field.key] = directoryText(dirs.value[field.key] || [''], !!field.multi)
+function notifyFieldChange(field: SchemaField, value: string | number | boolean): void {
+  if (!field.change) return
+  fire(field.change, { values: { [field.key]: value } })
+}
+
+function syncDirectory(field: SchemaField, notify = false): void {
+  const value = directoryText(dirs.value[field.key] || [''], !!field.multi)
+  formValues.value[field.key] = value
+  if (notify) {
+    dirtyFields.add(field.key)
+    notifyFieldChange(field, value)
+  }
 }
 
 function pickToken(field: SchemaField, index?: number): string {
@@ -177,32 +197,32 @@ function applyDirectoryPath(field: SchemaField, path: string, index?: number): v
   } else {
     rows.splice(0, rows.length, value)
   }
-  syncDirectory(field)
+  syncDirectory(field, true)
 }
 
 function setDirectoryPath(field: SchemaField, index: number, event: Event): void {
   const rows = dirs.value[field.key] || ['']
   rows[index] = (event.target as HTMLInputElement).value
-  syncDirectory(field)
+  syncDirectory(field, true)
 }
 
 function addDirectory(field: SchemaField): void {
   const rows = dirs.value[field.key] || ['']
   rows.push('')
-  syncDirectory(field)
+  syncDirectory(field, true)
 }
 
 function removeDirectory(field: SchemaField, index: number): void {
   const rows = dirs.value[field.key] || ['']
   if (rows.length <= 1) rows[0] = ''
   else rows.splice(index, 1)
-  syncDirectory(field)
+  syncDirectory(field, true)
 }
 
 /** 单行字段的清空：多行字段由每行的“移除”处理。 */
 function clearDirectory(field: SchemaField): void {
   dirs.value[field.key] = ['']
-  syncDirectory(field)
+  syncDirectory(field, true)
 }
 
 /** 打开壳内 FolderPicker；返回路径回填到当前行（多行字段按行号）。 */
@@ -265,6 +285,7 @@ function initState(): void {
   const nextChecked: Record<string, boolean> = {}
   const nextForm: Record<string, string | number | boolean> = {}
   const nextDirs: Record<string, string[]> = {}
+  const seen = new Set<string>()
   walkBlocks(props.blocks, (block) => {
     if (block.type === 'checkbox-list') {
       for (const group of block.groups || []) {
@@ -276,19 +297,55 @@ function initState(): void {
     if (block.type === 'form') {
       for (const field of block.fields || []) {
         const initial: unknown = field.value !== undefined ? field.value : field.default
+        let incoming: string | number | boolean | undefined
+        let incomingRows: string[] = []
         if (field.type === 'directory') {
-          const rows = directoryRows(initial, !!field.multi)
-          nextDirs[field.key] = rows
-          nextForm[field.key] = directoryText(rows, !!field.multi)
+          incomingRows = directoryRows(initial, !!field.multi)
+          incoming = directoryText(incomingRows, !!field.multi)
+        } else if (typeof initial === 'string' || typeof initial === 'number'
+            || typeof initial === 'boolean') {
+          incoming = initial
+        }
+        if (incoming === undefined) {
+          // 字段没有初值时维持既有行为（不写入 formValues）；但用户已改过且本地有值时不丢弃草稿。
+          const current: string | number | boolean | undefined = formValues.value[field.key]
+          if (dirtyFields.has(field.key) && current !== undefined) {
+            seen.add(field.key)
+            nextForm[field.key] = current
+          }
           continue
         }
-        if (typeof initial === 'string' || typeof initial === 'number'
-            || typeof initial === 'boolean') {
-          nextForm[field.key] = initial
+        seen.add(field.key)
+        const previous = fieldBaseline.get(field.key)
+        const dirty = dirtyFields.has(field.key)
+        const local: string | number | boolean | undefined = formValues.value[field.key]
+        const changed = previous !== undefined && previous !== incoming
+        // 初值没变：插件还没拿到（或没接受）用户的新输入，保留本地值。
+        // 初值变了但带 `change` 的字段本地值仍不同：blocks 里是尚未追上本次输入的旧草稿
+        // （换一次输入就重发一次 blocks 期间的最后几个字符），同样保留本地值；
+        // 等插件回写值与本地一致、或用户提交后插件清空草稿时再接受新值。
+        const keepLocal = dirty && (
+          previous === incoming
+          || (changed && field.change !== undefined && local !== incoming)
+        )
+        if (keepLocal && local !== undefined) {
+          nextForm[field.key] = local
+          if (field.type === 'directory') nextDirs[field.key] = dirs.value[field.key] || incomingRows
+        } else {
+          nextForm[field.key] = incoming
+          if (field.type === 'directory') nextDirs[field.key] = incomingRows
+          dirtyFields.delete(field.key)
         }
+        fieldBaseline.set(field.key, incoming)
       }
     }
   })
+  for (const key of Array.from(fieldBaseline.keys())) {
+    if (!seen.has(key)) fieldBaseline.delete(key)
+  }
+  for (const key of Array.from(dirtyFields)) {
+    if (!seen.has(key)) dirtyFields.delete(key)
+  }
   checked.value = nextChecked
   formValues.value = nextForm
   dirs.value = nextDirs
@@ -298,7 +355,7 @@ function initState(): void {
 
 watch(() => props.blocks, initState, { immediate: true, deep: true })
 
-function fire(action?: SchemaAction, payload?: unknown): void {
+function fire(action?: Pick<SchemaAction, 'id' | 'payload'>, payload?: unknown): void {
   if (!action) return
   emit('action', { action: action.id, payload: payload === undefined ? action.payload : payload })
 }
@@ -321,12 +378,40 @@ function submitForm(block: SchemaBlock): void {
   for (const field of block.fields || []) {
     if (field.type === 'directory') syncDirectory(field)
   }
+  // 提交后由插件决定字段的最终值：清掉 dirty，让紧随其后的 blocks 里
+  // 成功清空或失败保留的初值都按权威值接受。
+  if (block.submit) {
+    for (const field of block.fields || []) dirtyFields.delete(field.key)
+  }
   fire(block.submit, { values: { ...formValues.value } })
 }
 
-function setFieldText(key: string, event: Event): void {
-  const target = event.target as HTMLInputElement | HTMLTextAreaElement
-  formValues.value[key] = target.value
+function setFieldValue(field: SchemaField, value: string | number | boolean): void {
+  formValues.value[field.key] = value
+  dirtyFields.add(field.key)
+  notifyFieldChange(field, value)
+}
+
+function setSwitchValue(field: SchemaField, checked: boolean): void {
+  setFieldValue(field, checked)
+}
+
+function eventText(event: Event): string {
+  const target = event.target as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
+  return target.value
+}
+
+function setFieldText(field: SchemaField, event: Event): void {
+  setFieldValue(field, eventText(event))
+}
+
+function setFieldNumber(field: SchemaField, event: Event): void {
+  const value = Number(eventText(event))
+  setFieldValue(field, Number.isFinite(value) ? value : 0)
+}
+
+function setFieldChecked(field: SchemaField, event: Event): void {
+  setFieldValue(field, (event.target as HTMLInputElement).checked)
 }
 
 /** 缩略图点击后由 NativePanel 在壳文档里画遮罩预览，不引入 base.js 的灯箱。 */
@@ -492,6 +577,20 @@ function fieldGroups(block: SchemaBlock): FormFieldGroup[] {
         </div>
       </section>
 
+      <div v-else-if="block.type === 'row'" class="schema-inline-row">
+        <span v-if="block.label" class="schema-inline-row-label">{{ block.label }}</span>
+        <div class="schema-inline-row-body">
+          <SchemaRenderer
+            v-if="block.blocks && block.blocks.length"
+            :blocks="block.blocks"
+            :layout="layout"
+            nested
+            @action="forwardAction"
+            @preview="forwardPreview"
+          />
+        </div>
+      </div>
+
       <div
         v-else-if="block.type === 'banner'"
         class="schema-banner"
@@ -655,12 +754,28 @@ function fieldGroups(block: SchemaBlock): FormFieldGroup[] {
         </div>
       </div>
 
-      <form v-else-if="block.type === 'form'" class="schema-form" @submit.prevent="submitForm(block)">
+      <form v-else-if="block.type === 'form'"
+            class="schema-form"
+            :class="{ 'schema-form--inline': block.layout === 'inline' }"
+            @submit.prevent="submitForm(block)">
+        <span v-if="block.label" class="schema-form-label">{{ block.label }}</span>
         <fieldset v-for="group in fieldGroups(block)" :key="group.key" class="schema-form-section">
           <legend v-if="group.title" class="schema-form-section-title">{{ group.title }}</legend>
           <p v-if="group.description" class="schema-form-section-description">{{ group.description }}</p>
-          <label v-for="field in group.fields" :key="field.key" class="field">
-          <span>{{ field.label || field.key }}</span>
+          <template v-for="field in group.fields" :key="field.key">
+            <template v-if="field.type === 'switch'">
+              <ShellSwitch
+                :model-value="!!formValues[field.key]"
+                :label="field.label || field.key"
+                :disabled="!!field.disabled"
+                @update:model-value="setSwitchValue(field, $event)"
+              >
+                <template v-if="field.label">{{ field.label }}</template>
+              </ShellSwitch>
+              <span v-if="field.hint || field.help" class="field-help">{{ field.hint || field.help }}</span>
+            </template>
+            <label v-else class="field" :class="'field--' + (field.type || 'text')">
+              <span v-if="field.label">{{ field.label }}</span>
           <span v-if="field.type === 'directory'" class="schema-directory-list" style="display: flex; flex-direction: column; gap: 8px;">
             <span
               v-for="(path, index) in (dirs[field.key] || [''])"
@@ -725,15 +840,20 @@ function fieldGroups(block: SchemaBlock): FormFieldGroup[] {
           </div>
           <div v-else-if="field.type === 'range'" class="field-range">
             <input
-              v-model.number="formValues[field.key]"
+              :value="String(formValues[field.key] ?? '')"
               type="range"
               :min="field.min"
               :max="field.max"
               :step="field.step"
+              @input="setFieldNumber(field, $event)"
             >
             <span class="field-range-value">{{ formValues[field.key] }}</span>
           </div>
-          <select v-else-if="field.type === 'select'" v-model="formValues[field.key]">
+          <select
+            v-else-if="field.type === 'select'"
+            :value="String(formValues[field.key] ?? '')"
+            @change="setFieldText(field, $event)"
+          >
             <option
               v-for="option in field.options || []"
               :key="optionValue(option)"
@@ -746,32 +866,42 @@ function fieldGroups(block: SchemaBlock): FormFieldGroup[] {
             v-else-if="field.type === 'textarea'"
             :value="String(formValues[field.key] ?? '')"
             :placeholder="field.placeholder"
-            @input="setFieldText(field.key, $event)"
+            @input="setFieldText(field, $event)"
           ></textarea>
           <input
             v-else-if="field.type === 'checkbox'"
-            v-model="formValues[field.key]"
+            :checked="!!formValues[field.key]"
             type="checkbox"
+            @change="setFieldChecked(field, $event)"
           >
           <input
             v-else
-            v-model="formValues[field.key]"
+            :value="String(formValues[field.key] ?? '')"
             :type="field.type === 'number' ? 'number' : (field.secret ? 'password' : 'text')"
             :min="field.min"
             :max="field.max"
             :step="field.step"
             :placeholder="field.placeholder"
+            @input="setFieldText(field, $event)"
           >
           <span v-if="field.hint || field.help" class="field-help">{{ field.hint || field.help }}</span>
-          </label>
+            </label>
+          </template>
         </fieldset>
         <p v-if="pickError" class="schema-text schema-danger" role="alert">{{ pickError }}</p>
         <div v-if="block.submit" class="schema-actions">
-          <button type="submit" class="btn btn-primary">{{ block.submit.label }}</button>
+          <button
+            type="submit"
+            :class="block.layout === 'inline' ? actionClass(block.submit) : 'btn btn-primary'"
+            :disabled="block.submit.disabled"
+          >{{ block.submit.label }}</button>
         </div>
       </form>
 
-      <div v-else-if="block.type === 'actions'" class="schema-actions" :class="'schema-actions--' + (block.id || 'none')">
+      <div v-else-if="block.type === 'actions'"
+           class="schema-actions"
+           :class="'schema-actions--' + (block.id || 'none')">
+        <span v-if="block.label" class="schema-actions-label">{{ block.label }}</span>
         <button
           v-for="action in block.actions || []"
           :key="action.id"

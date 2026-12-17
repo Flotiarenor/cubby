@@ -20,6 +20,7 @@ import { toastError, toastSuccess } from '../core/toast'
 import { useDialogFocus } from '../core/use-dialog-focus'
 import type { SchemaField, SchemaFieldOption } from '../core/plugin-content'
 import SettingsDirectoryField from './SettingsDirectoryField.vue'
+import ShellSwitch from './ShellSwitch.vue'
 import '../styles/settings-modal.css'
 
 const props = defineProps<{
@@ -206,7 +207,7 @@ function initDraft(fields: SchemaField[]): void {
       return
     }
     const value = currentValue(field)
-    if (field.type === 'checkbox') {
+    if (field.type === 'checkbox' || field.type === 'switch') {
       draft[field.key] = !!value
     } else if (field.type === 'number' || field.type === 'range') {
       const num = Number(value)
@@ -265,6 +266,10 @@ function setChecked(key: string, ev: Event): void {
   draft[key] = (ev.target as HTMLInputElement).checked
 }
 
+function setSwitchValue(key: string, checked: boolean): void {
+  draft[key] = checked
+}
+
 function infoValue(field: SchemaField): string {
   const value = currentValue(field)
   return value == null ? '' : String(value)
@@ -278,7 +283,7 @@ function comparableValue(field: SchemaField): string | number | boolean {
     const paths = normalizePaths(currentValue(field))
     return field.multi ? paths.join('\n') : (paths[0] || '')
   }
-  if (field.type === 'checkbox') return !!currentValue(field)
+  if (field.type === 'checkbox' || field.type === 'switch') return !!currentValue(field)
   if (field.type === 'number' || field.type === 'range') {
     const num = Number(currentValue(field))
     return Number.isFinite(num) ? num : 0
@@ -310,7 +315,7 @@ function collect(): Record<string, unknown> {
       if (value) out[field.key] = value
       return
     }
-    if (field.type === 'checkbox') {
+    if (field.type === 'checkbox' || field.type === 'switch') {
       const next = !!draft[field.key]
       if (next === comparableValue(field)) return
       out[field.key] = next
@@ -495,7 +500,26 @@ onMounted(async () => {
                   'settings-field--wide': field.type === 'directory' || field.type === 'textarea',
                 }"
               >
-            <template v-if="field.type === 'checkbox'">
+            <template v-if="field.type === 'switch'">
+              <label
+                class="field-label"
+                :class="{
+                  required: field.required,
+                  'settings-switch-label--disabled': !!field.disabled,
+                }"
+                :for="fieldId(field)"
+              >
+                {{ field.label || field.key }}
+              </label>
+              <ShellSwitch
+                :model-value="!!draft[field.key]"
+                :label="field.label || field.key"
+                :disabled="!!field.disabled"
+                :control-id="fieldId(field)"
+                @update:model-value="setSwitchValue(field.key, $event)"
+              />
+            </template>
+            <template v-else-if="field.type === 'checkbox'">
               <input
                 :id="fieldId(field)"
                 type="checkbox"
@@ -606,3 +630,11 @@ onMounted(async () => {
     </section>
   </div>
 </template>
+
+<style scoped>
+/* switch 禁用时标签与控件同步置灰，避免看起来仍可点。 */
+.settings-modal .field-label.settings-switch-label--disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+</style>

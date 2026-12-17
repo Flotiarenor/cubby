@@ -87,7 +87,7 @@ export interface SchemaFieldCondition {
 export interface SchemaField {
   key: string
   label: string
-  type?: 'text' | 'number' | 'range' | 'select' | 'checkbox' | 'textarea' | 'directory' | 'info'
+  type?: 'text' | 'number' | 'range' | 'select' | 'checkbox' | 'textarea' | 'directory' | 'info' | 'switch'
   /** 可选分组键；同组字段渲染为一个 section。旧 schema 不写时保持扁平。 */
   section?: string
   /** 组的显示标题；缺省回退 section。 */
@@ -111,16 +111,24 @@ export interface SchemaField {
   min?: number
   max?: number
   step?: number
-  /** 凭据字段：不回显掩码，空值提交表示不覆盖。 */
+  /** 凭据字段：不回显掩码；提交掩码或省略该键表示不改动，提交空字符串表示清除。 */
   secret?: boolean
   /** 改动需要管理员主体；由插件后端判定，壳只展示/传递。 */
   admin_only?: boolean
+  /**
+   * 字段值变化后发送的动作：native form 的可编辑字段（文本、开关等）在输入或切换时
+   * 发出，payload 为 `{values: {[key]: value}}`。不需要按钮 label，故只取动作的
+   * `id` 与 `payload`。
+   */
+  change?: Pick<SchemaAction, 'id' | 'payload'>
   /** 不在设置弹窗中渲染（仍可提交历史值）。 */
   hidden?: boolean
   /** directory 字段是否允许保存多行路径。 */
   multi?: boolean
   /** 字段标签前的必填标记。 */
   required?: boolean
+  /** 禁用该字段的控件：native form 与设置弹窗的 switch 已消费。 */
+  disabled?: boolean
   /** directory 为空时的提示。 */
   emptyText?: string
   /** directory 是否只允许本机路径；当前壳的系统目录对话框天然只返回本机路径。 */
@@ -142,6 +150,7 @@ export interface SchemaBlock {
     | 'checkbox-list'
     | 'form'
     | 'actions'
+    | 'row'
     | 'progress'
     | 'empty'
     | 'image-grid'
@@ -153,6 +162,10 @@ export interface SchemaBlock {
   id?: string
   text?: string
   tone?: SchemaTone
+  /** `form` 的版式：缺省为卡片式竖排；`inline` 用于操作区的一行紧凑表单。 */
+  layout?: 'default' | 'inline'
+  /** `inline` 表单 / `actions` / `row` 左侧的短标签，例如「单张」「维护」「GIF」。 */
+  label?: string
   /**
    * `text` 块行首的语义色圆点（复用 `tone` 取值）。用于一行状态，
    * 例如「已连接 / 未配置 / 冷却中」；不给值时保持纯文字。

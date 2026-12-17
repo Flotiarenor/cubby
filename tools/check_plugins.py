@@ -44,7 +44,7 @@ RESERVED_ROUTES = {'/', '/settings'}
 # folder 是文档里曾出现过但从未实装的旧名，保留在允许列表里避免老插件被误判为错误；
 # info 是只读信息行（base.js 渲染成 .field-info，值由 get_settings() 给、不参与保存，
 # PluginBase.save_settings 也把它排除在可写键外）
-ALLOWED_SCHEMA_TYPES = {'text', 'number', 'range', 'select', 'checkbox', 'textarea',
+ALLOWED_SCHEMA_TYPES = {'text', 'number', 'range', 'select', 'checkbox', 'switch', 'textarea',
                         'directory', 'folder', 'info'}
 
 # ===== 设置 API 登记（"设置弹窗静默失效"的守卫）=====
