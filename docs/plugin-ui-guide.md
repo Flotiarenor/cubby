@@ -109,7 +109,7 @@ manifest 用 `frontend.chrome` 声明骨架；壳加载内容页时追加 `?cont
 ## Native 内容
 
 - 只提交结构化 blocks：`text` / `heading` / `stats` / `section` / `banner` / `code` / `confirm` / `kv` /
-  `table` / `list` / `cards` / `checkbox-list` / `form` / `actions` / `progress` / `empty` / `image-grid`。
+  `table` / `list` / `cards` / `checkbox-list` / `form` / `actions` / `row` / `progress` / `empty` / `image-grid`。
   字段定义在 `shell/frontend/src/core/plugin-content.ts`，`SchemaRenderer` 与 `NativePanel` 是唯一渲染方。
 
 ### 反馈分三档，按“用户要不要做决定”选，不按“是不是出错”选
@@ -160,7 +160,7 @@ manifest 用 `frontend.chrome` 声明骨架；壳加载内容页时追加 `?cont
 ## 可访问性与键盘
 
 - 所有可点击元素用 `button` / `a` / `input`，不要用 `div` 加 click。
-- 图标按钮有 `aria-label`；开关有 `aria-pressed`；进度有 `role="progressbar"` 与 `aria-valuenow`。
+- 图标按钮有 `aria-label`；开关用 `role="switch"` 与 `aria-checked`（`ShellSwitch`），顶栏/卡片式的双态切换可用 `aria-pressed`；进度有 `role="progressbar"` 与 `aria-valuenow`。
 - 弹窗 `role="dialog"` + `aria-modal="true"`；打开时焦点进入，Esc 关闭，关闭后焦点归还。
 - 键盘可达：Tab 顺序与视觉顺序一致；不要在 `keydown` 里吞掉 Esc/Tab。
 - 对比度至少 4.5:1（正文）与 3:1（大字/图标）；不要只用颜色区分选中/错误。

@@ -168,11 +168,14 @@ native 面板：
 | `kv` / `table` | 只读键值与表格 |
 | `list` / `cards` | 列表行与卡片；支持缩略图、徽标、动作 |
 | `checkbox-list` | 分组复选框文件列表（相册清理、批量选择） |
-| `form` | 设置表单；字段沿用设置 schema 的类型，字段可按 `section` 分组 |
+| `form` | 设置表单；字段沿用设置 schema 的类型，字段可按 `section` 分组；native 专用 `layout: 'inline'` 用于操作区紧凑行，可编辑字段可带 `change` 动作 |
 | `actions` | 动作组；`variant` 取 `default` / `primary` / `accent` / `danger` / `link`，`size: 'sm'` 压到小号档 |
+| `row` | 横向组合容器：左侧 `label`，右侧同排放子 blocks；`form` 与 `actions` 保持各自职责，操作区三行统一用它 |
 | `progress` | 长任务进度与取消；`indeterminate` 表示总数未知 |
 | `empty` | 空态与错误态；可带 `icon` |
 | `image-grid` | 只读图片网格 |
+
+`switch` 字段由 `shell/frontend/src/components/ShellSwitch.vue` 渲染；轨道尺寸、圆尺寸、行程、配色和动画集中在组件的 `--shell-switch-*` 自定义属性里，壳内其他页面需要同类开关时直接复用该组件，不要在调用方复制轨道与滑块样式。插件页面不直接 import Vue 组件：native `form` 与 `settings_schema` 里的 `type: 'switch'` 字段由壳渲染为这个组件。
 
 版式由 `cubby:schema` 的可选 `layout` 字段声明：`document` 把正文收窄到 960px 居中、组间 24px
 （`NativeExtension.create(...).render(blocks, toolbar, { layout: 'document' })`）；缺省 `default`
@@ -203,6 +206,8 @@ ready 重试、init、schema、action、error 与 pagehide 清理由客户端处
 | `min` / `max` / `step` | 设为控件属性；`min`/`max` 另由后端校验 | 同左 | 同左 |
 | `secret` | password；打开置空；勾选「清除已保存的凭据」提交空串（清除） | password；无清除控件 | 普通 text；掩码回填；清空输入框提交空串（清除） |
 | `admin_only` | 不置灰、不隐藏 | 不置灰、不隐藏 | 不置灰、不隐藏 |
+| `disabled` | 仅 `switch` 字段透传给 `ShellSwitch` | 仅 `switch` 字段透传给 `ShellSwitch` | 不消费 |
+| `change` | 不消费 | 可编辑字段值变化时发出的动作（payload `{values: {[key]: value}}`） | 不消费 |
 | `hidden` | 读取时过滤掉 | 不判断 | 跳过 |
 | `multi` / `emptyText` | `multi`、`emptyText` 使用 | `multi` 使用；`emptyText` 不使用 | `FolderPicker` 使用 |
 | `local_only` | `FolderPicker` 隐藏「网络位置」 | `FolderPicker` 隐藏「网络位置」 | `FolderPicker` 隐藏「网络位置」 |

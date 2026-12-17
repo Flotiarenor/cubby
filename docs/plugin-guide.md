@@ -1630,10 +1630,11 @@ class MyPlugin(PluginBase):
 | ---------------------------- | ---- | ----------------------------------------------------------------------------------------- |
 | `key`                      | 必填 | 设置键名                                                                                  |
 | `label`                    | 必填 | 设置面板显示名                                                                            |
-| `type`                     | 必填 | `text` / `number` / `range` / `select` / `checkbox` / `textarea` / `directory` / `info` |
+| `type`                     | 必填 | `text` / `number` / `range` / `select` / `checkbox` / `textarea` / `directory` / `info`；`switch` 由 native `form` 与 `PluginSettingsModal` 支持 |
 | `value`                    | 可选 | 字段初始值：`info` 的只读值、native `form` 初值；壳弹窗在 `get_settings` 未给该键时回退，内容页旧表单只对 `info` 使用 |
 | `default`                  | 可选 | 默认值（未保存过时使用）                                                                  |
 | `help` / `hint`            | 可选 | 字段说明；`hint` 是 native 侧别名，渲染时与 `help` 取一                                    |
+| `change`                   | 可选 | 仅 native `form`：可编辑字段（文本/开关等）值变化后发送的动作，payload 为 `{values: {[key]: value}}` |
 | `min` / `max`              | 可选 | number/range 的边界：同时设控件属性，并在 `save_settings` 写盘前校验                      |
 | `step`                     | 可选 | 只设前端控件步长；后端不校验                                                              |
 | `options`                  | 可选 | select 类型的选项列表                                                                     |
@@ -1643,6 +1644,7 @@ class MyPlugin(PluginBase):
 | `secret`                   | 可选 | `True` 表示**凭据类**设置项：对外掩码、设置文件受保护；空串清除（消费方差异见下）        |
 | `admin_only`               | 可选 | `True` 表示**改动该键需要管理员主体**；只由后端判定，前端不置灰/不隐藏                   |
 | `hidden`                   | 可选 | `True` 表示面板不渲染但键仍可写；壳弹窗与 `settings.js` 跳过，`SchemaRenderer` 不判断         |
+| `disabled`                 | 可选 | 仅 `switch` 字段透传禁用态（`ShellSwitch`），其余字段不消费                                  |
 | `required`                 | 可选 | 只给标签加必填样式，前端与后端都不做提交校验                                              |
 | `condition` / `save_target` | 可选 | 类型中的预留字段，当前没有消费方                                                          |
 
@@ -1652,11 +1654,13 @@ class MyPlugin(PluginBase):
 
 - `PluginSettingsModal`：支持 `min`/`max`/`step`、`secret`（password、打开置空、勾选
   「清除已保存的凭据」提交空串）、`hidden`（读取时过滤）、`directory`（壳内 `FolderPicker`）、
-  `multi`/`emptyText`/`local_only`、`required`（仅标签样式）、`info`；显示后端逐字段 `errors`
+  `multi`/`emptyText`/`local_only`、`required`（仅标签样式）、`info`、`switch`；显示后端逐字段 `errors`
   到对应输入框，`admin_only` 不置灰、不隐藏；不消费 `condition`、`save_target`。
 - `SchemaRenderer`（native `form`）：支持 `min`/`max`/`step`、`secret`（password；没有专用清除
   控件）、`directory`（自绘路径行 + `FolderPicker` 浏览/网络位置，`local_only` 隐藏「网络位置」）、
-  `multi`、`info`；不判断 `hidden`、`required`、`emptyText`、`admin_only`、`condition`、`save_target`。
+  `multi`、`info`、`switch`（`disabled` 与 `change` 字段属性：`switch` 透传到 `ShellSwitch`，设置了 `change` 的可编辑字段在值变化时发出 `{values: {[key]: value}}`）、`layout: 'inline'`；不判断 `hidden`、`required`、`emptyText`、`admin_only`、`condition`、`save_target`。
+  `switch` 的轨道、圆、行程、配色与动画统一由 `ShellSwitch.vue` 提供，调用方只传状态、标签与禁用态，值变化监听 `update:model-value`；`SchemaRenderer` 把 `field.change` 转成动作发出；需要换尺寸或配色的壳页面可覆盖组件的 `--shell-switch-*` 自定义属性。
+  `row` block 用 `label` + 子 `blocks` 把控件放在同一行；`form` 与 `actions` 保持各自职责，操作区的单张、维护与 GIF 行统一为 `row`（子块可以是单个 form、单个 actions，或 form + actions 组合）。
   `form` block 仍可用，但 `image-cleaner` / `pixiv-sync` 已不通过它渲染插件设置。
 - `settings.js` 的 `createSettingsForm`：支持 `min`/`max`/`step`、`directory`（`FolderPicker.createList`）/
   `multi`/`local_only`/`emptyText`、`hidden`、`required`（仅标签样式）、`info`；**没有 secret
