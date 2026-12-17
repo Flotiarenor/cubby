@@ -35,12 +35,13 @@ class AlbumTreeBuilder:
     """
 
     def __init__(self, paths: Any, entries: Any, settings: Any, naming: Any,
-                 books: Any = None) -> None:
+                 books: Any = None, labels: Any = None) -> None:
         self._paths = paths
         self._entries = entries
         self._settings = settings
         self._naming = naming
         self._books = books
+        self._labels = labels
 
     def build(self, dirs: dict, cache_dirs: dict
               ) -> Tuple[List[Dict], Dict, int, Dict[str, Any]]:
@@ -187,6 +188,9 @@ class AlbumTreeBuilder:
             entry['total_cover_mtime'] = cover_mtime
             albums.append({
                 'name': entry['name'],
+                # 展示标签：映射存在时取显示名，否则回退物理目录名；不写回条目缓存，
+                # 因此路径、封面与缩略图键全部保持物理形态
+                'display_name': self._label(entry['path'], entry['name']),
                 'path': entry['path'],
                 'parent': entry['parent'],
                 'image_count': total,
@@ -215,6 +219,12 @@ class AlbumTreeBuilder:
             })
 
         return albums, entries, changed, breakdown
+
+    def _label(self, rel_path: str, fallback: str) -> str:
+        """该目录的展示标签；没有注入映射组件时回退物理目录名。"""
+        if self._labels is None:
+            return fallback
+        return self._labels.label_for(rel_path, fallback)
 
     @staticmethod
     def _same_mtime(cached: Dict, mtime: float) -> bool:

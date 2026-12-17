@@ -84,6 +84,19 @@ Object.assign(ImageViewer.prototype, {
         return report;
     },
 
+    /**
+     * 重新可见时刷新：先无条件重取一次相册树，再按统一刷新的报告决定是否重载当前层。
+     *
+     * 目录显示名映射（`display_name`）与相册折叠配置只在后端改动，不产生统一刷新
+     * 引擎能报告的条目计数（`added` / `changed` / `removed` / `invalidated`）；只靠
+     * `_syncFreshness(true)` 时页面会一直停在旧作者名上。`list_albums` 有 TTL 缓存，
+     * 这是一次代价很小的本地请求，值得每次重新可见都取一次。
+     */
+    async _refreshOnShow() {
+        await this.loadAlbums();
+        return this._syncFreshness(true);
+    },
+
     /** 同步/校验发现了变化：重载相册树，图片视图则在当前层重取（目录或最近图片）。 */
     async _onFreshnessChanged() {
         await this.loadAlbums();

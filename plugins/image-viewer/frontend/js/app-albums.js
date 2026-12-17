@@ -100,7 +100,9 @@ Object.assign(ImageViewer.prototype, {
         }
         if (keyword) {
             albums = albums.filter(a =>
-                a.name.toLowerCase().includes(keyword) || a.path.toLowerCase().includes(keyword));
+                a.name.toLowerCase().includes(keyword)
+                || (a.display_name || '').toLowerCase().includes(keyword)
+                || a.path.toLowerCase().includes(keyword));
         }
 
         // 作者网格二次排序：只在生效 Pixiv 排序的页面应用（与设置页显示该组选项的
@@ -116,7 +118,7 @@ Object.assign(ImageViewer.prototype, {
         content.innerHTML = '';
 
         if (this.mode === 'children') {
-            this._chromeTitle = this.childParentPath.split('/').pop() || '未分类';
+            this._chromeTitle = this._albumLabelByPath(this.childParentPath);
             this._chromeSub = `${albums.length} 个子相册`;
         } else if (this.currentView === 'timeline') {
             this._chromeTitle = '时间线';
@@ -300,9 +302,23 @@ Object.assign(ImageViewer.prototype, {
         target.replaceChildren(fragment);
     },
 
+    /** 相册的展示标题：显示名映射存在时取 display_name，否则回退物理目录名。 */
+    _albumLabel(album) {
+        if (!album) return '';
+        return album.display_name || album.name || '';
+    },
+
+    /** 按路径取展示标题；相册不在当前列表里时用调用方给的兜底（缺省取路径末段）。 */
+    _albumLabelByPath(path, fallback) {
+        const album = (this.albums || []).find(a => a.path === path);
+        if (album) return this._albumLabel(album);
+        return fallback !== undefined ? fallback : (String(path || '').split('/').pop() || '未分类');
+    },
+
     /** 单张相册卡：结构/键盘激活/操作菜单/封面叠加都由 ContentUI.card 提供。 */
     _albumCard(album, opts, sets) {
         const sub = album.path ? album.path : '根目录 · 未分类';
+        const label = this._albumLabel(album);
         // 含子相册的目录显示递归总数（后端 readable），纯图片目录显示直接图片数
         const total = album.readable != null ? album.readable : album.image_count;
         const countText = album.has_children && total !== album.direct_count
@@ -334,10 +350,10 @@ Object.assign(ImageViewer.prototype, {
                 count: countText,
                 time: opts.showTime ? this._timeAgo(album.mtime) : undefined,
             },
-            title: album.name,
+            title: label,
             sub,
             data: { path: album.path },
-            ariaLabel: `${album.name}，${countText}`,
+            ariaLabel: `${label}，${countText}`,
             onActivate: () => this.openAlbum(album.path),
             actions: menuAction ? [menuAction] : undefined,
             actionsPlacement: menuAction ? 'top-right' : undefined,
@@ -366,7 +382,7 @@ Object.assign(ImageViewer.prototype, {
             label: '⋯',
             className: 'iv-album-menu',
             title: '相册设置',
-            ariaLabel: `相册设置：${album.name}`,
+            ariaLabel: `相册设置：${this._albumLabel(album)}`,
             data: { path: album.path },
             onClick: (event) => {
                 const btn = event.currentTarget;
@@ -577,7 +593,6 @@ Object.assign(ImageViewer.prototype, {
     _showFolder(path) {
         this._navSeq += 1;
         this._resetImageListState();
-        const album = this.albums.find(a => a.path === path);
         this.currentPath = path;
         this.currentPage = 1;
         this.mode = 'images';
@@ -589,7 +604,7 @@ Object.assign(ImageViewer.prototype, {
         // 可能还留着上一次的关键词，但过滤从这里重置（已知边界，见 AGENTS.md）。
         this.searchQuery = '';
         this._searchClear += 1;
-        this._chromeTitle = album ? album.name : (path.split('/').pop() || '未分类');
+        this._chromeTitle = this._albumLabelByPath(path);
         this._chromeSub = path || '根目录 · 未分类';
         document.getElementById('iv-albums').innerHTML = '';
         this._armViewReplayGuard();

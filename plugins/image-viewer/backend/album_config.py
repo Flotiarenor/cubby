@@ -24,6 +24,33 @@ _DEFAULTS: Dict[str, List[str]] = {
 }
 
 
+def _norm_key(value: Any) -> str:
+    return str(value or '').replace('\\', '/').strip('/')
+
+
+def _rename_pairs(renames: Any) -> Dict[str, str]:
+    """把 `{旧路径: 新路径}` 或 `[(旧, 新), ...]` 归一成非空映射。"""
+    pairs: Dict[str, str] = {}
+    items = renames.items() if isinstance(renames, dict) else (renames or [])
+    for old, new in items:
+        old_key, new_key = _norm_key(old), _norm_key(new)
+        if not old_key or not new_key or old_key == new_key:
+            continue
+        pairs[old_key] = new_key
+    return pairs
+
+
+def _remap_path(path: str, pairs: Dict[str, str]) -> str:
+    """把路径（含它的下级）按最长的旧前缀改到新路径；不匹配时原样返回。"""
+    best_old = ''
+    for old in pairs:
+        if (path == old or path.startswith(f'{old}/')) and len(old) > len(best_old):
+            best_old = old
+    if not best_old:
+        return path
+    return pairs[best_old] + path[len(best_old):]
+
+
 class AlbumConfig:
     """相册树的可见性配置与它的落盘。"""
 
@@ -45,6 +72,14 @@ class AlbumConfig:
         if not write_json(self._paths.album_config_file, self._data, indent=2,
                           create_parent=True):
             log.error('[ImageViewer] 保存相册配置失败: %s', self._paths.album_config_file)
+
+    def rebind(self) -> None:
+        """换根后重读新根缓存目录里的相册配置（由入口在根变更时调用）。
+
+        不重读的话，换根之后 `list_albums` / `get_album_config` / `_filterVisibleAlbums`
+        仍会用旧根那份折叠、提升、展开与「保留可见」标记。
+        """
+        self._data = self._load()
 
     @property
     def data(self) -> Dict[str, Any]:
@@ -121,11 +156,39 @@ class AlbumConfig:
                 if path != rel_path and not path.startswith(f'{rel_path}/')]
         self._write(visible_empty_dirs=kept)
 
+    def migrate_paths(self, renames: Any) -> bool:
+        """目录改名后把四个列表里旧路径（含下级）改到新路径；返回是否改动。
+
+        物理目录已被改名时，按旧路径保存的折叠 / 提升 / 展开 / 保留可见都会失效：
+        这里把旧路径（含 `旧目录/...` 的下级）换成新路径并去重排序后落盘。不匹配的
+        条目（其它目录）原样保留，所以不相关目录的配置不受影响。
+        """
+        pairs = _rename_pairs(renames)
+        if not pairs:
+            return False
+        updated = dict(self._data)
+        changed = False
+        for field in ('collapsed', 'promoted', 'expanded', 'visible_empty_dirs'):
+            before = [str(item) for item in (self._data.get(field) or [])]
+            after = sorted({_remap_path(item, pairs) for item in before})
+            if after != before:
+                updated[field] = after
+                changed = True
+        if not changed:
+            return False
+        self._data = updated
+        self.save()
+        return True
+
     def prune(self) -> bool:
         """清理已消失的「保留可见」标记，避免配置文件无限增长。
 
         返回是否真的做了清理：调用方据此决定是否丢弃相册索引缓存（标记影响的是前端
         的空目录过滤，与封面聚合无关，但仍让索引重来更简单）。
+
+        目录事实尚未被核对（`DirSnapshot.stale()`）时调用方不得调用本方法：磁盘上
+        暂时看不到的目录（改名窗口、外接盘未挂载）不等于用户删了它，按现状清理会把
+        标记永久删掉。守卫在 `AlbumIndex.list_albums` 的调用点。
         """
         marks = self.visible_marks()
         if not marks:

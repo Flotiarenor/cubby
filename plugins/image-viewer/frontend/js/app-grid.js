@@ -300,7 +300,7 @@ Object.assign(ImageViewer.prototype, {
             if (item.type === 'album') {
                 // 子文件夹直接用 p0 图片瓦片展示（不做文件夹卡片）
                 card.dataset.path = item.path;
-                const name = item.name;
+                const name = item.display_name || item.name;
                 const isContainer = item.image_count === 0 && item.has_children;
                 if (item.pending) card.classList.add('iv-tile-pending');
                 if (item.cover) {
@@ -514,7 +514,7 @@ Object.assign(ImageViewer.prototype, {
             if (img) {
                 const real = document.createElement('img');
                 real.className = 'iv-cover-img';
-                real.alt = item.name || '';
+                real.alt = item.display_name || item.name || '';
                 real.loading = 'lazy';
                 real.onerror = function () {
                     this.outerHTML = '<div class="iv-cover-fallback">'
@@ -555,6 +555,7 @@ Object.assign(ImageViewer.prototype, {
         this.currentItems.forEach((it, index) => {
             const haystack = [
                 it.name || '',
+                it.display_name || '',
                 it.path || '',
                 it.url ? it.url.split('/').pop() : ''
             ].join(' ').toLowerCase();

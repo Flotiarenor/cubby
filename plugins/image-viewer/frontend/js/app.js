@@ -253,6 +253,9 @@ class ImageViewer {
         this.navStack = [];
         this.scrollStack = [];
         this.showAlbums();
+        // 相册树可能已被附属插件改了显示名或折叠配置（native 面板关闭后不一定有
+        // 刷新报告，壳只重发当前视图）；每次真实导航都重取一次，`list_albums` 走 TTL 缓存。
+        this.loadAlbums();
     }
 
     /**
@@ -401,10 +404,11 @@ class ImageViewer {
             // `_syncFreshness(true)` 在"被去抖 / 引擎忙 / 没有变化"时不会重载，否则页面
             // 会停在"正在建立相册索引…"而没有任何出口。
             if (this.albumsWarming) this._scheduleWarmingRetry();
-            // 重新可见是用户切回本插件时唯一可靠的时机：同步一次当前作用域，报告里有
-            // 变化才重载（`_syncFreshness(true)`）。注册时若已可见，生命周期会立刻补一次
+            // 重新可见是用户切回本插件时唯一可靠的时机：重取相册树（附属插件推送的
+            // 显示名不产生刷新引擎的条目计数），再同步一次当前作用域，报告里有变化才
+            // 重载当前层（`_refreshOnShow`）。注册时若已可见，生命周期会立刻补一次
             // —— 那次就是首帧同步，所以 `init()` 不必再单独调。
-            this._syncFreshness(true);
+            this._refreshOnShow();
         });
         lifecycle.onDispose(() => {
             this._cancelSlideshow();

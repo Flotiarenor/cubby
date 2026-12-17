@@ -81,6 +81,7 @@ class PathLayout:
         self.meta_file = self.cache_dir / 'image_meta.json'
         self.album_cache_file = self.cache_dir / 'albums_index.json'
         self.album_config_file = self.cache_dir / 'albums_config.json'
+        self.dir_labels_file = self.cache_dir / 'dir_labels.json'
         self.thumb_dir.mkdir(parents=True, exist_ok=True)
         self.invalidate()
 

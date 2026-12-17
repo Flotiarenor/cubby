@@ -21,6 +21,7 @@ from shell.backend.plugin_base import PluginBase
 from shell.backend.plugin_utils import load_sibling
 
 _const = load_sibling(__file__, 'const', 'image_viewer')
+_inputs = load_sibling(__file__, 'inputs', 'image_viewer')
 _naming = load_sibling(__file__, 'naming', 'image_viewer')
 _paths = load_sibling(__file__, 'paths', 'image_viewer')
 _settings = load_sibling(__file__, 'settings', 'image_viewer')
@@ -29,6 +30,7 @@ _scanner = load_sibling(__file__, 'scanner', 'image_viewer')
 _entries = load_sibling(__file__, 'entries', 'image_viewer')
 _dirs = load_sibling(__file__, 'dirs', 'image_viewer')
 _album_config = load_sibling(__file__, 'album_config', 'image_viewer')
+_labels = load_sibling(__file__, 'labels', 'image_viewer')
 _albums = load_sibling(__file__, 'albums', 'image_viewer')
 _tree = load_sibling(__file__, 'tree', 'image_viewer')
 _books = load_sibling(__file__, 'books', 'image_viewer')
@@ -62,13 +64,16 @@ class ImageViewerPlugin(PluginBase):
         self.dirs_snapshot = _dirs.DirSnapshot(
             self.paths, lambda: self.freshness.engine())
         self.album_config = _album_config.AlbumConfig(self.paths, self._invalidate_albums)
+        self.dir_labels = _labels.DirectoryLabels(
+            self.paths, self.album_config, self._invalidate_albums)
         self.entries = _entries.DirEntryCache(
             self.paths, self.scanner, self.settings, self.naming)
         # 漫画书的边界由漫画阅读插件给（manifest 的 dependencies 声明这条联动）：
         # 组件只拿一个读取函数，插件不在 / 未配置时它返回 None，时间线整体退化成普通图片。
         self.books = _books.MangaBooks(self.paths, self._manga_root, extensions)
         self.album_tree = _tree.AlbumTreeBuilder(
-            self.paths, self.entries, self.settings, self.naming, self.books)
+            self.paths, self.entries, self.settings, self.naming, self.books,
+            self.dir_labels)
         self.albums = _albums.AlbumIndex(
             self.paths, self.dirs_snapshot, self.entries, self.album_config,
             limits, self.album_tree)
@@ -77,7 +82,7 @@ class ImageViewerPlugin(PluginBase):
             self.books)
         self.tiles = _tiles.AlbumTiles(
             self.paths, self.entries, self.settings, self.thumbs, self.naming,
-            extensions, limits)
+            extensions, limits, self.dir_labels)
         self.listing = _listing.Listing(
             self.paths, self.tiles, self.settings, self.thumbs,
             self.naming, extensions, limits)
@@ -124,41 +129,18 @@ class ImageViewerPlugin(PluginBase):
     # ===== 宿主协作者（组件通过闭包/端口拿到，不持有插件对象） =====
 
     def _manga_root(self) -> str | None:
-        """漫画根（来自漫画阅读插件 `manga-library` 的设置）；读不到时返回 None。
-
-        时间线按这根画出的边界把"一本书"合并成一张卡，因此它属于跨插件联动而不是本插件
-        的设置项：漫画插件不在、未配置或根目录不在本插件的图片根里时返回 None，调用方
-        退化成普通图片，不会用文件名去猜。`_resolved_config` 的 `manga_root` 预设供自检
-        与用例在不起插件的情况下指定同一根。
-        """
-        preset = self._resolved_config.get('manga_root')
-        if preset:
-            return str(preset)
-        dependency = self.get_dependency('manga-library')
-        if dependency is None:
-            return None
-        try:
-            settings = dependency.get_settings()
-        except Exception:
-            return None
-        root = settings.get('root_dir') if isinstance(settings, dict) else None
-        return str(root) if root else None
+        return _inputs.manga_root(self._resolved_config,
+                                  self.get_dependency('manga-library'))
 
     def _read_raw_settings(self) -> Dict[str, Any]:
-        """启动时预设 ∪ 当前设置文件（未脱敏、不含 schema 默认值，不能用 setting() 代替）。"""
-        data: Dict[str, Any] = {}
-        preset = self._resolved_config
-        if isinstance(preset, dict):
-            data.update(preset)
         store = self._settings_store
-        stored = store.get(self.name) if store is not None else None
-        if isinstance(stored, dict):
-            data.update(stored)
-        return data
+        return _inputs.raw_settings(
+            self._resolved_config, store.get(self.name) if store is not None else None)
 
-    def _invalidate_albums(self) -> None:
-        """派生数据失效的统一出口（设置写入、可见性变更）：两类都不改目录集合，不标脏。"""
-        self.albums.invalidate(keep_snapshot=True)
+    def _invalidate_albums(self, keep_snapshot: bool = True) -> None:
+        """派生数据失效的统一出口（设置写入、可见性变更、显示名刷新）。"""
+        self.albums.invalidate(keep_snapshot=keep_snapshot)
+        self.listing.clear_cache()
 
     # ===== 壳按名调用的钩子：名字与签名与迁移前完全一致 =====
 
@@ -193,6 +175,15 @@ class ImageViewerPlugin(PluginBase):
         """宿主侧派生数据失效入口（编排见 `freshness.FreshnessProvider.invalidate_derived`）。"""
         return self.freshness.invalidate_derived(reason, keep_snapshot, dirs)
 
+    def get_directory_labels(self) -> Dict[str, str]:
+        """附属插件读取当前的目录显示名映射（`{虚拟相对路径: 展示名}`）。"""
+        return self.dir_labels.get()
+
+    def apply_directory_labels(self, labels: Optional[Dict[str, str]] = None,
+                               renames: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+        """附属插件整份写入显示名映射，并可随目录改名迁移配置与标签键。"""
+        return self.dir_labels.apply(labels, renames)
+
     def freshness_spec(self) -> Dict[str, Any]:
         return self.freshness.spec()
 
@@ -207,6 +198,8 @@ class ImageViewerPlugin(PluginBase):
                     if rooted and new_dir and Path(str(new_dir)).is_dir()
                     else self.paths.root)
             self.paths.rebind(root)
+            self.dir_labels.rebind()
+            self.album_config.rebind()
             if rooted:
                 # 缓存/缩略图库/命名空间都挂在第一根下，换根后全部重来
                 self.thumbs.rebind()

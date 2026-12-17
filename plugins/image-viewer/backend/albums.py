@@ -167,7 +167,10 @@ class AlbumIndex:
                         'stale': self._snapshot.stale()}
             tick = mark('ttl_check', tick)
 
-            if self._config.prune():
+            # 目录事实未核实（换根、目录改名被标脏后还没同步）时不能按磁盘现状清理
+            # 「保留可见」标记：改名窗口里旧路径暂时不在磁盘上，外接盘未挂载也一样，
+            # 清理会把用户配置永久删掉。等下一趟核对完成再清。
+            if not self._snapshot.stale() and self._config.prune():
                 # 可见性标记被清理过 → 索引条目不可信，整份丢掉重扫
                 self._entries.clear()
             tick = mark('prune_marks', tick)

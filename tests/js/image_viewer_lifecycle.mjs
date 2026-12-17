@@ -256,7 +256,7 @@ console.log('场景 4：未注册生命周期运行时（旧壳）不得抛异�
     check('缺少 PluginLifecycle 时静默跳过（旧壳兼容）', ok);
 }
 
-console.log('场景 5：重新可见时按当前目录同步一次，有变化才重载');
+console.log('场景 5：重新可见时按当前目录同步一次，按报告重载当前视图（相册树每次重取）');
 {
     const env = loadImageViewer();
     const iv = new env.ImageViewer();
@@ -273,9 +273,13 @@ console.log('场景 5：重新可见时按当前目录同步一次，有变化�
     const reloads = [];
     iv.loadAlbums = async () => { reloads.push('albums'); };
     iv._reloadCurrentView = async () => { reloads.push('view'); };
+    const views = () => reloads.filter((name) => name === 'view').length;
+    const albumsCalled = () => reloads.filter((name) => name === 'albums').length;
 
     iv._bindPluginLifecycle();
-    // 注册时生命周期若已可见会立刻补一次（首帧同步），之后的"切回"才是本场景要测的
+    // 注册时生命周期若已可见会立刻补一次（首帧刷新），等它落定再测之后的"切回"
+    await tick();
+    reloads.length = 0;
     env.lifecycle.setVisible(false);
     env.freshness.reports.push({ action: 'sync', added: 2, changed: 0, removed: 0 });
     env.lifecycle.setVisible(true);
@@ -287,28 +291,34 @@ console.log('场景 5：重新可见时按当前目录同步一次，有变化�
     check('切回时用当前目录作 scope 同步一次',
         calls.length >= 2 && last[0] === 'image-viewer' && last[1] === 'albumA',
         `实际 ${JSON.stringify(calls)}`);
-    check('报告有变化 → 重载相册与当前视图',
-        reloads.join(',') === 'albums,view', `实际 ${JSON.stringify(reloads)}`);
+    check('报告有变化 → 重载当前视图（并重取相册树）',
+        views() === 1 && albumsCalled() >= 1,
+        `实际 ${JSON.stringify(reloads)}`);
     check('幻灯片续播保留（报告有变化不影响续播）', iv.slideshowTimer !== null);
     iv._stopSlideshow();
 
-    // 报告无变化（同步成功但零变更）：只同步、不重载
+    // 报告无变化（同步成功但零变更）：仍重取相册树（显示名变化不产生刷新报告），
+    // 但不重载当前视图
     reloads.length = 0;
     env.lifecycle.setVisible(false);
     env.freshness.reports.push({ action: 'sync', added: 0, changed: 0, removed: 0 });
     env.lifecycle.setVisible(true);
     await tick();
     await tick();
-    check('零变更的报告不触发重载', reloads.length === 0, `实际 ${JSON.stringify(reloads)}`);
+    check('零变更的报告只重取相册树、不重载当前视图',
+        views() === 0 && albumsCalled() === 1,
+        `实际 ${JSON.stringify(reloads)}`);
 
-    // skip（引擎忙 / 节流）：不重载
+    // skip（引擎忙 / 节流）：同样只重取相册树、不重载当前视图
     reloads.length = 0;
     env.lifecycle.setVisible(false);
     env.freshness.reports.push({ action: 'skip', reason: 'busy' });
     env.lifecycle.setVisible(true);
     await tick();
     await tick();
-    check('skip 不触发重载', reloads.length === 0, `实际 ${JSON.stringify(reloads)}`);
+    check('skip 同样只重取相册树、不重载当前视图',
+        views() === 0 && albumsCalled() === 1,
+        `实际 ${JSON.stringify(reloads)}`);
 }
 
 console.log(failures === 0 ? '\nimage-viewer 生命周期用例全部通过' : `\nimage-viewer 生命周期用例失败 ${failures} 项`);
