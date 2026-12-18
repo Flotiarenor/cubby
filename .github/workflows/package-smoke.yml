@@ -268,7 +268,7 @@ jobs:
               tail -5 /tmp/health.log 2>/dev/null || true
               exit 1
             fi
-            python3 /src/tools/debug/kernel_session.py --app-url http://127.0.0.1:18080
+            python3 /src/tools/debug/kernel_session.py --app-url http://127.0.0.1:18080 --app-expect-no-video-decoder
             echo "产物在 debian:12 里启动，/health 返回 200，应用侧 media_kernel_status 为 ready"
           '
 

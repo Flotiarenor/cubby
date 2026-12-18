@@ -37,10 +37,13 @@ extract_cover → extract_frame → 并发 → cancel → shutdown` 的顺序走
 
 `--app-url`
 -----------
-只轮询壳的 `/health`，就绪后 `POST /api/media-player__media_kernel_status`（请求头
-`X-Cubby-Token`，体 `{"kwargs": {"probe": true}}`），读取 `result.state` 并断言为
-`ready`。不负责启动壳。令牌缺省读 `<CUBBY_HOME>/.config/auth_token.txt`（未设
-`CUBBY_HOME` 时按开发模式读仓库根 `.config/auth_token.txt`）；可用 `--token-file` 覆盖。
+只传 `--app-url` 时可省略 `--bin`：不做协议会话，只做应用侧探针。只轮询壳的 `/health`，
+就绪后 `POST /api/media-player__media_kernel_status`（请求头 `X-Cubby-Token`，体
+`{"kwargs": {"probe": true}}`），读取 `result.state` 并断言为 `ready`，同时断言
+`result.capabilities.parsers.audio` 非空；再加 `--app-expect-no-video-decoder` 时另断言
+`result.capabilities.decoders.video_frame == []`（Linux `debian:12` 容器用）。不负责启动壳。
+令牌缺省读 `<CUBBY_HOME>/.config/auth_token.txt`（未设 `CUBBY_HOME` 时按开发模式读仓库根
+`.config/auth_token.txt`）；可用 `--token-file` 覆盖。
 
 退出码：0 全部通过；1 会话/断言失败；2 参数或环境问题（二进制/样本目录/令牌缺失）。
 
@@ -49,6 +52,8 @@ extract_cover → extract_frame → 并发 → cancel → shutdown` 的顺序走
     venv/Scripts/python.exe tools/debug/kernel_session.py --bin native/bin/windows-x86_64/cubby-kernel.exe --samples <样本目录> --no-generate --expect-frame
     # 没有可用解码器的平台：合成样本 + --expect-no-decoder
     venv/Scripts/python.exe tools/debug/kernel_session.py --bin native/bin/windows-x86_64/cubby-kernel.exe --samples <新目录> --expect-no-decoder
+    # 应用侧探针：壳已启动，只需 --app-url（Linux debian:12 容器另加 --app-expect-no-video-decoder）
+    venv/Scripts/python.exe tools/debug/kernel_session.py --app-url http://127.0.0.1:18090 --token-file <令牌文件>
 """
 
 from __future__ import annotations
@@ -1607,7 +1612,12 @@ def wait_for_health(base_url: str, timeout: float = HEALTH_TIMEOUT) -> None:
     raise EnvironmentProblem(f'{base_url}/health 未在 {timeout:.0f}s 内就绪：{last_error}')
 
 
-def run_app_smoke(app_url: str, token_file: Path) -> None:
+def run_app_smoke(
+    app_url: str,
+    token_file: Path,
+    *,
+    expect_no_video_decoder: bool = False,
+) -> None:
     if not token_file.is_file():
         raise EnvironmentProblem(f'令牌文件不存在: {token_file}（用 --token-file 指定，或设置 CUBBY_HOME）')
     token = token_file.read_text(encoding='utf-8').strip()
@@ -1643,6 +1653,27 @@ def run_app_smoke(app_url: str, token_file: Path) -> None:
         state == 'ready',
         f'media_kernel_status.result.state = {state!r}，期望 ready（确认 CUBBY_NATIVE_KERNEL 指向刚构建的内核，且内核未处于冷却 / 关闭）',
     )
+    capabilities = require_mapping(result.get('capabilities'), 'media_kernel_status.result.capabilities')
+    parsers = require_mapping(capabilities.get('parsers'), 'media_kernel_status.result.capabilities.parsers')
+    audio = require_list(parsers.get('audio'), 'media_kernel_status.result.capabilities.parsers.audio')
+    expect(
+        len(audio) > 0,
+        'media_kernel_status.result.capabilities.parsers.audio 为空（产物内核没有声明任何音频解析器）',
+    )
+    decoders = require_mapping(capabilities.get('decoders'), 'media_kernel_status.result.capabilities.decoders')
+    video_frame = require_list(
+        decoders.get('video_frame'),
+        'media_kernel_status.result.capabilities.decoders.video_frame',
+    )
+    if expect_no_video_decoder:
+        expect(
+            video_frame == [],
+            f'--app-expect-no-video-decoder 要求 decoders.video_frame 为空: {video_frame!r}',
+        )
+    print(
+        f'PASS  app: capabilities.parsers.audio = {len(audio)} 项，'
+        f'decoders.video_frame = {len(video_frame)} 项'
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1667,7 +1698,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description='用真实 cubby-kernel 二进制跑协议会话与样本断言；可选用 --app-url 调用壳的 media_kernel_status 诊断 API'
     )
-    parser.add_argument('--bin', required=True, help='内核二进制路径；相对路径先按仓库根、再按当前目录解析')
+    parser.add_argument('--bin', help='内核二进制路径；相对路径先按仓库根、再按当前目录解析；只做 --app-url 探针时可省略')
     parser.add_argument(
         '--samples',
         help='样本目录；不存在或缺少同名样本时生成合成样本，已有同名文件直接使用',
@@ -1687,30 +1718,47 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     )
     parser.add_argument(
         '--app-url',
-        help='壳的基地址（如 http://127.0.0.1:59401）；等 /health 后调用 media_kernel_status 并断言 state=ready，不启动壳',
+        help='壳的基地址（如 http://127.0.0.1:59401）；等 /health 后调用 media_kernel_status，断言 state=ready 与 parsers.audio 非空，不启动壳',
+    )
+    parser.add_argument(
+        '--app-expect-no-video-decoder',
+        action='store_true',
+        help='与 --app-url 同用：断言应用的 capabilities.decoders.video_frame 为空（Linux debian:12 容器用）',
     )
     parser.add_argument(
         '--token-file',
         help='X-Cubby-Token 来源文件；缺省 <CUBBY_HOME>/.config/auth_token.txt（未设 CUBBY_HOME 时用仓库根）',
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if not args.bin and not args.app_url:
+        parser.error('至少需要 --bin（协议会话）或 --app-url（应用侧探针）')
+    if not args.bin and (args.samples or args.no_generate or args.expect_frame or args.expect_no_decoder):
+        parser.error('--samples / --no-generate / --expect-frame / --expect-no-decoder 只能与 --bin 一起使用')
+    if args.app_expect_no_video_decoder and not args.app_url:
+        parser.error('--app-expect-no-video-decoder 只能与 --app-url 一起使用')
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
-        binary = resolve_binary(args.bin)
-        samples_dir, generated = prepare_samples(args.samples, bool(args.no_generate))
-        token_file = Path(args.token_file).expanduser() if args.token_file else default_token_file()
-        run_protocol_session(
-            binary,
-            samples_dir,
-            generated,
-            expect_frame=bool(args.expect_frame),
-            expect_no_decoder=bool(args.expect_no_decoder),
-        )
+        if args.bin:
+            binary = resolve_binary(args.bin)
+            samples_dir, generated = prepare_samples(args.samples, bool(args.no_generate))
+            run_protocol_session(
+                binary,
+                samples_dir,
+                generated,
+                expect_frame=bool(args.expect_frame),
+                expect_no_decoder=bool(args.expect_no_decoder),
+            )
         if args.app_url:
-            run_app_smoke(args.app_url, token_file)
+            token_file = Path(args.token_file).expanduser() if args.token_file else default_token_file()
+            run_app_smoke(
+                args.app_url,
+                token_file,
+                expect_no_video_decoder=bool(args.app_expect_no_video_decoder),
+            )
     except EnvironmentProblem as exc:
         print(f'FAIL  {exc}', file=sys.stderr)
         return 2
