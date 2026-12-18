@@ -21,16 +21,25 @@
 
 from __future__ import annotations
 
+import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from tools.check_packaging import _plugin_imports, _spec_common, check_hidden_imports
+from tools.check_packaging import (
+    _artifact_rels,
+    _copy_minimal_project,
+    _plugin_imports,
+    _spec_common,
+    check_collect_data_files,
+    check_hidden_imports,
+)
 
 
 class PluginImportScanTests(unittest.TestCase):
@@ -141,9 +150,7 @@ class PluginImportScanTests(unittest.TestCase):
 
     def test_collect_data_files_still_collects_tool_scripts(self):
         """tool/ 只是不参与运行期依赖判定，脚本本身仍要随包分发。"""
-        self._write('shell/frontend/dist/index.html', '<html></html>')
-        self._write('plugins/demo/manifest.json', '{}')
-        self._write('plugins/demo/backend/main.py', '# backend\n')
+        _copy_minimal_project(self.root)
         self._write('plugins/demo/tool/companion.py', '# 伴侣命令行工具\n')
 
         datas = _spec_common().collect_data_files(self.root)
@@ -164,6 +171,90 @@ class PluginImportScanTests(unittest.TestCase):
         for module in ('shell.backend.native_kernel', 'shell.backend.media_kernel'):
             with self.subTest(module=module):
                 self.assertIn(module, hidden)
+
+
+class CollectDataFilesPayloadTests(unittest.TestCase):
+    """collect_data_files 的产物契约：当前平台的原生内核 + 许可声明与许可文本。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.spec = _spec_common()
+
+    def test_native_kernel_and_licenses_are_collected_at_expected_targets(self):
+        _copy_minimal_project(self.root)
+        kernel_rel = self.spec.native_kernel_relative_path()
+
+        artifacts = _artifact_rels(self.spec.collect_data_files(self.root), self.root)
+
+        self.assertIn(kernel_rel, artifacts)
+        self.assertEqual(artifacts[kernel_rel], Path(kernel_rel).parent.as_posix())
+        self.assertEqual(artifacts['licenses/THIRD_PARTY_NOTICES.md'], 'licenses')
+        self.assertEqual(artifacts['licenses/README.md'], 'licenses')
+        self.assertEqual(artifacts['licenses/python/demo-1.0/LICENSE'], 'licenses/python/demo-1.0')
+        self.assertEqual(artifacts['licenses/rust/demo-0.1/LICENSE-MIT'], 'licenses/rust/demo-0.1')
+
+        expected = self.spec.artifact_required_paths(self.root)
+        self.assertEqual(expected[0], kernel_rel)
+        self.assertIn('licenses/THIRD_PARTY_NOTICES.md', expected)
+        for artifact in expected:
+            with self.subTest(artifact=artifact):
+                self.assertIn(artifact, artifacts)
+
+        native_bins = {rel for rel in artifacts if rel.startswith('native/bin/')}
+        self.assertEqual(native_bins, {kernel_rel}, '其它平台键的内核不能进包')
+        leaked = [rel for rel in artifacts if rel.startswith('native/target/')]
+        self.assertEqual(leaked, [], 'native/target/ 绝不进包')
+
+    def test_missing_items_fail_with_named_reason(self):
+        """每个负例只缺对应一项，其余（含内核与许可）齐全，报错文本要指向缺失项。"""
+        kernel_rel = self.spec.native_kernel_relative_path()
+        cases = [
+            ('shell/frontend/dist/index.html', '前端'),
+            ('plugins', '插件'),
+            (kernel_rel, '原生内核'),
+            ('THIRD_PARTY_NOTICES.md', '许可声明'),
+            ('licenses', '许可文本'),
+        ]
+        for rel, keyword in cases:
+            with self.subTest(rel=rel), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                _copy_minimal_project(root, kernel_rel)
+                victim = root / rel
+                if victim.is_dir():
+                    shutil.rmtree(victim)
+                else:
+                    victim.unlink()
+                with self.assertRaises(SystemExit) as ctx:
+                    self.spec.collect_data_files(root)
+                self.assertIn(keyword, str(ctx.exception))
+
+    def test_unsupported_platform_fails_collect(self):
+        _copy_minimal_project(self.root, 'native/bin/fake-key/cubby-kernel')
+        with (
+            mock.patch.object(self.spec, 'native_kernel_relative_path',
+                              side_effect=RuntimeError('不支持的原生内核平台: unknown')),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            self.spec.collect_data_files(self.root)
+        self.assertIn('原生内核', str(ctx.exception))
+        self.assertIn('不支持', str(ctx.exception))
+
+    def test_gate_helper_passes_on_minimal_project(self):
+        """门禁自身的正反例助手跑一遍应当零错误（助手与收集规则不能漂移）。"""
+        errors: list = []
+        check_collect_data_files(errors)
+        self.assertEqual(errors, [])
+
+    def test_kernel_path_uses_native_platform_mapping(self):
+        """内核相对路径来自 native_platform 的单一实现，不在 spec_common 复写映射。"""
+        from tools import check_build_tree
+
+        platform_module = check_build_tree._native_platform_module()
+        expected = platform_module.kernel_relative_path(platform_module.platform_key())
+        self.assertEqual(self.spec.native_kernel_relative_path(), expected)
+        self.assertEqual(check_build_tree.native_kernel_artifact(), expected)
 
 
 if __name__ == '__main__':   # pragma: no cover

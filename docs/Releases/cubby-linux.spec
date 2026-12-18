@@ -66,7 +66,8 @@ a = Analysis(
     [str(PROJECT_ROOT / 'main.py')],
     pathex=[],
     binaries=[],
-    # 通用收集规则 + 本平台的「只跑 HTTP 服务」启动器（放到可执行文件同目录）
+    # 通用收集规则（前端 + 插件 + 原生内核 + 许可文件）+ 本平台的「只跑 HTTP 服务」启动器
+    # （放到可执行文件同目录）
     datas=[*collect_data_files(PROJECT_ROOT), *web_only_launchers()],
     # 绑定只在构建环境装了 PyGObject 时才声明（容器里装了，Windows 构建机没有）
     hiddenimports=[*HIDDEN_IMPORTS, *gi_hidden_imports()],
