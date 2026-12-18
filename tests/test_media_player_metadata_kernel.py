@@ -573,7 +573,7 @@ class DiagnosticsAndGenerationTests(_MetadataKernelBase):
         self.assertTrue(old_cache.put(item.id, b'OLD', 'image/jpeg', Path(item.path)))
         self.assertTrue(old_cache.has(item.id, Path(item.path)))
 
-        self.assertEqual(scanner_module.COVER_GENERATION, 3)
+        self.assertEqual(scanner_module.COVER_GENERATION, 4)
         self.assertEqual(plugin.covers.cache.generation, scanner_module.COVER_GENERATION)
         refreshed = plugin.covers.get_thumb_data(item.id)
         self.assertIsNotNone(refreshed)

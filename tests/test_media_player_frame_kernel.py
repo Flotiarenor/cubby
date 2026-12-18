@@ -10,7 +10,7 @@
 - `FreshnessProvider.pass_end` 只在权威结论后、后台触发一次预热；非权威不触发；
   `shutdown()`/`on_unload` 置停止事件并有界等待；
 - 预热后 `/thumbs`（`CoverStore.get_thumb_data`）直接命中缓存且不经 `media_put_thumb`；
-- `COVER_GENERATION` 3 与旧 generation 行失效；并发 `/thumbs` + 假内核无死锁/错配，
+- `COVER_GENERATION` 4 与旧 generation 行失效；并发 `/thumbs` + 假内核无死锁/错配，
   大负载请求并发 ≤ 2；同键并发按 last-write-wins、不做事前 in-flight 合并。
 
 运行：
@@ -512,22 +512,22 @@ class PassEndWarmTests(_FrameKernelBase):
 class GenerationAndConcurrencyTests(_FrameKernelBase):
     def test_cover_generation_incremented_and_old_row_invalidated(self) -> None:
         self.assertEqual(scanner_module.INDEX_VERSION, 6)
-        self.assertEqual(scanner_module.COVER_GENERATION, 3)
+        self.assertEqual(scanner_module.COVER_GENERATION, 4)
         plugin = self._make_plugin()
         video = self._write_video('gen.mp4')
         item = self._item('gen', video)
         self._publish(plugin, item)
-        old_cache = ThumbCache(plugin.paths.thumb_db, generation=2)
-        self.assertTrue(old_cache.put(item.id, b'OLD-GEN-2', 'image/jpeg', video))
+        old_cache = ThumbCache(plugin.paths.thumb_db, generation=3)
+        self.assertTrue(old_cache.put(item.id, b'OLD-GEN-3', 'image/jpeg', video))
         self.assertTrue(old_cache.has(item.id, video))
-        self.assertEqual(plugin.covers.cache.generation, 3)
+        self.assertEqual(plugin.covers.cache.generation, 4)
         with _kernel_ready(), \
                 mock.patch.object(video_meta_module, 'probe_duration', return_value=None), \
                 mock.patch.object(media_kernel, 'extract_frame',
                                   return_value=KernelOutcome(
-                                      'ok', {'data': b'NEW-GEN-3', 'mime': 'image/jpeg'})):
+                                      'ok', {'data': b'NEW-GEN-4', 'mime': 'image/jpeg'})):
             refreshed = plugin.covers.get_thumb_data(item.id)
-        self.assertEqual(refreshed, (b'NEW-GEN-3', 'image/jpeg'))
+        self.assertEqual(refreshed, (b'NEW-GEN-4', 'image/jpeg'))
         self.assertFalse(old_cache.has(item.id, video), '旧 generation 行应自动失效')
         self.assertTrue(plugin.covers.cache.has(item.id, video))
 
