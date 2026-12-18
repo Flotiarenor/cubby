@@ -13,7 +13,13 @@ extract_cover → extract_frame → 并发 → cancel → shutdown` 的顺序走
   覆盖 S2a 的五种（`sample.wav`、`sample.mp3`、`sample.flac`、`sample.m4a`、`sample.mp4`）
   与 S2b 新增的 12 种（`sample.aac`、`sample.ogg`、`sample.opus`、`sample.wma`、
   `sample.ape`、`sample.wv`、`sample.mkv`、`sample.webm`、`sample.avi`、`sample.mov`、
-  `sample.flv`、`sample.wmv`），共 17 种；自写最小容器字节，不依赖 ffmpeg。
+  `sample.flv`、`sample.wmv`），共 17 种；合成样本是自写的最小容器字节，不依赖 ffmpeg。
+- **合成样本不是真实媒体**：合成 `sample.mp4` 只有容器壳，没有可解码的 H.264 视频流；
+  Windows 上平台解码器可用时 `extract_frame` 会返回 `frame_unavailable`，因此真实抽帧
+  验收必须先用 ffmpeg 生成真实 H.264 `sample.mp4`（其余 16 个可直接用合成样本补齐），
+  再用 `--no-generate --expect-frame` 断言。`--no-generate` 不生成样本，目录里必须已有
+  全部 17 个同名文件（已有文件即视为"真实/外部样本"，只校验字段形状、格式与容器；
+  生成时写入的合成样本才按内置期望值比对）。
 - `--no-generate`：不生成任何样本；目录里必须已有全部 17 个同名文件。真实解码样本由
   S5/S6 用 ffmpeg 生成同名文件后以 `--no-generate` 调用（ffmpeg 生成不了的格式可先不带
   `--no-generate` 跑一次补齐合成样本）。
@@ -25,8 +31,8 @@ extract_cover → extract_frame → 并发 → cancel → shutdown` 的顺序走
 
 断言开关
 --------
-- `--expect-no-decoder`：断言 `extract_frame` 返回 `decoder_unavailable`，且 capabilities 的 `decoders.video_frame` 为空数组。
-- `--expect-frame`：断言 `extract_frame` 抽帧成功（JPEG 头、宽度不超过 `max_width`、`mime` 为 `image/jpeg`、`seek` 在请求列表里、`decoder` 非空），且 `decoders.video_frame` 非空。
+- `--expect-no-decoder`：断言 `extract_frame` 返回 `decoder_unavailable`，且 capabilities 的 `decoders.video_frame` 为空数组。**只适用于没有可用解码器的平台**（非 Windows；S6 之前的 Linux）或空注册表测试；Windows 上平台解码器已实装，该断言不再成立，改用真实 H.264 样本 + `--expect-frame --no-generate`。
+- `--expect-frame`：断言 `extract_frame` 抽帧成功（JPEG 头、宽度不超过 `max_width`、`mime` 为 `image/jpeg`、`seek` 在请求列表里、`decoder` 非空），且 `decoders.video_frame` 非空；需要真实可解码的 `sample.mp4`。
 - 两个都不给：打印 `extract_frame` 的结果状态，不断言。
 
 `--app-url`
@@ -39,6 +45,9 @@ extract_cover → extract_frame → 并发 → cancel → shutdown` 的顺序走
 退出码：0 全部通过；1 会话/断言失败；2 参数或环境问题（二进制/样本目录/令牌缺失）。
 
 用法：
+    # Windows：真实 H.264 样本 + --expect-frame --no-generate（合成样本只用于解析字段）
+    venv/Scripts/python.exe tools/debug/kernel_session.py --bin native/bin/windows-x86_64/cubby-kernel.exe --samples <样本目录> --no-generate --expect-frame
+    # 没有可用解码器的平台：合成样本 + --expect-no-decoder
     venv/Scripts/python.exe tools/debug/kernel_session.py --bin native/bin/windows-x86_64/cubby-kernel.exe --samples <新目录> --expect-no-decoder
 """
 
@@ -1217,6 +1226,10 @@ def check_hello(hello: dict[str, Any], *, expect_frame: bool, expect_no_decoder:
     expect(_SEMVER.fullmatch(version) is not None, f'hello.version 不是 semver: {version!r}')
     platform_name = require_str(hello.get('platform'), 'hello.platform')
     expect(platform_name in SUPPORTED_PLATFORMS, f'hello.platform 不是受支持的平台键: {platform_name!r}')
+    if expect_no_decoder and platform_name == 'windows-x86_64':
+        raise SessionFailure(
+            '--expect-no-decoder 不再适用于 Windows（Media Foundation / Shell 缩略图解码器已实装）；'
+            '请用真实 H.264 样本 + --expect-frame --no-generate')
     methods = require_strings(hello.get('methods'), 'hello.methods')
     missing_methods = [method for method in REQUIRED_METHODS if method not in methods]
     expect(not missing_methods, f'hello.methods 缺少方法: {missing_methods}')
@@ -1662,14 +1675,15 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         '--no-generate',
         action='store_true',
-        help='不生成任何样本：目录里必须已有 sample.wav/sample.mp3/sample.flac/sample.m4a/sample.mp4',
+        help='不生成任何样本：目录里必须已有全部 17 个 sample.* 同名文件（真实/外部样本只校验字段形状）',
     )
     expect_group = parser.add_mutually_exclusive_group()
-    expect_group.add_argument('--expect-frame', action='store_true', help='断言 extract_frame 抽帧成功')
+    expect_group.add_argument('--expect-frame', action='store_true',
+                              help='断言 extract_frame 抽帧成功（需真实可解码的 sample.mp4；Windows 用这个）')
     expect_group.add_argument(
         '--expect-no-decoder',
         action='store_true',
-        help='断言 extract_frame 返回 decoder_unavailable 且 decoders.video_frame 为空',
+        help='断言 extract_frame 返回 decoder_unavailable 且 decoders.video_frame 为空（仅无解码器平台；Windows 不适用）',
     )
     parser.add_argument(
         '--app-url',

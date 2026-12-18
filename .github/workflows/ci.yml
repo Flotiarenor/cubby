@@ -329,6 +329,84 @@ jobs:
         working-directory: native
         run: cargo test --locked
 
+  kernel-e2e:
+    name: kernel-e2e（真实平台解码，${{ matrix.os }} / ${{ matrix.label }}）
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # S5 落 Windows 一条；S6 在此矩阵追加 Linux with-gstreamer / no-gstreamer 两条。
+        include:
+          - os: windows-latest
+            label: windows
+            target: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      # 工具链版本只有 native/rust-toolchain.toml 一处来源（channel 与 components），
+      # 与 native job 同一读法，不在 workflow 里抄第二份版本号。
+      - name: 读取固定的 Rust 工具链（native/rust-toolchain.toml）
+        id: rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - >> "$GITHUB_OUTPUT" <<'PY'
+          import tomllib
+          from pathlib import Path
+
+          toolchain = tomllib.loads(Path('native/rust-toolchain.toml').read_text(encoding='utf-8'))['toolchain']
+          print(f"channel={toolchain['channel']}")
+          print("components=" + " ".join(toolchain.get('components', [])))
+          PY
+
+      - name: 安装固定 Rust 工具链（channel 与 components 来自工具链文件）
+        run: |
+          rustup toolchain install ${{ steps.rust.outputs.channel }} --profile minimal
+          rustup component add --toolchain ${{ steps.rust.outputs.channel }} ${{ steps.rust.outputs.components }}
+
+      - name: 追加平台目标
+        run: rustup target add --toolchain ${{ steps.rust.outputs.channel }} ${{ matrix.target }}
+
+      # 与 native job 共用同一份 cargo 缓存（key 只跟 Cargo.lock 与工具链文件走）。
+      - name: 缓存 native/target
+        uses: actions/cache@v4
+        with:
+          path: |
+            native/target
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ runner.os }}-${{ hashFiles('native/Cargo.lock', 'native/rust-toolchain.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
+
+      - name: 构建内核（tools/build_native.py）
+        run: python tools/build_native.py
+
+      # 真实 H.264 MP4 由 ffmpeg 现场生成；其余格式由 kernel_session 的合成构造器补齐。
+      - name: 安装 ffmpeg（Windows runner）
+        run: choco install ffmpeg -y --no-progress
+
+      - name: 真实 H.264 样本与内核协议会话（Windows 平台解码）
+        shell: pwsh
+        run: |
+          $samples = Join-Path $env:RUNNER_TEMP 'cubby-kernel-e2e-samples'
+          New-Item -ItemType Directory -Force -Path $samples | Out-Null
+          ffmpeg -hide_banner -loglevel error -y -f lavfi -i "testsrc=duration=1.2:size=320x240:rate=10" -f lavfi -i "sine=frequency=440:duration=1.2" -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest (Join-Path $samples 'sample.mp4')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # 已有真实 sample.mp4 直接复用；其余 16 种补合成样本；本趟只校验字段形状。
+          python tools/debug/kernel_session.py --bin native/bin/windows-x86_64/cubby-kernel.exe --samples $samples
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # 真实 H.264 样本上断言抽帧成功（Windows：Media Foundation / Shell 缩略图）。
+          python tools/debug/kernel_session.py --bin native/bin/windows-x86_64/cubby-kernel.exe --samples $samples --no-generate --expect-frame
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
   test:
     name: test（${{ matrix.os }} / py${{ matrix.python }}）
     needs: changes

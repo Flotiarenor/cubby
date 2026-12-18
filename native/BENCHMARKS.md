@@ -89,13 +89,13 @@
 
 ## S5 Windows 抽帧与后台封面预热
 
-待填：由 S5 的 Windows 验收与基准补充。
+以下为 2026-12-18 在 Windows 11 开发机（x64 release 构建，ffmpeg N-124111）的实测；真实样本不入仓库，放在系统临时目录。原生解码器覆盖面与能力表见 [README.md](README.md) 的「Windows 平台解码器（S5）」表。
 
-- 抽帧成功率与耗时（各容器 / 编码、`seeks` 依次尝试的实际命中位置）：
-- 与 ffmpeg 每 seek 30 秒口径的差异记录：
-- 内核进程基线内存与峰值、冷启动耗时：
-- 后台封面预热（顺序、并发固定为 1）的吞吐与失败不写缓存的核对：
-- Media Foundation / Shell 缩略图的能力表实测（哪些容器 / 编码真能出帧）：
+- 抽帧成功率与耗时（各容器 / 编码、`seeks` 依次尝试的实际命中位置）：真实 H.264 MP4 样本（320×240、1.2 秒、10 fps）用 `kernel_session.py --samples <目录> --no-generate --expect-frame` 验证，输出 `frame 320x240 seek=1.0 decoder=media_foundation bytes=32958`，退出码 0；该样本 `seeks=[10,3,1]` 依次尝试，10/3 秒超出 1.2 秒时长由 Media Foundation 取不到帧，命中的是 `seek=1.0`。同一样本直接发协议请求的对拍：`seek=1.0` 116.5 ms（含首次 Media Foundation 初始化）、`seek=0.12` 31.2 ms（均为 `media_foundation`）；越界的 `seek=10.0` 由 `media_foundation` 尝试后落到 `shell_thumbnail`（323.9 ms），`seek=3.0` 同理由 `shell_thumbnail` 返回（17.8 ms，结果里的 `seek` 是请求值、同文件多次 seek 为同一张代表帧）。MOV / AVI / WMV、MKV→`shell_thumbnail`、WebM VP9 `frame_unavailable`、FLV `decoder_unavailable` 的本机结果见 [README.md](README.md) 的实测表。17 种样本的完整会话（含 10 种音频解析、视频探测、内嵌封面、抽帧、并发、cancel、shutdown）本次 `--no-generate --expect-frame` 运行墙钟约 317 ms（含进程冷启动与 Python 客户端握手）。
+- 与 ffmpeg 每 seek 30 秒口径的差异记录：内核 `extract_frame` 是**整次调用 30 秒总预算、单 seek 10 秒上限**（客户端超时后发 `cancel`，内核在调用间与读取循环检查）；ffmpeg 通道 `video_ffmpeg.extract_frame` 的 `FRAME_TIMEOUT = 30` 是**每个 seek 各 30 秒**：时长已知只有 1 个 seek（最坏 30 秒），时长未知依次尝试 10/3/1 三个 seek（最坏 90 秒）。真实 H.264 样本上内核命中在 116.5 ms 内，未触发任何超时。
+- 内核进程基线内存与峰值、冷启动耗时：`KernelProcess.start()`（hello 握手完成）冷启动实测 28.4–94.2 ms（两次，受系统缓存影响）；只完成握手后 `WorkingSet64` 10,022,912–10,035,200 字节（约 9.6 MiB，`PeakWorkingSet64` 同值）；连续 3 次 Media Foundation 抽帧后 `WorkingSet64` 27,713,536 字节（约 26.4 MiB）、`PeakWorkingSet64` 36,716,544 字节（约 35.0 MiB，含 Media Foundation 解码缓冲）。`capabilities.decoders.video_frame` 实测为 `media_foundation`（`.mp4/.mov/.wmv/.avi`）与 `shell_thumbnail`（`.mp4/.mov/.wmv/.avi/.mkv/.webm`）两项。
+- 后台封面预热（顺序、并发固定为 1）的吞吐与失败不写缓存的核对：临时媒体根放 4 个真实 H.264 MP4（320×240、1.2 秒）+ 1 个内容损坏的 `broken.mp4`，模拟无 ffmpeg（`find_ffmpeg` 返回空）并设 `CUBBY_NATIVE_KERNEL` 指向真实内核二进制；一趟权威同步墙钟 133.6 ms 并在后台触发预热，预热线程实测 535.2 ms 顺序处理 5 个视频：`processed=5`、`warmed=4`、`failed=1`、`cancelled=false`、`skipped=false`；缓存行 4 个（143,360 字节），损坏文件失败后没有写行。预热完成后对 4 个成功条目调用 `/thumbs` 同一路径（`CoverStore.get_thumb_data`）全部命中缓存，成功条目没有再调用内核或生成器、也没有 `media_put_thumb` 回写；损坏条目按失败不缓存语义在请求时重试一次、仍不写行（整批 5 个视频在预热阶段与随后的 `/thumbs` 阶段合计调用 `extract_frame` 6 次：4 个成功各 1 次，损坏条目 2 次）。单元测试覆盖顺序执行（峰值并发 1）、`limit`、`stop_event`、权威 `pass_end` 单飞触发与非权威不触发、关闭有界等待、并发 `/thumbs` 8 路 + 假内核挂起时大负载请求并发 ≤2、同键 last-write-wins。
+- Media Foundation / Shell 缩略图的能力表实测（哪些容器 / 编码真能出帧）：见 [README.md](README.md) 的「Windows 平台解码器（S5）」实测表；本次真实 H.264 MP4 命中 `media_foundation`，越界 seek 时按能力表回落到 `shell_thumbnail`，两项均出现在真实二进制的 `capabilities.decoders.video_frame`。
 
 ## S8 对拍、基准与移除 mutagen
 

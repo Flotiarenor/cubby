@@ -21,6 +21,7 @@
 | 类型检查（测试） | `python -m pyright tests` | **本地按需**；仍是基线，不进 CI（见 §6） |
 | 单元测试 | `python tools/plugin_ci.py --core` + `--plugin <name>` | **failures=0 / errors=0**（硬门禁；CI 按插件矩阵拆分，见 §2；本地仍可跑全量 `unittest discover`） |
 | 浏览器冒烟（壳交互） | `python tools/shell_e2e_smoke.py` | **14 条用例通过 / 0 跳过**（硬门禁；CI 的 `shell-e2e` job 跑同一条：真实壳 + 无头 Chrome，跑壳整体链路（导航渲染 / iframe 挂载 / 生命周期通知 / 控制台错误）与分隔条（侧栏拖动逐帧跟随 / 落盘 / 把手占位）两条用例。缺 selenium / Chrome / 已构建的 `shell/frontend/dist`、有用例被跳过、用例数少于预期，一律以非 0 退出 —— 跳过不算通过。其余 7 个 `*_e2e.py` 不进 CI） |
+| 原生内核真实解码（Windows） | `python tools/debug/kernel_session.py --bin native/bin/windows-x86_64/cubby-kernel.exe --samples <真实 H.264 样本目录> --no-generate --expect-frame` | 本地按真实样本手动跑；CI 的 `kernel-e2e` job（Windows）装固定 Rust + ffmpeg 后跑同一断言（合成 `sample.mp4` 不能验证解码，旧 `--expect-no-decoder` 在 Windows 不再适用） |
 | 运行时禁止 print | `python -m unittest tests.test_no_print_in_runtime` | 通过（硬门禁） |
 | 前端转义一致性 | `node tools/check_frontend_escape.cjs` | **OK**（硬门禁） |
 | 前端依赖漏洞 | `python tools/check_npm_audit.py` | **OK**（硬门禁；脚本内固定官方 registry，见下） |
@@ -118,6 +119,7 @@ node tools/check_frontend_escape.cjs
 | `plugin` | windows + ubuntu，py3.15 | **每个插件一条 job**：`tools/plugin_ci.py --plugin <name>`；失败直接落到插件名 |
 | `frontend` | ubuntu | 转义门禁 + `npm ci` + `vue-tsc --noEmit` + `vite build` |
 | `shell-e2e` | ubuntu | 真实浏览器冒烟：构建前端后跑 `tools/shell_e2e_smoke.py`（真实壳 + 无头 Chrome，壳整体链路 + 分隔条，共 14 条用例）；缺环境或有用例被跳过都判失败 |
+| `kernel-e2e` | windows | 真实平台解码（S5 Windows 一条；S6 追加 Linux with-gstreamer / no-gstreamer 两条）：按 `native/rust-toolchain.toml` 装固定 Rust，`tools/build_native.py` 构建内核，`choco install ffmpeg` 装 ffmpeg，ffmpeg 现场生成短 H.264 `sample.mp4`（其余 16 种由 `kernel_session.py` 合成构造补齐），跑 `tools/debug/kernel_session.py --bin native/bin/windows-x86_64/cubby-kernel.exe --samples <目录> --no-generate --expect-frame`；断言失败即 job 失败，不使用跳过。`package` 的 `needs` 不纳入本 job |
 | `package` | windows + ubuntu | 真实跑 PyInstaller + 校验产物内容；**只在 push `main` / 手动触发时跑**（日常 push 由 `package-smoke` 按路径兜底，产物仅作 artifact） |
 
 **真实浏览器门禁的依赖从哪来**（`shell-e2e`）：
@@ -160,7 +162,8 @@ node tools/check_frontend_escape.cjs
 代价：判定宁可多跑，不要少跑。
 
 **日常 push 实际跑的 job**：`changes` + `plugins` + `lint` + `typecheck` + `test`×4 +
-`plugin`×（插件数 × 2 平台，当前 8 个插件 = 16）+ `frontend` + `shell-e2e`。`package`×2 被 `if:`
+`plugin`×（插件数 × 2 平台，当前 8 个插件 = 16）+ `frontend` + `shell-e2e` + `kernel-e2e`×1。
+`package`×2 被 `if:`
 关在 push `main` / 手动触发上（被跳过的 job 仍会列在运行页面上显示 `skipped`，但不消耗
 runner）；打包路径相关的回归由 `package-smoke.yml` 按路径触发兜底，两者跑的是同一套
 spec + `check_build_tree.py` 产物校验。插件矩阵按插件拆分，失败日志只包含该插件的测试；
