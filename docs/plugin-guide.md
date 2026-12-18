@@ -239,6 +239,8 @@ torch / onnxruntime 等重依赖**不得**写在插件 `backend/main.py` 顶层 
 4. **部署**：`runtime` 实装后由 `deploy.ps1` / `setup-venv.ps1` 按 `runtime.requirements` 创建插件独立 venv（失败不阻塞主程序）；当前脚本里没有这段逻辑，实装前不要依赖它。
 5. **原型阶段**允许懒 import 兜底：首次调用时才 `import torch`，并把任务放进后台线程；正式版切独立环境。
 
+> **共享内核不是插件 runtime。** 壳自带一个原生内核 sidecar：`shell/backend/native_kernel.py` 持有进程，`shell/backend/media_kernel.py` 是插件可见的领域门面，媒体解析与平台抽帧共用同一份进程。它不走 `manifest.json` 的 `runtime`、不按插件建 venv、不经 `PluginBase.adapter_*`，也不由插件各自启动。插件需要内核能力时在函数内 `from shell.backend.media_kernel import ...`（完整点分路径，包在 `try/except ImportError` 中，导入失败按旧路径回退），不要直接 import `native_kernel`，也不要自起 sidecar 或 runtime 进程。`CUBBY_NATIVE_KERNEL` 只接受完整可执行文件路径或 `off`，只作诊断与测试覆盖，不提供用户可见设置；边界与规划见 `docs/core-direction.md` §3.5。
+
 ---
 
 ## 2.3 页面骨架、内容归属与 native 面板

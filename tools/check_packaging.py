@@ -242,6 +242,15 @@ def check_collect_data_files(errors: list) -> None:
 # 图片浏览与媒体播放器整个不出现，而构建日志全绿。同一类坑还有：HIDDEN_IMPORTS
 # 里写了某个包，但 requirements.txt 没声明 → 干净环境里装不出来，PyInstaller 只会
 # 打一条 warning 然后跳过（chardet 就是这样）。
+#
+# 口径（与 tests/test_no_print_in_runtime.py 的运行期范围一致）：
+#   - 只扫运行期会被加载的插件文件：plugins/<name>/tool/** 是交互式伴侣脚本，
+#     随包分发（collect_data_files 照常收集）但不参与这里的运行期依赖判定；
+#   - 插件后端写完整点分 import（from shell.backend.<module> import ...），并在
+#     try/except ImportError 中回退旧路径；from shell.backend import <name> 会被
+#     展开成 shell.backend.<name> 再判定，from shell.backend import * 无法得到确定
+#     模块名，出现即报错；
+#   - HIDDEN_IMPORTS 只登记运行期 import。
 _STDLIB = set(sys.stdlib_module_names)
 _NON_THIRD_PARTY_TOP = {'plugins', 'tools', 'tests', 'main'}
 
@@ -259,38 +268,74 @@ def _declared_distributions() -> set:
     return declared
 
 
-def _plugin_imports() -> dict:
-    """返回 {被 import 的模块全名: 出现位置}，已滤掉插件自己的本地模块。
+def _runtime_plugin_files(plugin_dir: Path) -> list[Path]:
+    """插件里运行期会被加载的 Python 文件：`plugins/<name>/tool/**` 是伴侣脚本，跳过。
+
+    伴侣命令行工具的交互提示就是产品本身，它不在插件后端的运行期加载链里，
+    因此不参与运行期依赖判定（collect_data_files 仍照常把它随包分发）。
+    """
+    files: list[Path] = []
+    for py in sorted(plugin_dir.rglob('*.py')):
+        rel = py.relative_to(plugin_dir)
+        if rel.parts and rel.parts[0] == 'tool':
+            continue
+        files.append(py)
+    return files
+
+
+def _plugin_imports(plugins_dir: Path | None = None) -> tuple[dict, list[str]]:
+    """返回（{被 import 的模块全名: 出现位置}, [扫描期错误]），已滤掉插件自己的本地模块。
+
+    `plugins_dir` 可传入（默认仓库 plugins/）：纯函数只按传入目录扫描，用例因此能用
+    临时插件树构造正反例。只扫运行期会被加载的文件（见 _runtime_plugin_files）。
+
+    import 形态：
+      - `import shell.backend.media_kernel` 与 `from shell.backend.media_kernel import ...`
+        都记录完整模块名 `shell.backend.media_kernel`；
+      - `from shell.backend import <name>` 按每个 alias 展开成 `shell.backend.<name>`；
+      - `from shell.backend import *` 得不到确定模块名，作为扫描错误返回。
 
     标准库**不**在这里滤掉：插件源码是作为数据文件随包分发的，PyInstaller 的静态
     分析看不到它们，因此"插件用到的标准库子模块到底进没进包"必须单独判
     （见 check_hidden_imports 的第三条规则）。
     """
     found: dict = {}
-    plugins_dir = PROJECT_ROOT / 'plugins'
+    scan_errors: list[str] = []
+    plugins_dir = PROJECT_ROOT / 'plugins' if plugins_dir is None else plugins_dir
     if not plugins_dir.is_dir():
-        return found
+        return found, scan_errors
+    base = plugins_dir.parent
     for plugin_dir in sorted(p for p in plugins_dir.iterdir() if p.is_dir()):
         local = {p.stem for p in plugin_dir.rglob('*.py')}
         local |= {p.name for p in plugin_dir.rglob('*') if p.is_dir()}
-        for py in sorted(plugin_dir.rglob('*.py')):
+        for py in _runtime_plugin_files(plugin_dir):
             try:
                 tree = ast.parse(py.read_text(encoding='utf-8'))
             except (SyntaxError, UnicodeDecodeError):
                 continue
-            rel = py.relative_to(PROJECT_ROOT)
+            rel = py.relative_to(base)
             for node in ast.walk(tree):
-                names: list = []
+                names: list[str] = []
                 if isinstance(node, ast.Import):
                     names = [a.name for a in node.names]
                 elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-                    names = [node.module]
+                    if node.module == 'shell.backend':
+                        for alias in node.names:
+                            if alias.name == '*':
+                                scan_errors.append(
+                                    f'{rel} 使用 `from shell.backend import *`：星号导入没有确定的模块名，'
+                                    f'无法登记到 HIDDEN_IMPORTS（改用完整点分 import）'
+                                )
+                            else:
+                                names.append(f'shell.backend.{alias.name}')
+                    else:
+                        names = [node.module]
                 for full in names:
                     top = full.split('.')[0]
                     if top in local or top in _NON_THIRD_PARTY_TOP:
                         continue
                     found.setdefault(full, rel)
-    return found
+    return found, scan_errors
 
 
 def _always_importable(mod: str) -> bool:
@@ -308,13 +353,19 @@ def _always_importable(mod: str) -> bool:
     return spec is not None and spec.origin in ('built-in', 'frozen')
 
 
-def check_hidden_imports(errors: list) -> None:
-    """插件用到的模块必须在 HIDDEN_IMPORTS 里，且提供它的包必须在 requirements.txt 里。"""
-    HIDDEN_IMPORTS = _spec_common().HIDDEN_IMPORTS
+def check_hidden_imports(errors: list, plugins_dir: Path | None = None,
+                         hidden_imports: list[str] | None = None) -> None:
+    """插件运行期用到的模块必须在 HIDDEN_IMPORTS 里，且提供它的包必须在 requirements.txt 里。
+
+    `plugins_dir` 与 `hidden_imports` 可注入：用例用临时插件树与自选的登记表验证判定，
+    默认读仓库 plugins/ 与 spec_common.HIDDEN_IMPORTS。
+    """
+    HIDDEN_IMPORTS = _spec_common().HIDDEN_IMPORTS if hidden_imports is None else hidden_imports
 
     hidden = set(HIDDEN_IMPORTS)
     hidden_top = {h.split('.')[0] for h in hidden}
-    imports = _plugin_imports()
+    imports, scan_errors = _plugin_imports(plugins_dir)
+    errors.extend(scan_errors)
 
     for mod, where in sorted(imports.items()):
         if not mod.startswith('shell.backend.'):

@@ -39,6 +39,7 @@ from shell.backend.file_dialog import pick_path
 from shell.backend.file_server import create_app
 from shell.backend.json_cache import write_json
 from shell.backend.media_catalog import list_subdirectories
+from shell.backend.native_kernel import shutdown_kernel
 from shell.backend.paths import (
     USER_DATA_DIR_ENV,
     get_config_dir,
@@ -1043,6 +1044,9 @@ def main():
     # atexit 必须在 load_all() 之前注册：插件 on_load() 里抛 SystemExit /
     # KeyboardInterrupt（Ctrl+C 打断启动）会穿透 load_all，此时若还没注册钩子，
     # 已加载插件就永远不会收到 on_unload —— SQLite/WAL 句柄与后台线程全部泄漏。
+    # 内核关闭最先注册、最后执行（LIFO）：先落盘页面路由、再停插件、最后停内核；
+    # 只此一处幂等兜底，shutdown_kernel 内部不重复注册。
+    atexit.register(shutdown_kernel)
     atexit.register(_unload_plugins, manager)
     # 「上次离开的页面」的退出兜底（浏览器访问与 --web-only 没有关窗事件）
     atexit.register(_commit_last_route)

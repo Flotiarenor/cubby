@@ -42,12 +42,14 @@ node tools/check_frontend_escape.cjs        # 前端属性注入转义一致性
 selenium / Chrome / 前端产物、有用例被跳过、用例数少于预期，一律以非 0 退出 —— 这类用例在
 `unittest` 里是条件跳过、退出码 0，跳过不等于验证过。CI 的 shell-e2e job 跑同一条。
 每个门禁为什么存在、什么时候必须跑，见 [tools/AGENTS.md](tools/AGENTS.md)。
+改 `native/**` 时另跑 `native/` 下的 cargo 三项（`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --locked`）与 `venv/Scripts/python.exe tools/build_native.py --check`，见 [native/AGENTS.md](native/AGENTS.md)。
 
 ## 按改动选读
 
 | 改动落在 | 先读 |
 | --- | --- |
 | `shell/backend/**` | [shell/backend/AGENTS.md](shell/backend/AGENTS.md) |
+| `native/**`（Rust 原生内核 sidecar） | [native/AGENTS.md](native/AGENTS.md)、[native/README.md](native/README.md) —— 改 `native/**` 时另跑 `native/` 下的 cargo 三项（`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --locked`）与 `venv/Scripts/python.exe tools/build_native.py --check` |
 | `shell/frontend/**`（含 `public/shell/**`） | [shell/frontend/AGENTS.md](shell/frontend/AGENTS.md) —— 改共享资源后必须 `npm --prefix shell/frontend run build`，否则改动不生效；改壳交互（导航 / iframe / 生命周期通知）后再跑 `venv/Scripts/python.exe tools/shell_e2e_smoke.py` |
 | `plugins/**` | [plugins/AGENTS.md](plugins/AGENTS.md)；单个插件内部另有 `plugins/<name>/AGENTS.md`（按 [docs/plugin-doc-spec.md](docs/plugin-doc-spec.md) 写）；改后端结构先读 [docs/plugin-backend-layout.md](docs/plugin-backend-layout.md) |
 | `docs/Releases/**`、`requirements*.txt`、`pyproject.toml`、`tools/check_packaging.py`、`tools/check_build_tree.py` | [docs/Releases/AGENTS.md](docs/Releases/AGENTS.md) —— 追加一次真实构建与 `check_build_tree.py` |

@@ -27,11 +27,21 @@ from pathlib import Path
 # ── 需要手动包含的隐藏模块 ──────────────────────────────────────────
 # 插件后端由运行时 importlib 动态加载，静态分析看不到这些依赖，必须显式声明。
 #
-# 规则：插件源码里出现的每一个 shell.backend.* 与第三方模块都要在这里有一份 ——
+# 规则：插件运行期源码里出现的每一个 shell.backend.* 与第三方模块都要在这里有一份 ——
 # 漏掉的表现是"装好后那个插件整个不出现"（运行时 ModuleNotFoundError），构建日志
 # 却是全绿的。真实事故：shell.backend.tasks / shell.backend.thumb_cache 漏在这里，
 # 只有 image-viewer 与 media-player 用它们，于是用户装完只剩漫画和文档两个插件。
 # tools/check_packaging.py 现在会把这条规则当作门禁检查。
+#
+# 三条口径：
+#   - 只登记**运行期** import：`plugins/<name>/tool/**` 是交互式伴侣脚本，collect_data_files
+#     照常把它随包分发，但它不在运行期加载，import 不在这里登记（与
+#     tests/test_no_print_in_runtime.py 的运行期范围一致）；
+#   - 插件后端使用完整点分 import（`from shell.backend.media_kernel import ...` 或
+#     `import shell.backend.media_kernel`），并包在 `try/except ImportError` 里回退旧路径；
+#     `from shell.backend import <name>` 会被门禁展开成 `shell.backend.<name>` 再判定，
+#     `from shell.backend import *` 无法得到确定模块名，门禁直接报错；
+#   - 主程序静态图之外的运行期 import（插件后端、函数内 import）都必须登记在这里。
 HIDDEN_IMPORTS = [
     'shell.backend.paths',
     'shell.backend.plugin_base',
@@ -52,6 +62,12 @@ HIDDEN_IMPORTS = [
     # 将来插件直接声明 FsSource 也要能 import
     'shell.backend.freshness',
     'shell.backend.file_server',
+    # ── 原生内核门面（S3）──
+    # 插件后端按完整点分路径 import media_kernel（try/except ImportError 回退旧路径），
+    # native_kernel 是壳侧唯一的进程管理器；两者都是运行期 import，主程序的静态图
+    # 看不到插件对它们的动态引用，必须显式登记。
+    'shell.backend.native_kernel',
+    'shell.backend.media_kernel',
     # ── group-mesh 协议内核（shell/groupmesh）──
     'shell.groupmesh',
     'shell.groupmesh.crypto_prims',
