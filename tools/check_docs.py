@@ -20,7 +20,7 @@ CSS 类名、DOM 的 `data-*` 属性、浏览器全局对象（`window.Icons`…
 1. 所有 AGENTS.md：Markdown 相对链接必须存在；围栏代码块里出现的路径必须存在；
    声明的额外作用域（EXTRA_SCOPE）必须存在。
 2. 除插件界面文档之外的 AGENTS.md（根、`shell/`、`tools/`、`tests/`、`docs/Releases/`、
-   `plugins/AGENTS.md`）：反引号里的名字、路径与短横线目录名必须存在。
+   `native/`、`plugins/AGENTS.md`）：反引号里的名字、路径与短横线目录名必须存在。
 
 插件侧的同名契约由 `tools/check_plugins.py` 在代码里校验（manifest 字段、前端资源、
 freshness 契约、UI 契约），不需要文档来兜。
@@ -36,6 +36,10 @@ freshness 契约、UI 契约），不需要文档来兜。
 默认是文档所在目录（递归）加上插件界面文档规则；只有当文档确实引用了目录之外的
 东西时，才在 EXTRA_SCOPE 里补一行 —— 每补一行都要写清"谁在那边"，否则这里会变成
 逃生舱。
+
+哪些目录不进扫描：SKIP_DIRS 按目录名剪枝（依赖、运行期数据、发布构建树），
+SKIP_PATHS 按相对扫描根的路径剪枝（如 `native/target` 这种只在一个位置出现的构建
+输出树）；两者的匹配基准都是扫描根，不认模块里的仓库根常量。
 
 用法：
     python tools/check_docs.py             # 扫全仓 AGENTS.md
@@ -66,10 +70,12 @@ for _stream in (sys.stdout, sys.stderr):
 # 被删掉的符号背书，"引用即存在"就退化成"某处出现过"。
 # .iss 是安装器的脚本（Inno Setup Pascal），里面的指令名（InfoBeforeFile 之类）与
 # Python/JS 的函数一样会被文档引用，因此也算代码。
-CODE_SUFFIXES = frozenset({'.py', '.js', '.mjs', '.cjs', '.ts', '.vue', '.json', '.css', '.sh', '.ps1', '.iss'})
+# .rs 是 native/ 原生内核的 Rust 源码：函数与常量同样会被 native/AGENTS.md 引用。
+CODE_SUFFIXES = frozenset({'.py', '.js', '.mjs', '.cjs', '.ts', '.vue', '.json', '.css', '.sh', '.ps1', '.iss', '.rs'})
 # 路径引用允许的后缀比上面宽：文档也会引用 .md / .toml / .yml / .spec，
 # 以及安装器脚本 .iss 与语言包 .isl（它们不是 Python/JS 那样的代码，但确实是仓库里的文件）。
-PATH_SUFFIXES = CODE_SUFFIXES | {'.md', '.toml', '.yml', '.yaml', '.txt', '.svg', '.spec', '.html', '.isl'}
+# .lock 收 `native/Cargo.lock` 这类锁定文件：按路径检查文件在不在，而不是当成符号名。
+PATH_SUFFIXES = CODE_SUFFIXES | {'.md', '.toml', '.yml', '.yaml', '.txt', '.svg', '.spec', '.html', '.isl', '.lock'}
 
 # 产物与运行期文件：本来就可能不在仓库里（`Cubby.zip` 在 .gitignore 中，
 # `*.db` 是运行期生成的，`Cubby.exe` 是打包产物），一律不当作"引用"。
@@ -89,6 +95,12 @@ SKIP_DIRS = frozenset({
     'Cubby', 'cubby',
 })
 
+# 按仓库相对路径（以扫描根为基准）整棵剪掉的目录：只对特定位置的生成物生效，因此不能
+# 放进 SKIP_DIRS —— 那里按目录名匹配，会把别处同名的目录一并排除。
+# `native/target` 是 cargo 的构建输出树：里面的源码与文档都是构建产物，既不能被扫描，
+# 也不能为 native/AGENTS.md 的名字引用背书。
+SKIP_PATHS = ('native/target',)
+
 # 生成物 / 运行期目录：文档引用它们是说明"产物落在哪"，不是"仓库里有这个文件"。
 GENERATED_PREFIXES = (
     'dist/', 'node_modules/', 'venv/', '.build', '.config/', 'data/', 'logs/',
@@ -96,6 +108,9 @@ GENERATED_PREFIXES = (
     # 前端构建产物：`shell/frontend/dist/` 只在 `npm run build` 之后存在，而 lint 与 docs
     # 两个 job 不构建前端 —— 文档引用它说的是"首页从哪来"，不是"仓库里有这个文件"。
     'shell/frontend/dist/',
+    # 原生内核的构建与打包产物：`native/target/`（cargo 输出）与 `native/bin/`
+    # （build_native.py 的复制目标）都在 .gitignore 里，干净检出里不存在。
+    'native/bin/', 'native/target/',
 )
 # 精确到某一份产物（不按前缀匹配）：`Cubby/` 是 PyInstaller 的输出树，
 # `docs/Releases/AGENTS.md` 的产物表按该目录内的相对路径写它，真跑过构建才有。
@@ -112,6 +127,8 @@ EXTRA_SCOPE: dict[str, tuple[str, ...]] = {
     'shell/frontend/AGENTS.md': ('shell/backend',),
     # RUNTIME_FIELD_READERS 是插件 manifest 字段的读取方登记处
     'plugins/AGENTS.md': ('tools/check_plugins.py',),
+    # native/AGENTS.md 引用壳侧平台键实现、构建脚本、发布 spec 与测试夹具（tests/harness 已含在 tests）
+    'native/AGENTS.md': ('shell/backend', 'tools', 'docs/Releases', 'tests'),
 }
 
 # 不是本仓库的符号，而是外部工具 / 外部约定的名字。每加一个都要写清它属于谁 ——
@@ -120,6 +137,8 @@ EXTERNAL_NAMES = frozenset({
     'git_commit',   # DSH 的提交工具，不在本仓库
     'main',         # 分支名（根文件「收尾」一节的分支约束）
     'develop',      # 同上
+    # Rust 工具链（native/ 的构建与检查命令），不是本仓库的符号
+    'cargo', 'rustc', 'rustup', 'rustfmt', 'clippy',
 })
 
 _INLINE_CODE = re.compile(r'`([^`\n]+)`')
@@ -145,16 +164,26 @@ class ScanResult(NamedTuple):
     refs: int
 
 
-def _walk(root: Path):
-    """按目录剪枝遍历：venv / node_modules 不进索引，也不拖慢扫描。"""
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
-        yield Path(dirpath), dirnames, filenames
+def _skipped_path(path: Path, scan_root: Path) -> bool:
+    """按扫描根为基准匹配仓库相对路径前缀（SKIP_PATHS），不依赖模块常量仓库根。"""
+    rel = Path(os.path.relpath(path, scan_root)).as_posix()
+    return any(rel == prefix or rel.startswith(prefix + '/') for prefix in SKIP_PATHS)
+
+
+def _walk(base: Path, scan_root: Path):
+    """按目录剪枝遍历：SKIP_DIRS 按目录名、SKIP_PATHS 按相对扫描根的路径剪枝。"""
+    for dirpath, dirnames, filenames in os.walk(base):
+        here = Path(dirpath)
+        dirnames[:] = sorted(
+            name for name in dirnames
+            if name not in SKIP_DIRS and not _skipped_path(here / name, scan_root)
+        )
+        yield here, dirnames, [name for name in filenames if not _skipped_path(here / name, scan_root)]
 
 
 def iter_docs(root: Path) -> list[Path]:
     docs: list[Path] = []
-    for dirpath, _dirnames, filenames in _walk(root):
+    for dirpath, _dirnames, filenames in _walk(root, root):
         if DOC_NAME in filenames:
             docs.append(dirpath / DOC_NAME)
     return sorted(docs)
@@ -164,7 +193,7 @@ def build_index(root: Path) -> Index:
     rel_paths: set[str] = set()
     by_name: dict[str, list[str]] = {}
     dir_names: set[str] = set()
-    for dirpath, dirnames, filenames in _walk(root):
+    for dirpath, dirnames, filenames in _walk(root, root):
         dir_names.update(dirnames)
         for name in filenames:
             rel = (Path(dirpath) / name).relative_to(root).as_posix()
@@ -208,11 +237,11 @@ def _scope_roots(doc_rel: str, root: Path) -> list[Path]:
     return unique
 
 
-def _code_files(scope: Path) -> list[Path]:
+def _code_files(scope: Path, scan_root: Path) -> list[Path]:
     if scope.is_file():
         return [scope] if scope.suffix in CODE_SUFFIXES else []
     files: list[Path] = []
-    for dirpath, _dirnames, filenames in _walk(scope):
+    for dirpath, _dirnames, filenames in _walk(scope, scan_root):
         for name in filenames:
             if Path(name).suffix in CODE_SUFFIXES:
                 files.append(Path(dirpath) / name)
@@ -226,7 +255,7 @@ def _scope_text(doc_rel: str, root: Path, cache: dict[str, tuple[str, int]]) -> 
     chunks: list[str] = []
     count = 0
     for scope in _scope_roots(doc_rel, root):
-        for path in _code_files(scope):
+        for path in _code_files(scope, root):
             try:
                 chunks.append(path.read_text(encoding='utf-8', errors='replace'))
             except OSError:

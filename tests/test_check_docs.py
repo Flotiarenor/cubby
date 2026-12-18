@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import sys
 import tempfile
 import unittest
@@ -25,7 +27,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from tools.check_docs import _is_generated, check_docs, scan
+from tools.check_docs import _code_files, _is_generated, check_docs, iter_docs, main, scan
 
 
 class CheckDocsGateTests(unittest.TestCase):
@@ -42,6 +44,11 @@ class CheckDocsGateTests(unittest.TestCase):
 
     def _errors(self) -> list:
         return check_docs(self.root)
+
+    def _native_scopes(self) -> None:
+        """native/AGENTS.md 的 EXTRA_SCOPE 指向四个目录：临时仓库里都要在，否则先报作用域不存在。"""
+        for scope in ('shell/backend', 'tools', 'docs/Releases', 'tests'):
+            (self.root / scope).mkdir(parents=True, exist_ok=True)
 
     # ---------- 仓库现状必须过 ----------
 
@@ -174,7 +181,8 @@ class CheckDocsGateTests(unittest.TestCase):
 
         否则同一条门禁在本机（构建过）通过、在 CI（没构建）红色 —— 它的价值反过来变成噪声。
         """
-        for token in ('shell/frontend/dist/index.html', 'Cubby/'):
+        for token in ('shell/frontend/dist/index.html', 'Cubby/',
+                      'native/target/release/cubby-kernel', 'native/bin/linux-x86_64/cubby-kernel'):
             with self.subTest(token=token):
                 self.assertTrue(_is_generated(token), token)
 
@@ -250,6 +258,127 @@ class CheckDocsGateTests(unittest.TestCase):
         errors = self._errors()
 
         self.assertEqual(len(errors), 2, errors)
+
+    # ---------- 原生内核（native/） ----------
+
+    def test_native_target_is_not_scanned_or_used_as_scope(self):
+        """native/target 是 cargo 构建输出：既不进 iter_docs，也不为名字引用背书。
+
+        只断言 iter_docs 会漏掉泄漏：真正给 native/AGENTS.md 找名字的是作用域扫描
+        （_code_files），它会从 native/ 递归进 target。两层都在临时根上钉住。
+        """
+        self._native_scopes()
+        self._write('native/AGENTS.md', '# native\n\n符号 `real_symbol` 与 `leaked_symbol`。\n')
+        self._write('native/core/src/lib.rs', 'pub fn real_symbol() {}\n')
+        self._write('native/target/x/y.rs', 'pub fn leaked_symbol() {}\n')
+        self._write('native/target/AGENTS.md', '# 构建产物里的文档\n\n`ghost_name`\n')
+
+        docs = iter_docs(self.root)
+
+        self.assertNotIn(self.root / 'native' / 'target' / 'AGENTS.md', docs)
+        self.assertIn(self.root / 'native' / 'AGENTS.md', docs)
+        self.assertEqual(_code_files(self.root / 'native', self.root),
+                         [self.root / 'native' / 'core' / 'src' / 'lib.rs'])
+
+        errors = self._errors()
+
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn('leaked_symbol', errors[0])
+
+    def test_skip_paths_only_match_relative_prefix(self):
+        """SKIP_PATHS 只按相对扫描根的路径前缀剪：别处的 target/ 目录照常扫描。"""
+        self._native_scopes()
+        self._write('native/AGENTS.md', '# native\n\n符号 `kept_symbol`。\n')
+        self._write('native/core/target/kept.rs', 'pub fn kept_symbol() {}\n')
+
+        self.assertEqual(self._errors(), [])
+
+    def test_rust_symbol_in_code_file_backs_reference(self):
+        """`.rs` 在 CODE_SUFFIXES 里：Rust 源码里的函数名能被 native/AGENTS.md 引用。"""
+        self._native_scopes()
+        self._write('native/AGENTS.md', '# native\n\n入口符号 `real_symbol`。\n')
+        self._write('native/core/src/lib.rs', 'pub fn real_symbol() {}\n')
+
+        self.assertEqual(self._errors(), [])
+
+    def test_native_generated_paths_are_not_reported(self):
+        """native/target/ 与 native/bin/ 都是构建产物：干净检出里不存在，引用它们不报错。"""
+        self._native_scopes()
+        self._write('native/AGENTS.md',
+                    '# native\n\n产物落在 `native/target/release/` 与 `native/bin/windows-x86_64/`。\n')
+
+        self.assertEqual(self._errors(), [])
+
+    def test_native_doc_scope_reaches_shell_backend_tools_releases_and_tests(self):
+        """EXTRA_SCOPE 让 native/AGENTS.md 引用四个作用域（tests/harness 含在 tests）里的名字。"""
+        self._write('native/AGENTS.md',
+                    '# native\n\n平台键取自 `platform_key`，构建入口是 `build_native`，'
+                    '发布收集是 `collect_data_files`，测试夹具是 `fake_kernel`。\n')
+        self._write('shell/backend/native_platform.py', 'def platform_key():\n    return "windows-x86_64"\n')
+        self._write('tools/build_native.py', 'def build_native():\n    return 0\n')
+        self._write('docs/Releases/spec_common.py', 'def collect_data_files():\n    return []\n')
+        self._write('tests/harness/fake_kernel.py', 'class fake_kernel:\n    pass\n')
+
+        self.assertEqual(self._errors(), [])
+
+    def test_bare_hyphenated_binary_name_is_checked_as_directory(self):
+        """短横线名在散文里按目录名检查：干净检出里没有同名目录，就报缺失。"""
+        self._native_scopes()
+        self._write('native/AGENTS.md', '# native\n\n可执行文件是 `cubby-kernel`。\n')
+
+        errors = self._errors()
+
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn('cubby-kernel', errors[0])
+
+    def test_hyphenated_binary_name_passes_in_fenced_or_path_form(self):
+        """包名 / 二进制名只写在围栏命令或路径形态里（如 native/bin/<platform-key>/cubby-kernel）。"""
+        self._native_scopes()
+        self._write('native/AGENTS.md',
+                    '# native\n\n```bash\ncargo run --bin cubby-kernel -- --version\n```\n\n'
+                    '产物是 `native/bin/<platform-key>/cubby-kernel`。\n')
+
+        self.assertEqual(self._errors(), [])
+
+    def test_missing_rust_symbol_and_path_are_reported(self):
+        """不存在的 Rust 符号与 .rs 路径仍然要报 —— 适配不能把判据整体放松。"""
+        self._native_scopes()
+        self._write('native/AGENTS.md',
+                    '# native\n\n符号 `ghost_rust_symbol`、路径 `native/core/src/gone.rs`。\n')
+        self._write('native/core/src/lib.rs', 'pub fn real_symbol() {}\n')
+
+        errors = self._errors()
+
+        self.assertEqual(len(errors), 2, errors)
+        self.assertTrue(any('ghost_rust_symbol' in error for error in errors), errors)
+        self.assertTrue(any('native/core/src/gone.rs' in error for error in errors), errors)
+
+    def test_cargo_lockfile_is_checked_as_path(self):
+        """`Cargo.lock` 按路径检查文件在不在，而不是当符号名去代码里搜。"""
+        self._native_scopes()
+        self._write('native/AGENTS.md', '# native\n\n锁定文件 `Cargo.lock` 入库。\n')
+        self._write('native/Cargo.lock', '# lockfile\n')
+
+        self.assertEqual(self._errors(), [])
+
+    def test_main_with_root_flag_scans_temp_repo(self):
+        """`--root` 指定的根就是 SKIP_PATHS 的基准：临时仓库里 native/target 同样不被扫。"""
+        self._native_scopes()
+        self._write('native/AGENTS.md', '# native\n\n`real_symbol`。\n')
+        self._write('native/core/src/lib.rs', 'pub fn real_symbol() {}\n')
+        self._write('native/target/x/y.rs', 'pub fn leaked_symbol() {}\n')
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = main(['--root', str(self.root)])
+        self.assertEqual(code, 0, out.getvalue())
+
+        self._write('native/AGENTS.md', '# native\n\n`leaked_symbol`。\n')
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = main(['--root', str(self.root)])
+        self.assertEqual(code, 1)
+        self.assertIn('leaked_symbol', err.getvalue())
 
     # ---------- 作用域本身 ----------
 

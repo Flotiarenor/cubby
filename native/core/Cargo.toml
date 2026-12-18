@@ -1,0 +1,13 @@
+[package]
+name = "cubby-kernel-core"
+description = "Cubby 原生内核的解析、能力表与抽帧公共路径（库形态，供 sidecar 与后续移动端复用）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true

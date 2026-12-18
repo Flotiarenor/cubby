@@ -1,0 +1,243 @@
+//! 冻结的视频抽帧解码器 trait 与注册表。
+//!
+//! S2a/S2b 不注册任何解码器：`decoders.video_frame` 为空数组，`extract_frame` 在参数校验
+//! 通过后返回 `decoder_unavailable`。S5 的 Windows 解码器与 S6 的 Linux 解码器各自
+//! 实现 [`VideoDecoder`]：探测可用性、声明容器、按 seek 产出 RGB8 原始帧，并在内部
+//! 用 [`DecodeContext::check_interrupt`] 处理取消与单 seek 时间检查点。缩放、JPEG 编码
+//! 与像素/字节上限由 [`crate::frame::finalize_frame`] 统一完成。
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use crate::cancel::CancelToken;
+use crate::capabilities::DecoderEntry;
+use crate::error::{ErrorCode, KernelError, KernelResult};
+use crate::limits::PER_SEEK_TIMEOUT;
+
+/// 解码器产出的一帧 RGB8 原始像素（行优先、交错、无行填充）。
+#[derive(Debug, Clone)]
+pub struct RawFrame {
+    pub pixels: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// 抽帧公共路径编码后的结果，对应 `extract_frame` 的 `result` 字段形状。
+#[derive(Debug, Clone)]
+pub struct EncodedFrame {
+    pub data: Vec<u8>,
+    pub mime: &'static str,
+    pub width: u32,
+    pub height: u32,
+    pub seek: f64,
+    pub decoder: &'static str,
+}
+
+/// 单次 seek 调用的上下文：路径、输出参数、时间检查点与取消检查点。
+pub struct DecodeContext<'a> {
+    pub path: &'a Path,
+    pub max_width: u32,
+    pub quality: u8,
+    /// 本次 seek 的截止时刻（调用开始后 [`PER_SEEK_TIMEOUT`]）。
+    pub deadline: Instant,
+    pub cancel: &'a CancelToken,
+}
+
+impl<'a> DecodeContext<'a> {
+    /// 新建单次 seek 的上下文：时间检查点从此刻起算。
+    pub fn new(path: &'a Path, max_width: u32, quality: u8, cancel: &'a CancelToken) -> Self {
+        Self {
+            path,
+            max_width,
+            quality,
+            deadline: Instant::now() + PER_SEEK_TIMEOUT,
+            cancel,
+        }
+    }
+
+    /// 解码器内部循环的检查点：已取消返回 `cancelled`；超过单 seek 时间预算返回
+    /// `frame_unavailable`（该 seek 视为未取到可用帧，外层继续尝试下一个 seek）。
+    pub fn check_interrupt(&self) -> KernelResult<()> {
+        self.cancel.check()?;
+        if Instant::now() >= self.deadline {
+            return Err(KernelError::new(
+                ErrorCode::FrameUnavailable,
+                "per-seek decode deadline exceeded",
+            ));
+        }
+        Ok(())
+    }
+
+    /// 距本次 seek 截止还剩多少时间；已超时为 0。
+    pub fn remaining(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+}
+
+/// 平台视频解码器契约。实现必须 `Send + Sync`：`extract_frame` 在抽帧池的 worker 里执行。
+pub trait VideoDecoder: Send + Sync {
+    /// 能力表 `decoders.video_frame[].name` 里的解码器名（如 `media_foundation`、`gstreamer`）。
+    fn name(&self) -> &'static str;
+
+    /// 该解码器能处理的容器扩展名（带前导点、小写，如 `[".mp4", ".mov"]`）。
+    fn containers(&self) -> &'static [&'static str];
+
+    /// 运行期探测：平台库或插件缺失时返回 `false`，能力表不列出、抽帧走 `decoder_unavailable`。
+    fn is_available(&self) -> bool;
+
+    /// 按 seek（秒）取一帧 RGB8。取不到可用帧返回 `Ok(None)` 或 `frame_unavailable`；
+    /// 取消返回 `cancelled`；尺寸超过像素上限返回 `too_large`。不得写媒体文件。
+    fn decode_frame(
+        &self,
+        context: &DecodeContext<'_>,
+        seek: f64,
+    ) -> KernelResult<Option<RawFrame>>;
+}
+
+/// 解码器注册表。顺序即候选顺序：`find_for` 取第一个可用且声明该容器的解码器。
+#[derive(Default)]
+pub struct DecoderRegistry {
+    decoders: Vec<Box<dyn VideoDecoder>>,
+}
+
+impl DecoderRegistry {
+    /// 空注册表（S2a/S2b 的形态）。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 追加一个解码器；探测不可用的解码器也会保留（`capabilities` 每次重新调用其
+    /// `is_available`），但不会进入能力表，也不会被 `find_for` 选中。
+    pub fn register(&mut self, decoder: Box<dyn VideoDecoder>) {
+        self.decoders.push(decoder);
+    }
+
+    /// 是否至少有一个当前可用的解码器。
+    pub fn has_available(&self) -> bool {
+        self.decoders.iter().any(|decoder| decoder.is_available())
+    }
+
+    /// 找到能处理该扩展名（带前导点）的第一个可用解码器。
+    pub fn find_for(&self, ext: &str) -> Option<&dyn VideoDecoder> {
+        self.decoders
+            .iter()
+            .filter(|decoder| decoder.is_available())
+            .find(|decoder| {
+                decoder
+                    .containers()
+                    .iter()
+                    .any(|container| container.eq_ignore_ascii_case(ext))
+            })
+            .map(|decoder| decoder.as_ref())
+    }
+
+    /// `capabilities.decoders.video_frame` 的条目：只列当前可用的解码器。
+    pub fn video_frame_entries(&self) -> Vec<DecoderEntry> {
+        self.decoders
+            .iter()
+            .filter(|decoder| decoder.is_available())
+            .map(|decoder| DecoderEntry {
+                name: decoder.name(),
+                containers: decoder.containers().to_vec(),
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct FakeDecoder {
+        name: &'static str,
+        containers: &'static [&'static str],
+        available: Arc<AtomicBool>,
+    }
+
+    impl VideoDecoder for FakeDecoder {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+
+        fn containers(&self) -> &'static [&'static str] {
+            self.containers
+        }
+
+        fn is_available(&self) -> bool {
+            self.available.load(Ordering::SeqCst)
+        }
+
+        fn decode_frame(
+            &self,
+            context: &DecodeContext<'_>,
+            _seek: f64,
+        ) -> KernelResult<Option<RawFrame>> {
+            context.check_interrupt()?;
+            Ok(Some(RawFrame {
+                pixels: vec![10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120],
+                width: 2,
+                height: 2,
+            }))
+        }
+    }
+
+    fn fake(
+        name: &'static str,
+        containers: &'static [&'static str],
+        available: bool,
+    ) -> Box<FakeDecoder> {
+        Box::new(FakeDecoder {
+            name,
+            containers,
+            available: Arc::new(AtomicBool::new(available)),
+        })
+    }
+
+    #[test]
+    fn empty_registry_reports_no_decoders() {
+        let registry = DecoderRegistry::new();
+        assert!(!registry.has_available());
+        assert!(registry.video_frame_entries().is_empty());
+        assert!(registry.find_for(".mp4").is_none());
+    }
+
+    #[test]
+    fn only_available_decoders_are_listed_and_found() {
+        let mut registry = DecoderRegistry::new();
+        registry.register(fake("absent", &[".mp4"], false));
+        registry.register(fake("present", &[".mp4", ".mov"], true));
+        let entries = registry.video_frame_entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "present");
+        assert_eq!(entries[0].containers, vec![".mp4", ".mov"]);
+        assert_eq!(
+            registry.find_for(".mp4").map(VideoDecoder::name),
+            Some("present")
+        );
+        assert_eq!(
+            registry.find_for(".MOV").map(VideoDecoder::name),
+            Some("present")
+        );
+        assert!(registry.find_for(".mkv").is_none());
+    }
+
+    #[test]
+    fn decode_context_checks_cancel_and_deadline() {
+        let token = CancelToken::new();
+        let path = Path::new("D:\\media\\a.mp4");
+        let context = DecodeContext::new(path, 640, 3, &token);
+        assert!(context.check_interrupt().is_ok());
+        token.cancel();
+        let error = context.check_interrupt().unwrap_err();
+        assert_eq!(error.code, ErrorCode::Cancelled);
+
+        let token = CancelToken::new();
+        let mut expired = DecodeContext::new(path, 640, 3, &token);
+        expired.deadline = Instant::now() - Duration::from_millis(1);
+        let error = expired.check_interrupt().unwrap_err();
+        assert_eq!(error.code, ErrorCode::FrameUnavailable);
+        assert_eq!(expired.remaining(), Duration::ZERO);
+    }
+}

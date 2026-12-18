@@ -45,6 +45,11 @@ docs/Releases/__pycache__/
 # 构建脚本写出的打包环境依赖快照，仅供审计，不参与安装
 requirements.lock.txt
 
+# 原生内核（Rust sidecar）：cargo 输出与 build_native.py 的复制目标都不入库；
+# 源码、Cargo.lock、licenses/、BENCHMARKS.md 与文档入库。
+native/target/
+native/bin/
+
 #linux 启动脚本
 Cubby-OneClick.ps1
 

@@ -7,6 +7,8 @@ name: ci
 #                  + 测试文件可运行性 + 文档引用一致性（本地隐私门禁只在开发机跑，runner 上必然 SKIP）
 #   docs        —— 只在变更集含 .md 时跑：文档引用一致性（AGENTS.md 的名字 / 路径 / 链接）
 #   typecheck   —— pyright（内核 + 全部插件，零错误硬门禁）
+#   native      —— Rust 原生内核门禁：cargo fmt / clippy / test，Windows + Linux
+#                  （Linux 运行器不安装 GStreamer 开发包，构建通过即证明内核没有构建期 GStreamer 链接）
 #   test        —— 构建前端 + 共享测试（tools/plugin_ci.py --core），Windows + Linux 双平台
 #   plugin      —— 每个插件一条 job（tools/plugin_ci.py --plugin <name>），Windows + Linux
 #   frontend    —— 转义一致性门禁 + vue-tsc 类型检查 + vite 构建
@@ -254,6 +256,78 @@ jobs:
       # 门禁之外，组件化之后清零，类型检查才重新成为插件代码的真实约束。
       - name: pyright（内核 + 全部插件，零错误门禁）
         run: python -m pyright main.py shell tools plugins
+
+  native:
+    name: native（cargo fmt / clippy / test，${{ matrix.os }}）
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+
+      # 工具链版本只有 native/rust-toolchain.toml 一处来源（channel 与 components）：
+      # 用标准库 tomllib 读出来交给 rustup，ci.yml 不另抄一份版本号或组件名。
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: 读取固定的 Rust 工具链（native/rust-toolchain.toml）
+        id: rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - >> "$GITHUB_OUTPUT" <<'PY'
+          import tomllib
+          from pathlib import Path
+
+          toolchain = tomllib.loads(Path('native/rust-toolchain.toml').read_text(encoding='utf-8'))['toolchain']
+          print(f"channel={toolchain['channel']}")
+          print("components=" + " ".join(toolchain.get('components', [])))
+          PY
+
+      - name: 安装固定 Rust 工具链（channel 与 components 来自工具链文件）
+        run: |
+          rustup toolchain install ${{ steps.rust.outputs.channel }} --profile minimal
+          rustup component add --toolchain ${{ steps.rust.outputs.channel }} ${{ steps.rust.outputs.components }}
+
+      # 目标平台不在工具链文件里：各平台 job 自己追加（Windows / Linux 各自的宿主目标）。
+      - name: 追加平台目标
+        run: rustup target add --toolchain ${{ steps.rust.outputs.channel }} ${{ matrix.target }}
+
+      # cargo 的构建输出与下载缓存；key 跟着 Cargo.lock 与工具链文件走，按 OS 分开。
+      - name: 缓存 native/target
+        uses: actions/cache@v4
+        with:
+          path: |
+            native/target
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ runner.os }}-${{ hashFiles('native/Cargo.lock', 'native/rust-toolchain.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
+
+      # 都在 native/ 下执行：cargo 按当前目录向上找到 rust-toolchain.toml，使用的就是上面装的固定工具链。
+      # Linux 运行器不安装任何 GStreamer 开发包：这一组检查通过本身就证明内核没有构建期 GStreamer 链接；
+      # 真实解码所需的 Rust 依赖、GStreamer 运行时插件与样本生成由 S5/S6 的 kernel-e2e job 配置。
+      - name: 格式检查（cargo fmt --check）
+        working-directory: native
+        run: cargo fmt --check
+
+      - name: 静态检查（cargo clippy --all-targets -- -D warnings）
+        working-directory: native
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: 单元测试（cargo test --locked）
+        working-directory: native
+        run: cargo test --locked
 
   test:
     name: test（${{ matrix.os }} / py${{ matrix.python }}）
