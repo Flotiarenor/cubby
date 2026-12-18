@@ -1,17 +1,16 @@
-"""media-player 视频封面接入原生内核与后台预热（S5）回归。
+"""media-player 视频封面接入原生内核与后台预热回归。
 
 覆盖：
-- `video_ffmpeg.seek_positions` 的边界值与 `extract_frame` 对其的使用（前端 canvas 的
-  `[10, 30, 60]` 独立保持，两者不统一）；
-- `scanner.cover_generator` 视频顺序：目录封面 → 内核平台抽帧 → ffmpeg → None；
-  内核成功时不调 ffmpeg、帧 MIME 取内核返回值；内核各种未出帧结果与异常继续回退；
-- `CUBBY_NATIVE_KERNEL=off` 时保持既有 ffmpeg 回退且不拉起内核；
+- `scanner.seek_positions` 的边界值（前端 canvas 的 `[10, 30, 60]` 独立保持）；
+- `scanner.cover_generator` 视频顺序：目录封面 → 内核平台抽帧 → None；内核成功帧
+  MIME 用内核返回值；内核各种未出帧结果与异常返回 None（由前端 canvas 兜底）；
+- `CUBBY_NATIVE_KERNEL=off` 时返回 None 且不拉起内核；
 - `CoverStore.warm_missing`：对象筛选、limit、stop_event、顺序执行（并发 1）、
   内核不可用时跳过、失败不写缓存；
 - `FreshnessProvider.pass_end` 只在权威结论后、后台触发一次预热；非权威不触发；
   `shutdown()`/`on_unload` 置停止事件并有界等待；
 - 预热后 `/thumbs`（`CoverStore.get_thumb_data`）直接命中缓存且不经 `media_put_thumb`；
-- `COVER_GENERATION` 2 与旧 generation 行失效；并发 `/thumbs` + 假内核无死锁/错配，
+- `COVER_GENERATION` 3 与旧 generation 行失效；并发 `/thumbs` + 假内核无死锁/错配，
   大负载请求并发 ≤ 2；同键并发按 last-write-wins、不做事前 in-flight 合并。
 
 运行：
@@ -47,7 +46,6 @@ from tests.harness import fake_kernel, kernel_env
 mp = load_sibling(str(PLUGIN_BACKEND / 'main.py'), 'main', 'media_player_frame_kernel_test')
 scanner_module = load_sibling(str(PLUGIN_BACKEND / 'scanner.py'), 'scanner', 'media_player')
 video_meta_module = load_sibling(str(PLUGIN_BACKEND / 'video_meta.py'), 'video_meta', 'media_player')
-ffmpeg_module = load_sibling(str(PLUGIN_BACKEND / 'video_ffmpeg.py'), 'video_ffmpeg', 'media_player')
 freshness_module = load_sibling(str(PLUGIN_BACKEND / 'freshness.py'), 'freshness', 'media_player')
 models_module = load_sibling(str(PLUGIN_BACKEND / 'models.py'), 'models', 'media_player')
 metadata_module = load_sibling(str(PLUGIN_BACKEND / 'metadata.py'), 'metadata', 'media_player')
@@ -128,32 +126,13 @@ class _FrameKernelBase(unittest.TestCase):
 
 class SeekPositionsTests(_FrameKernelBase):
     def test_seek_positions_boundaries(self) -> None:
-        self.assertEqual(ffmpeg_module.seek_positions(None), [10.0, 3.0, 1.0])
-        self.assertEqual(ffmpeg_module.seek_positions(0), [10.0, 3.0, 1.0])
-        self.assertEqual(ffmpeg_module.seek_positions(-5), [10.0, 3.0, 1.0])
-        self.assertEqual(ffmpeg_module.seek_positions(1.0), [0.5])
-        self.assertEqual(ffmpeg_module.seek_positions(10.0), [1.0])
-        self.assertEqual(ffmpeg_module.seek_positions(500.0), [50.0])
-        self.assertEqual(ffmpeg_module.seek_positions(2000.0), [120.0])
-        self.assertEqual(ffmpeg_module.FRAME_TIMEOUT, 30)
-
-    def test_extract_frame_uses_seek_positions(self) -> None:
-        calls: list[float] = []
-
-        def fake_run(_ffmpeg: str, _path: str, seek: float):
-            calls.append(seek)
-            return b'jpeg' if len(calls) == 2 else None
-
-        with mock.patch.object(ffmpeg_module, 'find_ffmpeg', return_value='ffmpeg'), \
-                mock.patch.object(ffmpeg_module, '_run', side_effect=fake_run):
-            self.assertEqual(ffmpeg_module.extract_frame('v.mp4'), b'jpeg')
-        self.assertEqual(calls, [10.0, 3.0], '时长未知时按 seek_positions 的 10/3/1 依次尝试')
-
-        calls.clear()
-        with mock.patch.object(ffmpeg_module, 'find_ffmpeg', return_value='ffmpeg'), \
-                mock.patch.object(ffmpeg_module, '_run', return_value=b'jpeg') as run_spy:
-            self.assertEqual(ffmpeg_module.extract_frame('v.mp4', duration=500.0), b'jpeg')
-        self.assertEqual(run_spy.call_args.args[2], 50.0)
+        self.assertEqual(scanner_module.seek_positions(None), [10.0, 3.0, 1.0])
+        self.assertEqual(scanner_module.seek_positions(0), [10.0, 3.0, 1.0])
+        self.assertEqual(scanner_module.seek_positions(-5), [10.0, 3.0, 1.0])
+        self.assertEqual(scanner_module.seek_positions(1.0), [0.5])
+        self.assertEqual(scanner_module.seek_positions(10.0), [1.0])
+        self.assertEqual(scanner_module.seek_positions(500.0), [50.0])
+        self.assertEqual(scanner_module.seek_positions(2000.0), [120.0])
 
     def test_frontend_seek_positions_stay_independent(self) -> None:
         source = (PROJECT_ROOT / 'plugins' / 'media-player' / 'frontend' / 'js'
@@ -162,22 +141,20 @@ class SeekPositionsTests(_FrameKernelBase):
         self.assertIsNotNone(match, 'frame-extractor.js 应保留 pickSeekPositions')
         assert match is not None
         self.assertIn('[10, 30, 60]', match.group(1),
-                      '前端 canvas 兜底保持 [10, 30, 60]，本轮不与后端 seek_positions 统一')
+                      '前端 canvas 兜底保持 [10, 30, 60]，与后端 seek_positions 独立')
 
 
 class CoverGeneratorTests(_FrameKernelBase):
     def _scanner(self, plugin):
         return plugin.scanner
 
-    def test_directory_cover_wins_without_kernel_or_ffmpeg(self) -> None:
+    def test_directory_cover_wins_without_kernel(self) -> None:
         plugin = self._make_plugin()
         video = self._write_video('folder.mp4')
         cover = video.parent / 'cover.jpg'
         cover.write_bytes(b'\xff\xd8\xfffolder')
         with mock.patch.object(media_kernel, 'extract_frame',
                                side_effect=AssertionError('目录封面存在时不应调内核')), \
-                mock.patch.object(ffmpeg_module, 'extract_frame',
-                                  side_effect=AssertionError('目录封面存在时不应调 ffmpeg')), \
                 mock.patch.object(video_meta_module, 'probe_duration',
                                   side_effect=AssertionError('目录封面存在时不应探时长')):
             self.assertEqual(self._scanner(plugin).cover_generator(video),
@@ -187,13 +164,11 @@ class CoverGeneratorTests(_FrameKernelBase):
         plugin = self._make_plugin()
         video = self._write_video('kernel.mp4')
         with mock.patch.object(video_meta_module, 'probe_duration', return_value=50.0), \
-                mock.patch.object(ffmpeg_module, 'seek_positions',
-                                  wraps=ffmpeg_module.seek_positions) as seek_spy, \
+                mock.patch.object(scanner_module, 'seek_positions',
+                                  wraps=scanner_module.seek_positions) as seek_spy, \
                 mock.patch.object(media_kernel, 'extract_frame',
                                   return_value=KernelOutcome(
-                                      'ok', {'data': b'KFRAME', 'mime': 'image/webp'})) as kernel_spy, \
-                mock.patch.object(ffmpeg_module, 'extract_frame',
-                                  side_effect=AssertionError('内核成功时不应调 ffmpeg')):
+                                      'ok', {'data': b'KFRAME', 'mime': 'image/webp'})) as kernel_spy:
             self.assertEqual(self._scanner(plugin).cover_generator(video),
                              (b'KFRAME', 'image/webp'))
         kernel_spy.assert_called_once_with(video, seeks=[5.0], max_width=640)
@@ -202,14 +177,12 @@ class CoverGeneratorTests(_FrameKernelBase):
         with mock.patch.object(video_meta_module, 'probe_duration', return_value=None), \
                 mock.patch.object(media_kernel, 'extract_frame',
                                   return_value=KernelOutcome(
-                                      'ok', {'data': b'K2', 'mime': 'image/png'})) as kernel_spy, \
-                mock.patch.object(ffmpeg_module, 'extract_frame',
-                                  side_effect=AssertionError('内核成功时不应调 ffmpeg')):
+                                      'ok', {'data': b'K2', 'mime': 'image/png'})) as kernel_spy:
             self.assertEqual(self._scanner(plugin).cover_generator(video),
                              (b'K2', 'image/png'))
         kernel_spy.assert_called_once_with(video, seeks=[10.0, 3.0, 1.0], max_width=640)
 
-    def test_kernel_failures_fall_back_to_ffmpeg(self) -> None:
+    def test_kernel_failures_return_none(self) -> None:
         plugin = self._make_plugin()
         video = self._write_video('fallback.mp4')
         outcomes = [
@@ -223,21 +196,14 @@ class CoverGeneratorTests(_FrameKernelBase):
             with self.subTest(status=outcome.status, code=outcome.error_code), \
                     _kernel_ready(), \
                     mock.patch.object(video_meta_module, 'probe_duration', return_value=None), \
-                    mock.patch.object(media_kernel, 'extract_frame', return_value=outcome), \
-                    mock.patch.object(ffmpeg_module, 'extract_frame',
-                                      return_value=b'FFMPEG') as ff_spy:
-                self.assertEqual(self._scanner(plugin).cover_generator(video),
-                                 (b'FFMPEG', 'image/jpeg'))
-                ff_spy.assert_called_once()
+                    mock.patch.object(media_kernel, 'extract_frame', return_value=outcome):
+                self.assertIsNone(self._scanner(plugin).cover_generator(video))
 
         with self.subTest(case='kernel exception'), \
                 mock.patch.object(video_meta_module, 'probe_duration', return_value=None), \
                 mock.patch.object(media_kernel, 'extract_frame',
-                                  side_effect=RuntimeError('boom')), \
-                mock.patch.object(ffmpeg_module, 'extract_frame',
-                                  return_value=b'FFMPEG'):
-            self.assertEqual(self._scanner(plugin).cover_generator(video),
-                             (b'FFMPEG', 'image/jpeg'))
+                                  side_effect=RuntimeError('boom')):
+            self.assertIsNone(self._scanner(plugin).cover_generator(video))
 
     def test_both_paths_failing_returns_none_and_writes_no_cache(self) -> None:
         plugin = self._make_plugin()
@@ -247,8 +213,7 @@ class CoverGeneratorTests(_FrameKernelBase):
         with _kernel_ready(), \
                 mock.patch.object(video_meta_module, 'probe_duration', return_value=None), \
                 mock.patch.object(media_kernel, 'extract_frame',
-                                  return_value=KernelOutcome('failed', None, 'frame_unavailable')), \
-                mock.patch.object(ffmpeg_module, 'extract_frame', return_value=None):
+                                  return_value=KernelOutcome('failed', None, 'frame_unavailable')):
             self.assertIsNone(self._scanner(plugin).cover_generator(video))
             self.assertIsNone(plugin.covers.get_thumb_data(item.id))
             self.assertFalse(plugin.covers.cache.has(item.id, video))
@@ -260,25 +225,19 @@ class CoverGeneratorTests(_FrameKernelBase):
         with mock.patch.object(metadata_module.MetadataReader, 'extract_cover_bytes',
                                return_value=png), \
                 mock.patch.object(media_kernel, 'extract_frame',
-                                  side_effect=AssertionError('音频封面不应走视频抽帧')), \
-                mock.patch.object(ffmpeg_module, 'extract_frame',
-                                  side_effect=AssertionError('音频封面不应走 ffmpeg')):
+                                  side_effect=AssertionError('音频封面不应走视频抽帧')):
             self.assertEqual(self._scanner(plugin).cover_generator(audio),
                              (png, 'image/png'))
 
-    def test_off_env_keeps_legacy_ffmpeg_behavior(self) -> None:
+    def test_off_env_returns_none_without_spawn(self) -> None:
         kernel_env.set_kernel_off()
         native_kernel.reset_kernel_for_tests()
         plugin = self._make_plugin()
         video = self._write_video('off.mp4')
         with mock.patch.object(native_kernel.subprocess, 'Popen',
                                side_effect=AssertionError('内核关闭时不应 spawn')), \
-                mock.patch.object(video_meta_module, 'probe_duration', return_value=None), \
-                mock.patch.object(ffmpeg_module, 'extract_frame',
-                                  return_value=b'OFF-FFMPEG') as ff_spy:
-            self.assertEqual(self._scanner(plugin).cover_generator(video),
-                             (b'OFF-FFMPEG', 'image/jpeg'))
-            ff_spy.assert_called_once()
+                mock.patch.object(video_meta_module, 'probe_duration', return_value=None):
+            self.assertIsNone(self._scanner(plugin).cover_generator(video))
 
 
 class WarmMissingTests(_FrameKernelBase):
@@ -298,9 +257,7 @@ class WarmMissingTests(_FrameKernelBase):
                 mock.patch.object(video_meta_module, 'probe_duration', return_value=None), \
                 mock.patch.object(media_kernel, 'extract_frame',
                                   return_value=KernelOutcome(
-                                      'ok', {'data': b'WARM', 'mime': 'image/jpeg'})) as k_spy, \
-                mock.patch.object(ffmpeg_module, 'extract_frame',
-                                  side_effect=AssertionError('内核成功时不应调 ffmpeg')):
+                                      'ok', {'data': b'WARM', 'mime': 'image/jpeg'})) as k_spy:
             summary = plugin.covers.warm_missing()
         self.assertEqual(summary, {
             'processed': 1, 'warmed': 1, 'failed': 0,
@@ -378,9 +335,7 @@ class WarmMissingTests(_FrameKernelBase):
         with mock.patch.object(native_kernel.subprocess, 'Popen',
                                side_effect=AssertionError('内核关闭时不应 spawn')), \
                 mock.patch.object(media_kernel, 'extract_frame',
-                                  side_effect=AssertionError('内核不可用时不应生成')), \
-                mock.patch.object(ffmpeg_module, 'extract_frame',
-                                  side_effect=AssertionError('后台预热内核不可用时不退回 ffmpeg')):
+                                  side_effect=AssertionError('内核不可用时不应生成')):
             summary = plugin.covers.warm_missing()
         self.assertIs(summary['skipped'], True)
         self.assertEqual(summary['processed'], 0)
@@ -394,8 +349,7 @@ class WarmMissingTests(_FrameKernelBase):
         with _kernel_ready(), \
                 mock.patch.object(video_meta_module, 'probe_duration', return_value=None), \
                 mock.patch.object(media_kernel, 'extract_frame',
-                                  return_value=KernelOutcome('unavailable', None, 'cooldown')), \
-                mock.patch.object(ffmpeg_module, 'extract_frame', return_value=None):
+                                  return_value=KernelOutcome('unavailable', None, 'cooldown')):
             summary = plugin.covers.warm_missing()
         self.assertEqual((summary['processed'], summary['warmed'], summary['failed']),
                          (1, 0, 1))
@@ -558,24 +512,22 @@ class PassEndWarmTests(_FrameKernelBase):
 class GenerationAndConcurrencyTests(_FrameKernelBase):
     def test_cover_generation_incremented_and_old_row_invalidated(self) -> None:
         self.assertEqual(scanner_module.INDEX_VERSION, 6)
-        self.assertEqual(scanner_module.COVER_GENERATION, 2)
+        self.assertEqual(scanner_module.COVER_GENERATION, 3)
         plugin = self._make_plugin()
         video = self._write_video('gen.mp4')
         item = self._item('gen', video)
         self._publish(plugin, item)
-        old_cache = ThumbCache(plugin.paths.thumb_db, generation=1)
-        self.assertTrue(old_cache.put(item.id, b'OLD-GEN-1', 'image/jpeg', video))
+        old_cache = ThumbCache(plugin.paths.thumb_db, generation=2)
+        self.assertTrue(old_cache.put(item.id, b'OLD-GEN-2', 'image/jpeg', video))
         self.assertTrue(old_cache.has(item.id, video))
-        self.assertEqual(plugin.covers.cache.generation, 2)
+        self.assertEqual(plugin.covers.cache.generation, 3)
         with _kernel_ready(), \
                 mock.patch.object(video_meta_module, 'probe_duration', return_value=None), \
                 mock.patch.object(media_kernel, 'extract_frame',
                                   return_value=KernelOutcome(
-                                      'ok', {'data': b'NEW-GEN-2', 'mime': 'image/jpeg'})), \
-                mock.patch.object(ffmpeg_module, 'extract_frame',
-                                  side_effect=AssertionError('内核成功时不应调 ffmpeg')):
+                                      'ok', {'data': b'NEW-GEN-3', 'mime': 'image/jpeg'})):
             refreshed = plugin.covers.get_thumb_data(item.id)
-        self.assertEqual(refreshed, (b'NEW-GEN-2', 'image/jpeg'))
+        self.assertEqual(refreshed, (b'NEW-GEN-3', 'image/jpeg'))
         self.assertFalse(old_cache.has(item.id, video), '旧 generation 行应自动失效')
         self.assertTrue(plugin.covers.cache.has(item.id, video))
 

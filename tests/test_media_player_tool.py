@@ -8,11 +8,7 @@
 负载模块用 spec_from_file_location：插件目录名带连字符，不能当包 import。
 """
 
-import contextlib
 import importlib.util
-import io
-import json
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -117,42 +113,6 @@ class LyricsTest(_TempTree):
             self.assertTrue(text.startswith('# '), f'{name} 必须保留旧 .bat 的 # 表头')
 
 
-class CacheViewTest(unittest.TestCase):
-    """缓存是唯一能给出「播放器界面口径」的来源：从 album_key 还原分组。"""
-
-    def test_album_key_is_split_and_filtered_by_namespace(self):
-        cache = {'items': [
-            {'kind': 'audio', 'album_key': '音乐//album::同名||甲', 'path': 'C:/m/1.flac'},
-            {'kind': 'audio', 'album_key': '音乐//album::同名||乙', 'path': 'C:/m/2.flac'},
-            {'kind': 'audio', 'album_key': '视频//album::同名||丙', 'path': 'C:/v/3.flac'},
-            {'kind': 'video', 'album_key': '视频/某片', 'path': 'C:/v/4.mp4'},
-        ]}
-
-        groups = tool.cached_groups(cache, '音乐')
-        self.assertEqual({'同名': {'甲': [Path('C:/m/1.flac')], '乙': [Path('C:/m/2.flac')]}}, groups)
-
-    def test_stale_cache_is_not_used(self):
-        """条目数与磁盘不符 / 有条目 mtime 变了，都必须判定为不新鲜。"""
-        self._tmp = tempfile.TemporaryDirectory(prefix='mp_tool_cache_')
-        self.addCleanup(self._tmp.cleanup)
-        root = Path(self._tmp.name)
-        (root / 'a.flac').write_text('data', encoding='utf-8')
-        cache_dir = root / '.cache'
-        cache_dir.mkdir()
-        stat = (root / 'a.flac').stat()
-        payload = {'version': 4, 'updated': 1, 'items': [
-            {'kind': 'audio', 'album_key': '音乐//album::A||B', 'path': str(root / 'a.flac'),
-             'size': stat.st_size, 'mtime': stat.st_mtime}]}
-        # 必须走 json.dumps：Windows 路径里的反斜杠直接拼进 JSON 字符串是非法转义
-        (cache_dir / 'media_index.json').write_text(json.dumps(payload), encoding='utf-8')
-
-        fresh = tool.load_cache([root])
-        self.assertTrue(fresh['fresh'])
-
-        (root / 'a.flac').write_text('changed-size', encoding='utf-8')
-        self.assertFalse(tool.load_cache([root])['fresh'], '文件变了以后缓存必须判定为过期')
-
-
 class ResolveLibraryTest(unittest.TestCase):
     def test_explicit_root_wins(self):
         with tempfile.TemporaryDirectory(prefix='mp_tool_root_') as tmp:
@@ -169,58 +129,6 @@ class ResolveLibraryTest(unittest.TestCase):
 class SelfTestFlagTest(unittest.TestCase):
     def test_cli_selftest_passes(self):
         self.assertEqual(0, tool.selftest())
-
-
-@contextlib.contextmanager
-def _without_mutagen():
-    """阻止函数内 `from mutagen import ...`：模拟只装 requirements.txt 的运行时环境。"""
-    saved = {name: module for name, module in list(sys.modules.items())
-             if name == 'mutagen' or name.startswith('mutagen.')}
-    for name in list(saved):
-        del sys.modules[name]
-    sys.modules['mutagen'] = None
-    try:
-        yield
-    finally:
-        sys.modules.pop('mutagen', None)
-        sys.modules.update(saved)
-
-
-class MutagenOptionalTest(_TempTree):
-    def _write_audio(self):
-        path = self.root / 'a.mp3'
-        path.write_bytes(b'not-a-real-mp3')
-        return path
-
-    def test_tool_imports_without_mutagen(self):
-        with _without_mutagen():
-            spec = importlib.util.spec_from_file_location(
-                'media_player_library_tool_no_mutagen', str(TOOL_PATH))
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-        self.assertTrue(hasattr(module, 'survey'))
-
-    def test_tag_operations_require_mutagen_with_clear_error(self):
-        audio = self._write_audio()
-        with _without_mutagen():
-            operations = [
-                lambda: tool.survey(self.root),
-                lambda: tool.raw_tags(audio),
-                lambda: tool.write_tags(audio, {'album': 'x'}),
-                lambda: tool.verify({audio: {'album': 'x'}}),
-            ]
-            for operation in operations:
-                with self.assertRaisesRegex(RuntimeError, 'mutagen'):
-                    operation()
-
-    def test_cli_albums_without_mutagen_exits_with_error(self):
-        self._write_audio()
-        out, err = io.StringIO(), io.StringIO()
-        with _without_mutagen(), contextlib.redirect_stdout(out), \
-                contextlib.redirect_stderr(err):
-            code = tool.main(['--root', str(self.root), 'albums'])
-        self.assertEqual(code, 1)
-        self.assertIn('mutagen', err.getvalue())
 
 
 if __name__ == '__main__':

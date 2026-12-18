@@ -2,7 +2,7 @@
 
 状态自持：ThumbCache 句柄与它的落点（媒体根下 `.cache/thumbs.db`）。音频内嵌封面 /
 目录封面图由 `scanner.cover_generator` 懒生成；视频封面在用户打开页面时由
-`cover_generator` 走内核 / ffmpeg 懒生成，也由权威刷新后的 `warm_missing()` 在后台
+`cover_generator` 走平台内核懒生成，也由权威刷新后的 `warm_missing()` 在后台
 顺序预热（不经过 `put()`）；前端 canvas 抽帧只在两者都失败后经 `put()` 回写。
 mtime/size 失效自动重生成，不再散落 `.cache/covers`。
 
@@ -107,7 +107,7 @@ class CoverStore:
         通过 `ThumbCache.get` 逐条生成（失败不写缓存，语义与 `/thumbs` 首次生成一致）。
         `limit` 是本次最多处理的条目数（None 表示不限制）；每个条目开始前检查
         `stop_event`，置位即停止。内核不可用（`CUBBY_NATIVE_KERNEL=off` / missing /
-        冷却 / closing）时直接跳过，不在后台另起 ffmpeg 子进程。
+        冷却 / closing）时直接跳过，不在后台另起解码子进程。
         """
         summary: Dict[str, Any] = {
             'processed': 0, 'warmed': 0, 'failed': 0, 'cancelled': False, 'skipped': False,

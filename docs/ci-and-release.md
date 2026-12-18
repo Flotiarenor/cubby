@@ -22,7 +22,7 @@
 | 类型检查（测试） | `python -m pyright tests` | **本地按需**；仍是基线，不进 CI（见 §6） |
 | 单元测试 | `python tools/plugin_ci.py --core` + `--plugin <name>` | **failures=0 / errors=0**（硬门禁；CI 按插件矩阵拆分，见 §2；本地仍可跑全量 `unittest discover`） |
 | 浏览器冒烟（壳交互） | `python tools/shell_e2e_smoke.py` | **14 条用例通过 / 0 跳过**（硬门禁；CI 的 `shell-e2e` job 跑同一条：真实壳 + 无头 Chrome，跑壳整体链路（导航渲染 / iframe 挂载 / 生命周期通知 / 控制台错误）与分隔条（侧栏拖动逐帧跟随 / 落盘 / 把手占位）两条用例。缺 selenium / Chrome / 已构建的 `shell/frontend/dist`、有用例被跳过、用例数少于预期，一律以非 0 退出 —— 跳过不算通过。其余 7 个 `*_e2e.py` 不进 CI） |
-| 原生内核真实解码（`kernel-e2e`） | `python tools/debug/kernel_session.py --bin native/bin/<platform-key>/cubby-kernel[.exe] --samples <真实样本目录> --no-generate --expect-frame`（无解码器平台用合成样本 + `--expect-no-decoder`） | CI 的 `kernel-e2e` 三条 matrix：Windows 用 `choco install ffmpeg` + 真实 H.264 样本 `--expect-frame`；Linux with-gstreamer 装 `ffmpeg` 与 GStreamer 运行时插件后 `--expect-frame`；Linux no-gstreamer 在 `python:3.12-slim-bookworm` 干净容器内先断言 `ldconfig -p`/`dpkg -l` 无 GStreamer，再以 `DISPLAY=` 跑 `--expect-no-decoder`。合成 `sample.mp4` 不能验证解码，旧 `--expect-no-decoder` 在 Windows 不再适用；断言失败即 job 失败，不使用跳过 |
+| 原生内核真实解码（`kernel-e2e`） | `python tools/debug/kernel_session.py --bin native/bin/<platform-key>/cubby-kernel[.exe] --samples <真实样本目录> --no-generate --expect-frame`（无解码器平台用合成样本 + `--expect-no-decoder`） | CI 的 `kernel-e2e` 三条 matrix：Windows 用 `choco install ffmpeg` + 真实 H.264 样本 `--expect-frame`；Linux with-gstreamer 装 `ffmpeg` 与 GStreamer 运行时插件后 `--expect-frame`；Linux no-gstreamer 在 `python:3.12-slim-bookworm` 干净容器内先断言 `ldconfig -p`/`dpkg -l` 无 GStreamer，再以 `DISPLAY=` 跑 `--expect-no-decoder`。ffmpeg 这里仅用于生成真实测试样本（测试夹具），不进入产品运行时。合成 `sample.mp4` 不能验证解码，旧 `--expect-no-decoder` 在 Windows 不再适用；断言失败即 job 失败，不使用跳过 |
 | 运行时禁止 print | `python -m unittest tests.test_no_print_in_runtime` | 通过（硬门禁） |
 | 前端转义一致性 | `node tools/check_frontend_escape.cjs` | **OK**（硬门禁） |
 | 前端依赖漏洞 | `python tools/check_npm_audit.py` | **OK**（硬门禁；脚本内固定官方 registry，见下） |
@@ -121,7 +121,7 @@ node tools/check_frontend_escape.cjs
 | `plugin` | windows + ubuntu，py3.15 | **每个插件一条 job**：`tools/plugin_ci.py --plugin <name>`；失败直接落到插件名 |
 | `frontend` | ubuntu | 转义门禁 + `npm ci` + `vue-tsc --noEmit` + `vite build` |
 | `shell-e2e` | ubuntu | 真实浏览器冒烟：构建前端后跑 `tools/shell_e2e_smoke.py`（真实壳 + 无头 Chrome，壳整体链路 + 分隔条，共 14 条用例）；缺环境或有用例被跳过都判失败 |
-| `kernel-e2e` | windows + ubuntu（3 条 matrix：windows / linux-with-gstreamer / linux-no-gstreamer） | 真实平台解码：按 `native/rust-toolchain.toml` 装固定 Rust、`tools/build_native.py` 构建内核（no-gstreamer 在 `python:3.12-slim-bookworm` 干净容器内构建）；Windows `choco install ffmpeg`；with-gstreamer 装 `ffmpeg` 与 `gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav`；先由 `kernel_session.py` 合成构造补齐 17 种样本，再把 `sample.mp4` 覆盖为 ffmpeg 生成的真实 H.264，Windows/with-gstreamer 跑 `--samples <目录> --no-generate --expect-frame`，no-gstreamer 先断言 `ldconfig -p`/`dpkg -l` 无 GStreamer 再以 `DISPLAY=` 跑 `--expect-no-decoder`；断言失败即 job 失败，不使用跳过。`package` 的 `needs` 不纳入本 job |
+| `kernel-e2e` | windows + ubuntu（3 条 matrix：windows / linux-with-gstreamer / linux-no-gstreamer） | 真实平台解码：按 `native/rust-toolchain.toml` 装固定 Rust、`tools/build_native.py` 构建内核（no-gstreamer 在 `python:3.12-slim-bookworm` 干净容器内构建）；Windows `choco install ffmpeg`；with-gstreamer 装 `ffmpeg` 与 `gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav`（ffmpeg 仅用于生成真实测试样本）；先由 `kernel_session.py` 合成构造补齐 17 种样本，再把 `sample.mp4` 覆盖为 ffmpeg 生成的真实 H.264，Windows/with-gstreamer 跑 `--samples <目录> --no-generate --expect-frame`，no-gstreamer 先断言 `ldconfig -p`/`dpkg -l` 无 GStreamer 再以 `DISPLAY=` 跑 `--expect-no-decoder`；断言失败即 job 失败，不使用跳过。`package` 的 `needs` 不纳入本 job |
 | `package` | windows + ubuntu | 真实跑「安装固定 Rust → `tools/build_native.py`（Linux 在 `python:3.12-slim-bookworm` 容器内）→ PyInstaller → `check_build_tree.py` → `kernel_session.py --bin` 直跑」；**只在 push `main` / 手动触发时跑**（日常 push 由 `package-smoke` 按路径兜底，产物仅作 artifact；`ci.yml` 的 `--expect-exe` 为 `Cubby.exe` / `Cubby.bin`） |
 
 **真实浏览器门禁的依赖从哪来**（`shell-e2e`）：
@@ -356,9 +356,9 @@ Linux 在 `python:3.12-slim-bookworm` 容器内装固定 Rust + `tools/build_nat
 - **产物校验**：`tools/check_build_tree.py` 断言必需文件存在、禁止内容不出现
   （含字节码与用户数据目录），并且会**解析产物 exe 里的 PYZ**，确认
   `HIDDEN_IMPORTS` 声明的纯 Python 模块真的打进去了 —— 插件是动态加载的，
-  PyInstaller 找不到时只打一条 warning 就跳过，必须靠这道检查兜住；同时按
-  `PYZ_FORBIDDEN_MODULES` 拒绝禁用模块（S8 移除 mutagen 后清单为 `mutagen`，产物里
-  不允许出现 `mutagen` 及其子模块）。
+  PyInstaller 找不到时只打一条 warning 就跳过，必须靠这道检查兜住；同时保留
+  `PYZ_FORBIDDEN_MODULES` 通用机制拒绝登记在案的禁用模块（默认空列表，需要时由
+  调用方传入或登记模块名）。
 - **web-only 启动器也是产物**：`check_build_tree.py` 的 `WEB_ONLY_LAUNCHER` 断言产物根目录里
   有对应平台的启动器（Windows `Cubby-Web.cmd`、Linux `cubby-web.sh`），非 Windows 产物还要求
   `.sh` 带可执行位 —— 打包步骤漏了 `chmod +x` 时用户运行 `./cubby-web.sh` 会报

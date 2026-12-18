@@ -299,7 +299,6 @@ class MappingTests(_MetadataKernelBase):
         self.assertEqual(failed['parse_source'], 'filename')
         self.assertEqual(failed['kernel_outcome'], 'failed')
         self.assertEqual(failed['kernel_error'], 'parse_failed')
-        self.assertIs(failed['mutagen_available'], False)
         self.assertNotIn('parsed', failed)
         self.assertNotIn('easy_tags', failed)
 
@@ -308,7 +307,6 @@ class MappingTests(_MetadataKernelBase):
         self.assertEqual(off['kernel_outcome'], 'unavailable')
         self.assertEqual(off['kernel_error'], 'disabled')
         self.assertEqual(off['parse_source'], 'filename')
-        self.assertIs(off['mutagen_available'], False)
         self.assertNotIn('parsed', off)
 
         plugin = self._make_plugin()
@@ -436,7 +434,6 @@ class PathAndOffTests(_MetadataKernelBase):
                         caps_spy.reset_mock()
                         diag = metadata.MetadataReader.debug_meta(audio)
                         self.assertEqual(diag['kernel_error'], expected_error)
-                        self.assertIs(diag['mutagen_available'], False)
                         self.assertEqual(diag['parse_source'], 'filename')
                         self.assertEqual(caps_spy.call_count, 1)
                     popen.assert_not_called()
@@ -576,7 +573,7 @@ class DiagnosticsAndGenerationTests(_MetadataKernelBase):
         self.assertTrue(old_cache.put(item.id, b'OLD', 'image/jpeg', Path(item.path)))
         self.assertTrue(old_cache.has(item.id, Path(item.path)))
 
-        self.assertEqual(scanner_module.COVER_GENERATION, 2)
+        self.assertEqual(scanner_module.COVER_GENERATION, 3)
         self.assertEqual(plugin.covers.cache.generation, scanner_module.COVER_GENERATION)
         refreshed = plugin.covers.get_thumb_data(item.id)
         self.assertIsNotNone(refreshed)

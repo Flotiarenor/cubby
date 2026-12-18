@@ -103,8 +103,8 @@ kernel-e2e 与需要验证 Rust 产物的本地提交前调用（登记见 [tool
 - **解析器规则**：缺失标签返回 `null`，不填默认值；`track` 归一化为非负整数或 `null`；
   `has_cover` / `has_embedded_cover` 与 `extract_cover` 同一判据（负载上限内可取字节）；
   超过封面单块上限不复制像素（`CoverState` 记 `too_large`，`parse_audio.has_cover` 为
-  `false`、`extract_cover` 返回 `too_large`）；只读打开、不写媒体文件；不参考 mutagen
-  源码，按容器规范独立实现。
+  `false`、`extract_cover` 返回 `too_large`）；只读打开、不写媒体文件；按容器规范
+  独立实现。
 - **资源上限集中在 `limits.rs`**：新增阈值或修改阈值时同步 `native/README.md` 与
   [BENCHMARKS.md](BENCHMARKS.md) 的阈值表（阈值与依据必须能被复核）；解析器循环、盒嵌套
   与单文件上限都要有对应常量，不在解析器里散落魔数。

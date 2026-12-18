@@ -26,16 +26,15 @@
 | `plugins/media-player/backend/report.py` | 缺失曲目清单导出与落点挑选 | `MissingReport`、`report_root`、`export`、`DEFAULT_TITLE` |
 | `plugins/media-player/backend/lyrics.py` | 同目录 `.lrc` 读取与编码回退 | `LyricsReader`、`get`、`ENCODINGS` |
 | `plugins/media-player/backend/presets.py` | 均衡器预设的列出与保存（文件名清洗） | `EqPresets`、`list_all`、`save` |
-| `plugins/media-player/backend/diagnostics.py` | 标签解析诊断、原生内核状态与 ffmpeg 探测；`metadata` 模块按**调用时机**延迟获取；内核状态经 `media_kernel.status` 转发（不直接 import `native_kernel`） | `AudioDiagnostics`、`debug_meta`、`kernel_status`、`ffmpeg_status` |
+| `plugins/media-player/backend/diagnostics.py` | 标签解析诊断与原生内核状态；`metadata` 模块按**调用时机**延迟获取；内核状态经 `media_kernel.status` 转发（不直接 import `native_kernel`） | `AudioDiagnostics`、`debug_meta`、`kernel_status` |
 | `plugins/media-player/backend/models.py` | 条目与专辑数据类（条目带封面版本 `cover_mtime`） | `MediaItem`、`MediaAlbum`、`to_dict`、`from_cache`、`count`、`total_duration` |
-| `plugins/media-player/backend/scanner.py` | 条目构造、专辑键、封面路径与封面版本、封面字节生成器；视频封面顺序为 目录封面 → 内核平台抽帧 → ffmpeg → 前端兜底；扩展名与解析规则版本（依赖由入口注入），`INDEX_VERSION` 当前为 6；封面生成世代 `COVER_GENERATION` 独立于 `INDEX_VERSION`（S5 视频帧切到平台解码器后为 2）。封面名单不在这里：`cover_names` 构造时取自 `metadata.COVER_NAMES`，判定走 `metadata.find_folder_cover_path`；`build_item` 优先用内核路径的内部 `has_cover` | `MediaScanner`、`INDEX_VERSION`、`COVER_GENERATION`、`VIDEO_EXTS`、`item_id`、`find_cover`、`cover_mtime`、`cover_generator`、`has_embedded_cover`、`build_item`、`_kernel_video_frame`、`media_exts`、`cover_names`、`index_version` |
-| `plugins/media-player/backend/kernel_adapter.py` | 原生内核适配（非入口组件，入口注入）：路径形态检查、能力表判定、音频 / 视频 / 封面结果映射与内核结论；S8 起不再有 mutagen 回退（内核不可用/未声明/失败时调用方走降级）；所有 `shell.backend.media_kernel` import 在函数内并包 `try/except ImportError` | `audio_parse`、`extract_cover`、`has_embedded_cover`、`video_probe`、`prepare_path`、`AUDIO_FIELDS`、`VIDEO_DURATION_FIELD` |
-| `plugins/media-player/backend/metadata.py` | 音频标签读取、诊断与内嵌 / 目录封面字节提取（S8 起运行时不再依赖 mutagen：内核优先，失败/不可用降级文件名解析；内嵌封面只由内核提取，否则只接目录封面，不会读 mutagen 内嵌封面）；目录封面候选名单与"取哪个文件"的唯一实现；`debug_meta` 的 `parse_source`（只剩 `kernel` / `filename`）只描述本次诊断的重新解析，`mutagen_available` 是恒 False 的弃用兼容键 | `MetadataReader`、`configure`、`read`、`debug_meta`、`extract_cover_bytes`、`has_embedded_cover`、`_read_by_filename`、`_find_folder_cover`、`find_folder_cover_path`、`COVER_NAMES`、`_parse_track`、`detect_image_mime`、`SUPPORTED_EXTS` |
-| `plugins/media-player/backend/video_meta.py` | 视频时长探测（仅原生内核：内核不可用、未声明或解析失败返回 None，无 mutagen 回退；路径形态检查先于任何内核调用） | `probe_duration`、`configure` |
-| `plugins/media-player/backend/video_ffmpeg.py` | ffmpeg 定位与抽帧通道；`seek_positions` 为内核 / ffmpeg 共用的抽帧位置表（时长已知 10% 钳 [0.5,120]，未知 [10,3,1]） | `configure`、`find_ffmpeg`、`extract_frame`、`seek_positions`、`SEEK_DEFAULT`、`SEEK_MIN`、`SEEK_MAX`、`FRAME_TIMEOUT` |
+| `plugins/media-player/backend/scanner.py` | 条目构造、专辑键、封面路径与封面版本、封面字节生成器、`seek_positions` 纯函数；视频封面顺序为 目录封面 → 内核平台抽帧 → 前端兜底（内核返回失败/不可用即返回 None）；扩展名与解析规则版本（依赖由入口注入），`INDEX_VERSION` 当前为 6；封面生成世代 `COVER_GENERATION` 独立于 `INDEX_VERSION`（S5 视频帧切到平台解码器为 2；移除产品侧外部解码器回退后为 3）。封面名单不在这里：`cover_names` 构造时取自 `metadata.COVER_NAMES`，判定走 `metadata.find_folder_cover_path`；`build_item` 优先用内核路径的内部 `has_cover` | `MediaScanner`、`INDEX_VERSION`、`COVER_GENERATION`、`VIDEO_EXTS`、`item_id`、`find_cover`、`cover_mtime`、`cover_generator`、`has_embedded_cover`、`build_item`、`_kernel_video_frame`、`media_exts`、`cover_names`、`index_version`、`seek_positions`、`SEEK_DEFAULT`、`SEEK_MIN`、`SEEK_MAX` |
+| `plugins/media-player/backend/kernel_adapter.py` | 原生内核适配（非入口组件，入口注入）：路径形态检查、能力表判定、音频 / 视频 / 封面结果映射与内核结论；内核不可用/未声明/失败时调用方走降级；所有 `shell.backend.media_kernel` import 在函数内并包 `try/except ImportError` | `audio_parse`、`extract_cover`、`has_embedded_cover`、`video_probe`、`prepare_path`、`AUDIO_FIELDS`、`VIDEO_DURATION_FIELD` |
+| `plugins/media-player/backend/metadata.py` | 音频标签读取、诊断与内嵌 / 目录封面字节提取（内核优先，失败/不可用降级文件名解析；内嵌封面只由内核提取，否则只接目录封面）；目录封面候选名单与"取哪个文件"的唯一实现；`debug_meta` 的 `parse_source`（只剩 `kernel` / `filename`）只描述本次诊断的重新解析 | `MetadataReader`、`configure`、`read`、`debug_meta`、`extract_cover_bytes`、`has_embedded_cover`、`_read_by_filename`、`_find_folder_cover`、`find_folder_cover_path`、`COVER_NAMES`、`_parse_track`、`detect_image_mime`、`SUPPORTED_EXTS` |
+| `plugins/media-player/backend/video_meta.py` | 视频时长探测（仅原生内核：内核不可用、未声明或解析失败返回 None；路径形态检查先于任何内核调用） | `probe_duration`、`configure` |
 | `plugins/media-player/backend/freshness.py` | 统一刷新基建的规格声明与钩子，以及兼容刷新入口与扫描状态投影；`pass_end` 只在全根、非 `partial`、无读取错误、无不可达根时宣布索引权威并在后台触发一次视频封面预热；`shutdown` 置预热停止事件并有界等待；封面文件变化时重算 `has_cover`/`cover_mtime` 并失效对应条目的封面缓存行 | `FreshnessProvider`、`spec`、`key`、`derive`、`prune`、`audit`、`pass_end`、`rebuild`、`scan`、`status`、`cancel`、`shutdown`、`_refresh_covers`、`_start_warm`、`COVER_KEY_PREFIX`、`WARM_STOP_WAIT` |
 | `plugins/media-player/eq-presets/*.json` | 内置均衡器预设（`name`、`bands`） | `name`、`bands` |
-| `plugins/media-player/tool/library_tool.py` | 库外维护脚本：专辑标签、重复文件、歌词对照；`albums` 的读标签 / 写标签在函数内按需导入可选依赖 mutagen，缺失时明确报错（不静默退化成文件名解析），运行时与打包产物不依赖它 | `main`、`cmd_albums`、`cmd_dups`、`cmd_lrc`、`selftest`、`resolve_library`、`load_cache`、`build_plan`、`write_tags`、`raw_tags`、`survey`、`verify`、`_mutagen_file`、`_read_audio_meta`、`find_dups`、`scan_lyrics`、`LRC_QUARANTINE` |
+| `plugins/media-player/tool/library_tool.py` | 库外维护脚本：重复文件（dups）与歌词对照（lrc）；纯标准库，不读写音频标签，也不依赖第三方标签库；`--root`/配置根解析、`--selftest` | `main`、`cmd_dups`、`cmd_lrc`、`selftest`、`resolve_library`、`walk_files`、`find_dups`、`scan_lyrics`、`LRC_QUARANTINE` |
 | `plugins/media-player/frontend/index.html` | 内容页骨架（无 chrome）与脚本装载顺序 | `#app`、`.view-body.mp-main`、`#mp-stage`、`#player-bar`、`#media-content`、`#lyrics-page`、`#queue-popup`、`#eq-panel`、`#modal-playlist`、`#modal-add-to-playlist`、`#modal-eq-name` |
 | `plugins/media-player/frontend/media-player.css` | 全部样式与自有 CSS 变量 | `--mp-stage-vh`、`--mp-pb-height`、`--mp-accent-soft`、`--mp-accent-2`、`--mp-glass`、`--mp-glass-strong`、`--mp-gradient`、`--mp-shadow-1`、`--mp-shadow-2`、`--mp-radius`、`--mp-radius-sm`、`--mp-pop-bottom`、`--range-val`、`.mp-stage`、`.mp-playerbar`、`.mp-card`、`.mp-row`、`.mp-lyrics-page`、`.mp-modal`、`.mp-context-menu` |
 | `plugins/media-player/frontend/js/utils.js` | 工具层：URL、封面降级、图标、格式化、弹窗开关、网易云 ↔ 本地匹配、音量映射；封面 URL 的版本号用毫秒（`Math.round(秒 * 1000)`） | `MPUtils`、`formatTime`、`debounce`、`escapeHtml`、`itemIcon`、`mediaUrl`、`coverUrl`、`coverVersion`、`coverSrc`、`coverImg`、`fallbackCover`、`heroBg`、`icon`、`timeAgo`、`fmtDuration`、`setRangePercent`、`openModal`、`closeModal`、`normNcmText`、`ncmArtistTokens`、`matchNeteaseToLocal`、`VolumeMapper`、`linearToActual`、`actualToLinear`、`MPCoverFail` |
@@ -87,8 +86,7 @@
 | `media_export_missing` | `lines` = `None`、`title` = `'网易云缺失曲目'` | `success`、`path`、`count` 或 `error` | 整体重写缺失曲目清单 |
 | `media_put_thumb` | `item_id` = `''`、`data_url` = `''` | `success`、`error` | 前端抽帧结果回写 `ThumbCache`，仅接受 `data:image/` 前缀 |
 | `media_thumb_missing` | `item_ids` = `None` | `missing` | 批量判定封面未缓存项（上限 200） |
-| `media_debug_meta` | `item_id` = `''` | `file`、`mutagen_available`（兼容键，恒 `false`，已弃用，删除留给下一个 major）、`parsed`、`kernel_available`、`parse_source`（`kernel` / `filename`，只描述本次诊断重解析）、`kernel_outcome`、`kernel_error` 与内核解析明细（内核成功时来自内核结果）或 `error` | 标签解析诊断 |
-| `media_ffmpeg_status` | 无 | `available`、`path`、`configured` | 重新探测 ffmpeg |
+| `media_debug_meta` | `item_id` = `''` | `file`、`parsed`、`kernel_available`、`parse_source`（`kernel` / `filename`，只描述本次诊断重解析）、`kernel_outcome`、`kernel_error` 与内核解析明细（内核成功时来自内核结果）或 `error` | 标签解析诊断 |
 | `media_kernel_status` | `probe` = `False`（只接受 `True`/`False`/`"true"`/`"false"`，其他取值按 `False`） | `state`、`available`、`reason`、`binary`、`version`、`protocol`、`protocol_minor`、`platform`、`methods`、`features`、`capabilities`、`restarts`、`last_error` | 原生内核状态诊断（`diagnostics.kernel_status` 归一化 `probe` 后转发 `media_kernel.status`；`probe=True` 受冷却与 `closing` 约束；永不抛异常） |
 | `media_list_eq_presets` | 无 | 预设字典列表（`name`、`bands`、`id`） | 列出预设 |
 | `media_save_eq_preset` | `name` = `''`、`bands` = `None` | `success`、`id`、`name`、`bands` 或 `error` | 保存自定义预设 |
@@ -108,7 +106,7 @@
 | `get_thumb_data` | `rel_path`（item id） | `(bytes, mime)` 或 `None` | `/thumbs` 路由按 id 取封面（`CoverStore.get_thumb_data`） |
 | `get_settings` | 无 | 设置字典 | 设置面板初值 |
 | `save_settings` | `values` | 保存结果 | 触发 `on_settings_changed` |
-| `on_settings_changed` | `changed_keys` | 无 | 刷新 ffmpeg 通道、重建扫描根与索引 |
+| `on_settings_changed` | `changed_keys` | 无 | 重建扫描根与索引 |
 | `on_unload` | 无 | 无 | 取消在跑的校验并落盘索引 |
 
 ## 前端结构

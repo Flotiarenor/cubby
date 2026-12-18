@@ -479,7 +479,7 @@ class CoverSourceConsistencyTests(unittest.TestCase):
             directory = Path(tmp)
             (directory / 'folder.jpg').write_bytes(b'folder-cover')
             (directory / 'cover.jpg').write_bytes(b'cover-cover')
-            scanner = scanner_module.MediaScanner(models_module, metadata_module, None, None)
+            scanner = scanner_module.MediaScanner(models_module, metadata_module, None)
 
             picked = scanner.find_cover(directory)
             data = metadata_module.MetadataReader._find_folder_cover(

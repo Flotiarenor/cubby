@@ -1,14 +1,11 @@
 """音频标签读取、诊断与内嵌 / 目录封面字节提取。
 
-S8 起运行时不再依赖 mutagen：标签解析优先走原生内核（入口注入 `kernel_adapter`），
-内核不可用、未声明格式或解析失败时降级到文件名解析（`_read_by_filename`）。内嵌封面
-同理由内核提取；内核不可用、未覆盖的扩展名或提取失败时只接目录封面。维护工具在
-独立进程里以可选依赖读取/写入标签（见 `plugins/media-player/tool/library_tool.py`），
-不影响运行时路径。
+标签解析优先走原生内核（入口注入 `kernel_adapter`），内核不可用、未声明格式或解析
+失败时降级到文件名解析（`_read_by_filename`）。内嵌封面同理由内核提取；内核不可用、
+未覆盖的扩展名或提取失败时只接目录封面。运行时不依赖任何第三方标签库。
 
 `MetadataReader.debug_meta` 的 `parse_source` 只描述本次诊断调用的重新解析
-（`kernel` / `filename`），不写入索引；`mutagen_available` 保留为恒 False 的兼容键，
-已弃用（删除留给下一个 major 版本）。
+（`kernel` / `filename`），不写入索引。
 """
 
 from pathlib import Path
@@ -116,8 +113,6 @@ class MetadataReader:
         kernel = adapter.audio_parse(file_path) if adapter is not None else None
         info = {
             'file': str(file_path),
-            # 兼容键：S8 起运行时不再依赖 mutagen，值恒为 False；删除留给下一个 major。
-            'mutagen_available': False,
             'kernel_available': bool(kernel['available']) if kernel is not None else False,
             'parse_source': 'filename',
             'kernel_outcome': kernel['outcome'] if kernel is not None else None,

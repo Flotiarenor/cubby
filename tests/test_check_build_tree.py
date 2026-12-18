@@ -9,7 +9,7 @@
    `cubby-kernel` 存在且带 POSIX 可执行位（少了 `chmod +x` 用户会报 Permission denied）；
 2. 许可文件随安装树分发：`licenses/THIRD_PARTY_NOTICES.md` 与仓库 `licenses/**`
    契约清单列出的每个文件都必须在产物里；
-3. PYZ 禁用模块机制按模块边界判定（S8 起默认列表为 `mutagen`）；
+3. PYZ 禁用模块机制按模块边界判定（默认列表为空；显式传入拒绝名时生效）；
 4. 既有断言（必需文件、web-only 启动器、禁止内容）不退化。
 
 用例全部在临时产物树上构造，不依赖本机真实构建；`nt` / `posix` 分支通过平台名参数
@@ -262,61 +262,50 @@ class BuildTreeGateTests(unittest.TestCase):
 
     def test_forbidden_pyz_modules_match_module_boundary(self):
         modules = {
-            'mutagen', 'mutagen.id3', 'mutagen.id3._frames',
-            'mutagen_helper', 'mutagenx.foo', 'json',
+            'not_allowed', 'not_allowed.sub', 'not_allowed.sub.deep',
+            'not_allowed_helper', 'not_allowedx.foo', 'json',
         }
 
         self.assertEqual(
-            check_build_tree.forbidden_pyz_modules(modules, ['mutagen']),
-            ['mutagen', 'mutagen.id3', 'mutagen.id3._frames'],
+            check_build_tree.forbidden_pyz_modules(modules, ['not_allowed']),
+            ['not_allowed', 'not_allowed.sub', 'not_allowed.sub.deep'],
         )
-        self.assertEqual(check_build_tree.forbidden_pyz_modules(modules, ['mutagen_helper']),
-                         ['mutagen_helper'])
+        self.assertEqual(check_build_tree.forbidden_pyz_modules(modules, ['not_allowed_helper']),
+                         ['not_allowed_helper'])
         self.assertEqual(check_build_tree.forbidden_pyz_modules(modules, []), [])
-        self.assertEqual(
-            check_build_tree.forbidden_pyz_modules(modules),
-            ['mutagen', 'mutagen.id3', 'mutagen.id3._frames'],
-        )
-        self.assertEqual(tuple(check_build_tree.PYZ_FORBIDDEN_MODULES), ('mutagen',),
-                         'S8 起默认禁用列表为 mutagen')
+        self.assertEqual(check_build_tree.forbidden_pyz_modules(modules), [])
+        self.assertEqual(tuple(check_build_tree.PYZ_FORBIDDEN_MODULES), (),
+                         '默认禁用列表为空，拒绝名由调用方显式传入')
 
     def test_pyz_forbidden_check_does_not_parse_when_list_empty(self):
         errors: list = []
         with mock.patch.object(check_build_tree, '_pyz_module_names') as pyz:
-            check_build_tree.check_pyz_forbidden_modules(Path('Cubby.exe'), errors, banned=())
+            check_build_tree.check_pyz_forbidden_modules(Path('Cubby.exe'), errors)
 
         pyz.assert_not_called()
         self.assertEqual(errors, [])
 
-    def test_pyz_forbidden_check_uses_default_mutagen_list(self):
-        errors: list = []
-        with mock.patch.object(check_build_tree, '_pyz_module_names',
-                               return_value={'mutagen.id3', 'json'}):
-            check_build_tree.check_pyz_forbidden_modules(Path('Cubby.exe'), errors)
-
-        self.assertEqual(len(errors), 1, errors)
-        self.assertIn('mutagen.id3', errors[0])
-
     def test_pyz_forbidden_check_reports_hits_and_ignores_boundary_misses(self):
         errors: list = []
         with mock.patch.object(check_build_tree, '_pyz_module_names',
-                               return_value={'mutagen.id3', 'mutagen', 'mutagen_helper', 'json'}):
-            check_build_tree.check_pyz_forbidden_modules(Path('Cubby.exe'), errors, banned=('mutagen',))
+                               return_value={'not_allowed.sub', 'not_allowed',
+                                             'not_allowed_helper', 'json'}):
+            check_build_tree.check_pyz_forbidden_modules(Path('Cubby.exe'), errors, banned=('not_allowed',))
 
         self.assertEqual(len(errors), 2, errors)
-        self.assertTrue(any('mutagen.id3' in e for e in errors), errors)
+        self.assertTrue(any('not_allowed.sub' in e for e in errors), errors)
         self.assertTrue(any('禁用模块' in e for e in errors), errors)
-        self.assertFalse(any('mutagen_helper' in e for e in errors), errors)
+        self.assertFalse(any('not_allowed_helper' in e for e in errors), errors)
 
         errors = []
         with mock.patch.object(check_build_tree, '_pyz_module_names', return_value={'json'}):
-            check_build_tree.check_pyz_forbidden_modules(Path('Cubby.exe'), errors, banned=('mutagen',))
+            check_build_tree.check_pyz_forbidden_modules(Path('Cubby.exe'), errors, banned=('not_allowed',))
         self.assertEqual(errors, [])
 
     def test_pyz_forbidden_check_reports_parse_failure(self):
         errors: list = []
         with mock.patch.object(check_build_tree, '_pyz_module_names', side_effect=RuntimeError('boom')):
-            check_build_tree.check_pyz_forbidden_modules(Path('Cubby.exe'), errors, banned=('mutagen',))
+            check_build_tree.check_pyz_forbidden_modules(Path('Cubby.exe'), errors, banned=('not_allowed',))
 
         self.assertEqual(len(errors), 1, errors)
         self.assertIn('PYZ', errors[0])

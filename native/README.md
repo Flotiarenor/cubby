@@ -439,8 +439,8 @@ EBML 字符串 1 KiB、短请求池 4、抽帧池 2。
   GDI、COM），许可文本在 `licenses/rust/windows*/`；非 Windows 目标不编译这些代码与依赖。
   Linux 解码不引入新许可文本（`libdl` 是 glibc 的一部分，GStreamer 由运行环境提供、不随产物
   分发）。
-- 不引任何自带视频解码器的 crate、不引编解码 SDK；JPEG 编码自写；不参考 mutagen 源码，
-  各格式按容器规范独立实现。
+- 不引任何自带视频解码器的 crate、不引编解码 SDK；JPEG 编码自写；各格式按容器规范
+  独立实现。
 - 许可清单一律并入仓库根 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)（单一
   来源，不在此维护第二份）；每个 crate 的许可全文放在 `licenses/rust/<crate>-<version>/`，
   说明见 [licenses/rust/README.md](../licenses/rust/README.md)。新增 crate 前先过许可与体积
@@ -469,9 +469,9 @@ EBML 字符串 1 KiB、短请求池 4、抽帧池 2。
 - S6 原生侧已完成（Linux GStreamer 运行时动态加载、能力探测、容器矩阵与真实抽帧验证）；
   S4 适配层与 S5 插件侧（`cover_generator`、后台预热、封面世代）也已合入。Android 执行路径
   本轮未实现（库形态与 JNI 接口保留）；性能基准（Linux 冷启动含 GStreamer 插件扫描、各容器
-  抽帧耗时、与 ffmpeg 每 seek 30 秒口径的差异）由 S8 写入 `native/BENCHMARKS.md` 的对应段落，
+  抽帧耗时）由 S8 写入 `native/BENCHMARKS.md` 的对应段落，
   本 README 的 Linux 段只记录本机一次性实测数据。
-- S2b 未做性能基准；冷启动、解析耗时、内存与 ffmpeg 对比由 S8 的基准工具写入
+- S2b 未做性能基准；冷启动、解析耗时、内存与抽帧基准由 S8 的基准工具写入
   `native/BENCHMARKS.md`（当前只记录阈值与依据）。
 - S2b 未接入 Python 生产代码（S4 做适配层与能力表采用）；16 MiB 超大封面的
   `too_large` 预期差异、真实媒体库逐文件对拍与白名单由 S4/S8 的 `kernel_parity.py` 记录。

@@ -231,9 +231,9 @@ def check_pyz_covers_hidden_imports(exe: Path, errors: list) -> None:
                       f'（插件动态 import 会在运行时失败，表现为该插件消失）')
 
 
-# PYZ 归档里绝不允许出现的模块（按模块边界判定）。S8 移除 mutagen 运行时依赖后
-# 在此登记 `mutagen`，产物若仍带着它会让 check_build_tree 直接失败。
-PYZ_FORBIDDEN_MODULES: tuple[str, ...] = ('mutagen',)
+# PYZ 归档里不允许出现的模块（按模块边界判定）。默认空列表表示不启用；
+# 需要时由调用方显式传入，或把模块名登记到这个列表。
+PYZ_FORBIDDEN_MODULES: tuple[str, ...] = ()
 
 
 def forbidden_pyz_modules(modules: set[str],

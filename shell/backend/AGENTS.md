@@ -22,7 +22,7 @@
 | `thumb_cache.py` | 缩略图缓存与维护；`generation` 列（默认 0）承接解析来源 / 解码器切换造成的封面字节变化，旧行自动失效 | `ThumbCache` `cache_stats` `clear_all_caches` |
 | `native_platform.py` | 平台键与仓库内内核相对路径的唯一实现（纯标准库） | `PlatformKeyError` `platform_key` `kernel_relative_path` |
 | `native_kernel.py` | 原生内核 sidecar 的进程管理：定位 / 启动 / 协议收发 / 超时取消 / 重启冷却 / 状态 / 关闭；唯一持有内核进程与管道 | `KernelError` `KernelRequestError` `KernelTimeout` `KernelUnavailableError` `KernelProtocolError` `KernelProcess` `get_kernel` `shutdown_kernel` `kernel_status` `reset_kernel_for_tests` |
-| `media_kernel.py` | 插件与壳诊断可见的领域门面：线协议结果映射为 `KernelOutcome` 四态；不含 mutagen/ffmpeg 回退 | `KernelOutcome` `status` `capabilities` `parse_audio` `probe_video` `extract_audio_cover` `extract_frame` |
+| `media_kernel.py` | 插件与壳诊断可见的领域门面：线协议结果映射为 `KernelOutcome` 四态；不含旧路径回退 | `KernelOutcome` `status` `capabilities` `parse_audio` `probe_video` `extract_audio_cover` `extract_frame` |
 | `tasks.py` | 后台任务 | `BackgroundTask` |
 | `settings_store.py` | 每插件一个 JSON 的设置存储 | `SettingsStore` |
 | `shell_prefs.py` `shell_info.py` | 壳的外观偏好与运行期信息 | `ShellPrefs` `ShellInfo` |
@@ -38,7 +38,7 @@
 ## 规则
 
 - **动态导入必须登记**：插件后端由运行时 `importlib` 加载，它 import 的每个 `shell.backend.*` 与第三方模块都要写进 `docs/Releases/spec_common.py` 的 `HIDDEN_IMPORTS`，第三方包同时写进 `requirements.txt`。判定与门禁见 [docs/Releases/AGENTS.md](../../docs/Releases/AGENTS.md)。
-- **共享原生内核只经 `native_kernel` 持有进程**：只有它能启动、持有、停止内核并读写其 stdin/stdout/stderr；`media_kernel` 只把内核结果映射为 `KernelOutcome` 四态，不含 mutagen/ffmpeg 回退；插件组件用完整点分路径 `from shell.backend.media_kernel import ...`（不用 `from shell.backend import media_kernel`），包在 `try/except ImportError` 中，导入失败按旧路径回退。`shutdown_kernel()` 只由壳的退出路径调用（`main.py` 在现有 `atexit` 注册段之前注册一次幂等兜底）。插件只 import `media_kernel` 是约定而非安全边界，文档不宣称强制隔离；内核不是 `docs/core-direction.md` 的插件 runtime，不走 manifest 的独立运行环境声明 / venv 发现，不经 `PluginBase.adapter_*`。`CUBBY_NATIVE_KERNEL` 只接受完整可执行文件路径或 `off`，仅作诊断与测试覆盖。
+- **共享原生内核只经 `native_kernel` 持有进程**：只有它能启动、持有、停止内核并读写其 stdin/stdout/stderr；`media_kernel` 只把内核结果映射为 `KernelOutcome` 四态，不含旧路径回退；插件组件用完整点分路径 `from shell.backend.media_kernel import ...`（不用 `from shell.backend import media_kernel`），包在 `try/except ImportError` 中，导入失败按旧路径回退。`shutdown_kernel()` 只由壳的退出路径调用（`main.py` 在现有 `atexit` 注册段之前注册一次幂等兜底）。插件只 import `media_kernel` 是约定而非安全边界，文档不宣称强制隔离；内核不是 `docs/core-direction.md` 的插件 runtime，不走 manifest 的独立运行环境声明 / venv 发现，不经 `PluginBase.adapter_*`。`CUBBY_NATIVE_KERNEL` 只接受完整可执行文件路径或 `off`，仅作诊断与测试覆盖。
 - **插件组件只 import 这里**：插件后端组件不是包、目录不在 `sys.path` 上，组件之间不能互相 import（门禁 `tools/check_plugin_layering.py` 的 R3 会拦）。无状态工具与跨组件契约因此放在本目录，由组件直接 `from shell.backend...` 引入；形态与迁移步骤见 [docs/plugin-backend-layout.md](../../docs/plugin-backend-layout.md)。这里给出的端口（`ports.py`）与工具（`json_cache.py`、`media_catalog.py`）因此成为插件后端的公开契约：改它们的签名等于改插件契约，`pyright main.py shell tools plugins` 会在插件侧把破坏点报出来。
 - **用户数据只写在用户数据根**（由 `paths.py` 的 `get_user_data_dir()` 决定）：安装目录放只读资源，运行时不得往安装目录写文件 —— 否则覆盖升级会踩到旧版本留下的文件。便携模式由 exe 旁的 `PORTABLE_MARKER` 显式声明，不由"目录可写"推断。
 - **设置存储只走原子写入**：`SettingsStore` 用 `tempfile` + `fsync` + `os.replace`，不要改回 `open(w)` 直接覆写。

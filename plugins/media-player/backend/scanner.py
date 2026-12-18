@@ -2,26 +2,42 @@
 
 - 音频专辑按 ID3/Flac/MP4 标签中的「专辑 + 专辑艺术家」聚合；
   `has_cover` 只做检测，封面字节由 ThumbCache 懒生成（见 `cover_generator`）。
-- 视频专辑按目录聚合；`has_cover` 恒为 True（目录封面图优先，否则由内核平台
-  解码器 / ffmpeg / 前端 canvas 抽帧回写缓存）。
+- 视频专辑按目录聚合；`has_cover` 恒为 True（目录封面图优先，否则由原生内核平台
+  解码器抽取，失败则由前端 canvas 抽帧回写缓存）。
 - **遍历与"哪些文件要重算"不在这里**：统一刷新基建（`shell/backend/freshness.py`）
   负责目录级短路、指纹比对、幽灵清理，只把新增/变化的文件交给本模块构造。
 
-依赖全部由入口注入（`models` / `metadata` / `video_meta` / `ffmpeg` 四个兄弟模块）：
+依赖全部由入口注入（`models` / `metadata` / `video_meta` 三个兄弟模块）：
 插件后端不是包、目录不在 `sys.path` 上，组件之间不互相 import。
 """
 
 import hashlib
 from pathlib import Path
-from typing import Any, FrozenSet, Optional
+from typing import Any, FrozenSet, List, Optional
 
 #: 索引结构与解析规则的版本。升级它 = 让统一刷新基建整体作废派生数据后重建。
 #: S4 音频标签/时长/封面切到原生内核，由 5 递增到 6（索引文件格式不变）。
 INDEX_VERSION = 6
 
 #: 封面生成世代：独立于 `INDEX_VERSION`，递增它让旧 generation 的封面缓存行自动失效。
-#: S4 音频内嵌封面切到内核（1）；S5 视频帧切到平台解码器时递增到 2，`INDEX_VERSION` 不变。
-COVER_GENERATION = 2
+#: S4 音频内嵌封面切到内核（1）；S5 视频帧切到平台解码器（2）；
+#: 移除产品侧外部解码器回退后视频帧来源只剩内核/前端兜底，递增到 3（`INDEX_VERSION` 不变）。
+COVER_GENERATION = 3
+
+#: 视频抽帧 seek 位置常量：时长已知取 10% 钳 [0.5, 120] 秒；未知时依次尝试 10/3/1 秒。
+SEEK_DEFAULT = 10.0
+SEEK_MIN = 0.5
+SEEK_MAX = 120.0
+
+
+def seek_positions(duration: Optional[float]) -> List[float]:
+    """内核抽帧的 seek 位置（秒）：时长已知取 10% 钳 [0.5, 120]；未知时 [10, 3, 1]。
+
+    前端 `frame-extractor.js` 的 `[10, 30, 60]` 是独立的前端 canvas 兜底策略。
+    """
+    if duration and duration > 0:
+        return [max(SEEK_MIN, min(duration * 0.1, SEEK_MAX))]
+    return [SEEK_DEFAULT, 3.0, 1.0]
 
 #: 视频扩展名（音频扩展名以 `metadata.SUPPORTED_EXTS` 为准，构造时取一次）。
 VIDEO_EXTS: FrozenSet[str] = frozenset(
@@ -57,11 +73,11 @@ def _video_album_key(namespace: str, rel_dir: str) -> str:
 
 
 def _kernel_video_frame(src_path: Any, seeks: list) -> Optional[tuple]:
-    """原生内核平台抽帧：成功返回 `(bytes, mime)`，其余情况返回 None（调用方回退 ffmpeg）。
+    """原生内核平台抽帧：成功返回 `(bytes, mime)`，其余情况返回 None（交由前端兜底）。
 
     import 写在函数内并包在 `try/except ImportError` 中；内核门面把
     `decoder_unavailable` / `frame_unavailable` / `unsupported` / `failed` /
-    `unavailable` 都归为「本次未产出帧」，一律留给 ffmpeg / 前端兜底。
+    `unavailable` 都归为「本次未产出帧」。
     """
     try:
         from shell.backend.media_kernel import extract_frame
@@ -83,12 +99,10 @@ def _kernel_video_frame(src_path: Any, seeks: list) -> Optional[tuple]:
 class MediaScanner:
     """把一个媒体文件构造成 `MediaItem`；也提供封面字节生成器。"""
 
-    def __init__(self, models: Any, metadata: Any, video_meta: Any,
-                 ffmpeg: Any) -> None:
+    def __init__(self, models: Any, metadata: Any, video_meta: Any) -> None:
         self._models = models
         self._metadata = metadata
         self._video_meta = video_meta
-        self._ffmpeg = ffmpeg
         self.audio_exts: FrozenSet[str] = frozenset(metadata.SUPPORTED_EXTS)
         self.video_exts: FrozenSet[str] = VIDEO_EXTS
         self.cover_names = tuple(metadata.COVER_NAMES)
@@ -113,14 +127,13 @@ class MediaScanner:
             return None
 
     def cover_generator(self, src_path: Path) -> Optional[tuple]:
-        """ThumbCache 自定义生成器：音频内嵌封面 / 视频封面（目录 → 内核 → ffmpeg）。
+        """ThumbCache 自定义生成器：音频内嵌封面 / 视频封面（目录 → 内核）。
 
         返回 (bytes, mime) 或 None（失败不缓存）。线程池会并发调用，无共享可变状态。
         视频优先级：同目录封面图（零成本）→ 原生内核平台抽帧（Windows 的 Media
-        Foundation / Shell 缩略图；`seeks` 经注入的 `video_ffmpeg.seek_positions`
-        取得）→ ffmpeg 后端抽帧（可选通道，路径来自设置 ffmpeg_path 或 PATH）→
-        都没有则返回 None，由前端 canvas 抽帧兜底。内核成功时帧 MIME 用内核返回值。
-        音频路径不变（仍走 `metadata.MetadataReader.extract_cover_bytes`）。
+        Foundation / Shell 缩略图，Linux 的 GStreamer；`seeks` 由 `seek_positions`
+        给出）→ 都没有则返回 None，由前端 canvas 抽帧兜底。内核成功时帧 MIME 用
+        内核返回值。音频路径不变（仍走 `metadata.MetadataReader.extract_cover_bytes`）。
         """
         try:
             suffix = Path(src_path).suffix.lower()
@@ -134,14 +147,9 @@ class MediaScanner:
                 if data:
                     return (data, self._metadata.detect_image_mime(data))
                 duration = self._video_meta.probe_duration(str(src_path))
-                seeks = self._ffmpeg.seek_positions(duration)
-                # 2. 原生内核平台抽帧（内核不可用、解码器缺失或取不到帧则继续回退）
-                kernel_frame = _kernel_video_frame(src_path, seeks)
-                if kernel_frame:
-                    return kernel_frame
-                # 3. ffmpeg 后端抽帧（未配置/失败则交给前端兜底）
-                frame = self._ffmpeg.extract_frame(str(src_path), duration=duration)
-                return (frame, 'image/jpeg') if frame else None
+                seeks = seek_positions(duration)
+                # 2. 原生内核平台抽帧；失败/不可用则返回 None，由前端 canvas 兜底
+                return _kernel_video_frame(src_path, seeks)
         except Exception:
             pass
         return None

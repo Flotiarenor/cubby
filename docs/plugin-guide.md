@@ -551,7 +551,7 @@ ok = self.thumb_cache.put(rel, jpeg_bytes, 'image/jpeg', self.root_dir / rel)
 
 ```python
 def video_frame_generator(src_path: Path):
-    """视频抽帧（PyAV/ffmpeg 等）：失败返回 None 即不缓存。"""
+    """视频抽帧（平台解码器等）：失败返回 None 即不缓存。"""
     if src_path.suffix.lower() not in ('.mp4', '.mkv', ...):
         return None
     frame = extract_frame(src_path)          # → PIL Image / bytes

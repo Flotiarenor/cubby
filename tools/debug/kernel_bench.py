@@ -3,19 +3,18 @@
 用法：
     venv/Scripts/python.exe tools/debug/kernel_bench.py <样本目录>
     venv/Scripts/python.exe tools/debug/kernel_bench.py <样本目录> --json
-    venv/Scripts/python.exe tools/debug/kernel_bench.py <样本目录> --kernel-bin <内核> --ffmpeg-bin <ffmpeg>
+    venv/Scripts/python.exe tools/debug/kernel_bench.py <样本目录> --kernel-bin <内核>
 
-样本由调用方准备（例如用 ffmpeg 生成真实媒体）；目录不存在或没有插件支持的媒体
-文件时以退出码 2 失败，不生成样本、不写媒体文件、不写索引或缓存。输出包含：
+样本由调用方准备（可用外部 ffmpeg 生成真实媒体作为**测试夹具**；ffmpeg 不是产品
+通道）；目录不存在或没有插件支持的媒体文件时以退出码 2 失败，不生成样本、不写媒体
+文件、不写索引或缓存。输出包含：
 - 样本规模与格式分布；
 - 每个音频文件的解析耗时（内核适配路径 vs 文件名降级基线）与解析来源；
-- 每个视频文件的时长、内核抽帧耗时/成功率/解码器、ffmpeg 通道耗时/成功率与
-  `scanner.cover_generator` 回退链耗时；
+- 每个视频文件的时长、内核抽帧耗时/成功率/解码器与 `scanner.cover_generator` 回退链；
 - 内核进程冷启动耗时、启动后基线内存与负载后内存（WorkingSet / PeakWorkingSet；
   Windows 经 PowerShell 读取，Linux 读 /proc/<pid>/status；平台读不到时为空）。
 
-退出码：0 完成；2 参数/环境问题（样本目录为空、内核缺失、模块加载失败）。ffmpeg 不可用时
-不失败，只在输出里标注 ffmpeg 通道不可用。
+退出码：0 完成；2 参数/环境问题（样本目录为空、内核缺失、模块加载失败）。
 """
 
 from __future__ import annotations
@@ -69,7 +68,6 @@ def _load_plugin_modules() -> Dict[str, Any]:
         'scanner': load_sibling(str(backend / 'scanner.py'), 'scanner', 'mp_bench'),
         'models': load_sibling(str(backend / 'models.py'), 'models', 'mp_bench'),
         'adapter': load_sibling(str(backend / 'kernel_adapter.py'), 'kernel_adapter', 'mp_bench'),
-        'video_ffmpeg': load_sibling(str(backend / 'video_ffmpeg.py'), 'video_ffmpeg', 'mp_bench'),
     }
     modules['metadata'].configure(modules['adapter'])
     modules['video_meta'].configure(modules['adapter'])
@@ -174,18 +172,15 @@ def _bench_audio(path: Path, modules: Dict[str, Any], rounds: int) -> Dict[str, 
     }
 
 
-def _bench_video(path: Path, modules: Dict[str, Any], rounds: int,
-                 ffmpeg_available: bool) -> Dict[str, Any]:
+def _bench_video(path: Path, modules: Dict[str, Any], rounds: int) -> Dict[str, Any]:
     from shell.backend import media_kernel
 
-    metadata = modules['metadata']
     video_meta = modules['video_meta']
     scanner = modules['scanner']
-    video_ffmpeg = modules['video_ffmpeg']
     models = modules['models']
 
     duration_ms, duration = _measure_ms(lambda: video_meta.probe_duration(str(path)), rounds)
-    seeks = video_ffmpeg.seek_positions(duration)
+    seeks = scanner.seek_positions(duration)
 
     def kernel_frame() -> Any:
         return media_kernel.extract_frame(path, seeks=seeks, max_width=640)
@@ -194,20 +189,8 @@ def _bench_video(path: Path, modules: Dict[str, Any], rounds: int,
     frame = outcome.value if outcome is not None and outcome.status == 'ok' and isinstance(outcome.value, dict) else None
     kernel_ok = bool(frame and isinstance(frame.get('data'), bytes) and frame.get('data'))
 
-    ffmpeg_row: Dict[str, Any] = {'available': bool(ffmpeg_available)}
-    if ffmpeg_available:
-        ffmpeg_ms, ffmpeg_data = _measure_ms(
-            lambda: video_ffmpeg.extract_frame(str(path), duration=duration), rounds)
-        ffmpeg_row.update({
-            'ok': bool(ffmpeg_data),
-            'ms': round(ffmpeg_ms, 3),
-            'bytes': len(ffmpeg_data) if ffmpeg_data else 0,
-        })
-    else:
-        ffmpeg_row.update({'ok': False, 'ms': None, 'bytes': 0})
-
     scanner_obj = scanner.MediaScanner(
-        models, metadata, video_meta, video_ffmpeg)
+        models, modules['metadata'], video_meta)
     cover_ms, cover = _measure_ms(lambda: scanner_obj.cover_generator(path), 1)
     return {
         'file': path.name,
@@ -223,7 +206,6 @@ def _bench_video(path: Path, modules: Dict[str, Any], rounds: int,
             'decoder': frame.get('decoder') if frame else None,
             'bytes': len(frame.get('data', b'')) if frame else 0,
         },
-        'ffmpeg_frame': ffmpeg_row,
         'cover_generator': {
             'ok': cover is not None,
             'ms': round(cover_ms, 3),
@@ -233,7 +215,7 @@ def _bench_video(path: Path, modules: Dict[str, Any], rounds: int,
     }
 
 
-def _run_bench(samples: Path, kernel: Path, ffmpeg_bin: Optional[str],
+def _run_bench(samples: Path, kernel: Path,
                rounds: int) -> Dict[str, Any]:
     from shell.backend import native_kernel
 
@@ -245,8 +227,6 @@ def _run_bench(samples: Path, kernel: Path, ffmpeg_bin: Optional[str],
     try:
         from shell.backend import media_kernel
         modules = _load_plugin_modules()
-        if ffmpeg_bin:
-            modules['video_ffmpeg'].configure(ffmpeg_bin)
         metadata = modules['metadata']
         scanner = modules['scanner']
         audio_exts = set(metadata.SUPPORTED_EXTS)
@@ -264,12 +244,11 @@ def _run_bench(samples: Path, kernel: Path, ffmpeg_bin: Optional[str],
 
         audio_rows: List[Dict[str, Any]] = []
         video_rows: List[Dict[str, Any]] = []
-        ffmpeg_available = bool(modules['video_ffmpeg'].find_ffmpeg())
         for path in media:
             if path.suffix.lower() in audio_exts:
                 audio_rows.append(_bench_audio(path, modules, rounds))
             else:
-                video_rows.append(_bench_video(path, modules, rounds, ffmpeg_available))
+                video_rows.append(_bench_video(path, modules, rounds))
 
         process = native_kernel.get_kernel()
         workload_memory = _process_memory(_pid_of(process))
@@ -291,7 +270,6 @@ def _run_bench(samples: Path, kernel: Path, ffmpeg_bin: Optional[str],
             },
             'audio': audio_rows,
             'video': video_rows,
-            'ffmpeg_available': ffmpeg_available,
         }
     finally:
         native_kernel.reset_kernel_for_tests()
@@ -327,16 +305,15 @@ def _format_markdown(report: Dict[str, Any]) -> str:
             f" | {row['adapted_ms']} | {row['fallback_ms']} | {row['differing_fields']} |")
     lines.extend([
         '',
-        '| 视频文件 | 时长 s | 内核抽帧 | 内核 ms | 解码器 | ffmpeg 成功 / ms | 回退链成功 / ms |',
-        '| --- | --- | --- | --- | --- | --- | --- |',
+        '| 视频文件 | 时长 s | 内核抽帧 | 内核 ms | 解码器 | 回退链成功 / ms |',
+        '| --- | --- | --- | --- | --- | --- |',
     ])
     for row in report['video']:
-        ffmpeg = row['ffmpeg_frame']
         cover = row['cover_generator']
         lines.append(
             f"| {row['file']} | {row['duration']} | {row['kernel_frame']['ok']}"
             f" | {row['kernel_frame']['ms']} | {row['kernel_frame']['decoder']}"
-            f" | {ffmpeg['ok']} / {ffmpeg['ms']} | {cover['ok']} / {cover['ms']} |")
+            f" | {cover['ok']} / {cover['ms']} |")
     return '\n'.join(lines)
 
 
@@ -346,7 +323,6 @@ def _parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument('samples', help='样本目录（含真实音频 / 视频；不存在或没有支持的文件时报错）')
     parser.add_argument('--json', action='store_true', help='输出 JSON 而不是 Markdown')
     parser.add_argument('--kernel-bin', help='内核二进制路径；缺省读 CUBBY_NATIVE_KERNEL 或平台默认路径')
-    parser.add_argument('--ffmpeg-bin', help='ffmpeg 可执行文件路径；缺省从 PATH 探测')
     parser.add_argument('--rounds', type=int, default=3, help='每个计时项重复次数（中位数；默认 3）')
     return parser.parse_args(argv)
 
@@ -366,7 +342,7 @@ def main(argv: Optional[List[str]] = None) -> int:
               file=sys.stderr)
         return 2
     try:
-        report = _run_bench(samples.resolve(), kernel, args.ffmpeg_bin, args.rounds)
+        report = _run_bench(samples.resolve(), kernel, args.rounds)
     except EnvironmentError as error:
         print(f'kernel_bench: {error}', file=sys.stderr)
         return 2

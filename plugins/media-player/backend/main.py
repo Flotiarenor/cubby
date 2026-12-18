@@ -33,7 +33,6 @@ _kernel_adapter = load_sibling(__file__, 'kernel_adapter', 'media_player')
 # 内核适配组件由入口注入两个解析组件（组件之间不互相 import；未注入时按旧路径回退）。
 _metadata.configure(_kernel_adapter)
 _video_meta.configure(_kernel_adapter)
-_ffmpeg = load_sibling(__file__, 'video_ffmpeg', 'media_player')
 _scanner = load_sibling(__file__, 'scanner', 'media_player')
 _paths = load_sibling(__file__, 'paths', 'media_player')
 _index = load_sibling(__file__, 'index', 'media_player')
@@ -57,7 +56,7 @@ class MediaPlayerPlugin(PluginBase):
         # 显式写 PluginBase.get_data_root(self) 而不是 super()：不依赖 MRO 顺序。
         self.paths = _paths.PathLayout(self, PluginBase.get_data_root(self),
                                        lambda: PluginBase.get_data_root(self))
-        self.scanner = _scanner.MediaScanner(_models, _metadata, _video_meta, _ffmpeg)
+        self.scanner = _scanner.MediaScanner(_models, _metadata, _video_meta)
         self.index = _index.MediaIndex(self.paths.cache_file,
                                        self.scanner.index_version, _models)
         self.state = _state.UserStateStore(self.paths, self.index,
@@ -78,12 +77,10 @@ class MediaPlayerPlugin(PluginBase):
         self.lyrics = _lyrics.LyricsReader(self.index)
         self.presets = _presets.EqPresets(Path(__file__).parent.parent / 'eq-presets')
         self.diagnostics = _diagnostics.AudioDiagnostics(
-            self.index, self, _ffmpeg,
+            self.index,
             lambda: load_sibling(__file__, 'metadata', 'media_player'))
         self.freshness = _freshness.FreshnessProvider(
             self.paths, self.index, self.covers, self.scanner, lambda: engine_for(self))
-        # ffmpeg 可选通道：注入用户设置路径（探测结果缓存，设置变更时刷新）
-        _ffmpeg.configure(self.setting('ffmpeg_path') or '')
 
     def _verified_keys(self) -> Optional[Set[str]]:
         """整趟校验确认存在的条目键；没有权威结论时返回 None。
@@ -131,7 +128,6 @@ class MediaPlayerPlugin(PluginBase):
             'media_put_thumb': self.covers.put,
             'media_thumb_missing': self.covers.missing,
             'media_debug_meta': self.diagnostics.debug_meta,
-            'media_ffmpeg_status': self.diagnostics.ffmpeg_status,
             'media_kernel_status': self.diagnostics.kernel_status,
             'media_list_eq_presets': self.presets.list_all,
             'media_save_eq_preset': self.presets.save,
@@ -159,8 +155,6 @@ class MediaPlayerPlugin(PluginBase):
     def on_settings_changed(self, changed_keys) -> None:
         """设置变更：按改动范围重绑组件状态（入口是唯一知道依赖关系的编排点）。"""
         changed = set(changed_keys)
-        if 'ffmpeg_path' in changed:
-            _ffmpeg.configure(self.setting('ffmpeg_path') or '')
         if 'media_roots' not in changed:
             return
         old_root = self.paths.root_dir
