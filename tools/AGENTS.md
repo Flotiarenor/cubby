@@ -20,8 +20,8 @@
 | `check_frontend_escape.cjs` | 前端属性注入的转义一致性（用 node 运行） | 改前端脚本或样式 |
 | `plugin_ci.py` | 按插件拆分 CI 测试：`--list` 从 manifest 生成矩阵，`--core` 跑共享测试，`--plugin <name>` 跑单插件测试；测试归属按 `test_<插件名下划线>_*` 前缀 | CI 的 `test` 与 `plugin` job；改测试归属规则时 |
 | `shell_e2e_smoke.py` | 真实浏览器冒烟门禁：用 `unittest` 跑 `tests/test_shell_browser_e2e.py`（壳整体链路：导航渲染 / iframe 挂载 / 生命周期通知 / 控制台零错误）与 `tests/test_splitter_browser_e2e.py`（侧栏拖动逐帧跟随 / 落盘 / 把手占位），共 14 条、真实壳 + 无头 Chrome；并把"用例被跳过""用例数少于预期"判为失败。退出码 `0` 通过、`1` 有用例失败或被跳过、`2` 缺 selenium / Chrome / 已构建的 `shell/frontend/dist` | 改壳前端交互、改这条门禁本身；CI 的 shell-e2e job |
-| `build_native.py` | 在 `native/` 下跑 `cargo build --release --locked` 并把 cubby-kernel 复制到 `native/bin/<platform-key>/`；`--check` 校验产物存在且 `--version` 的协议主版本为 1 | 构建工具 / 条件门禁：日常提交前清单不含它；改 `native/**`、`tools/build_native.py`、`shell/backend/native_platform.py`，或打包流水线与需要验证 Rust 产物时调用 |
-| `debug/kernel_session.py` | 用真实内核二进制跑协议会话与样本断言（hello → capabilities → parse_audio / probe_video / extract_cover / extract_frame → 并发 → cancel → shutdown）；`--samples` 缺失或缺少同名样本时生成 17 种合成样本（10 种音频 + 7 种视频，已有同名文件直接使用），`--no-generate` 只用已有样本（17 个都在时按真实/外部样本只校验字段形状）；合成 `sample.mp4` 不是可解码 H.264：Windows 用 ffmpeg 生成真实 H.264 `sample.mp4` 后跑 `--no-generate --expect-frame`，`--expect-no-decoder` 只适用于无可用解码器的平台（非 Windows；Windows 上会被明确拒绝）；`--app-url` 等 /health 后调用 media_kernel_status | 构建 / 验收工具（不是手工调试脚本）：不进日常 lint 清单；CI 的 kernel-e2e 作业（Windows 用真实 H.264 + `--expect-frame --no-generate`）、打包流水线与产物验收调用 |
+| `build_native.py` | 在 `native/` 下跑 `cargo build --release --locked` 并把 cubby-kernel 复制到 `native/bin/<platform-key>/`；`--check` 校验产物存在且 `--version` 的协议主版本为 1 | 构建工具 / 条件门禁：日常提交前清单不含它；改 `native/**`、`tools/build_native.py`、`shell/backend/native_platform.py`，或打包流水线（`ci.yml` 的 `package`、`package-smoke.yml`、`release.yml`、本地 `build-release.*`）与需要验证 Rust 产物时调用；Linux 打包入口都在 `python:3.12-slim-bookworm` 容器内构建 |
+| `debug/kernel_session.py` | 用真实内核二进制跑协议会话与样本断言（hello → capabilities → parse_audio / probe_video / extract_cover / extract_frame → 并发 → cancel → shutdown）；`--samples` 缺失或缺少同名样本时生成 17 种合成样本（10 种音频 + 7 种视频，已有同名文件直接使用），`--no-generate` 只用已有样本（17 个都在时按真实/外部样本只校验字段形状）；合成 `sample.mp4` 不是可解码 H.264：Windows 与 Linux with-gstreamer 用 ffmpeg 生成真实 H.264 `sample.mp4` 后跑 `--no-generate --expect-frame`，Linux no-gstreamer 在无 GStreamer 的干净容器里跑 `--expect-no-decoder`（Windows 上会被明确拒绝）；`--app-url` 等 /health 后调用 media_kernel_status，产物冒烟用 `--bin <产物内内核> --samples <临时目录>` | 构建 / 验收工具（不是手工调试脚本）：不进日常 lint 清单；CI 的 kernel-e2e（Windows / Linux with-gstreamer / Linux no-gstreamer 三条）与全部打包入口的产物直跑冒烟、以及 `release.yml` Windows 与 `release.yml`/`package-smoke.yml` Linux `debian:12` 的应用侧 `--app-url` 冒烟调用 |
 | `debug/kernel_parity.py` | 逐文件对拍 media-player 的内核适配路径与旧 mutagen 路径：`MetadataReader.read` 字段、由 `_audio_album_key` 推导的 `album_key`、`MediaAlbum.artist`、`has_cover` 与视频时长；预期差异（视频/音频时长精度、内核按规范读到 mutagen 缺失的标签、封面选择顺序、`too_large` 超大封面、S5 格式级原生帧回退）走白名单，意外差异使退出码为 1；只读，不写索引与媒体文件；`--selfcheck` 在临时目录用合成最小容器验证字段形状 | 构建 / 验收工具（不是手工调试脚本）：S4 记录解析基线、S8 移除 mutagen 后复跑；不进日常 lint 清单，也不进 CI 门禁；样本目录用 CLI 参数传（示例 `D:\媒体库\样本`） |
 
 `check_private_paths.py` 读 `.config/plugins/*.json`、`.config/app.json`、`.config/app.yaml`、`.config/auth_token.txt`、`.config/principals.json`、`data/group-mesh/identity/*.json`（均未跟踪）。CI runner 上不存在这些配置，因此它不再是 CI 步骤，只在开发机提交前运行；在本地没有配置时会打印 SKIP 并以 0 退出。
@@ -49,7 +49,9 @@
 - 直接运行：`venv/Scripts/python.exe tools/debug/<脚本名>.py`。脚本用
   `Path(__file__).resolve().parents[2]` 定位仓库根，因此在任意工作目录下都能跑。
 - `kernel_session.py` 是构建 / 验收工具（见上表），不是手工调试脚本：用真实二进制跑
-  协议会话与样本断言，不进日常 lint 清单，由 kernel-e2e、打包流水线与产物验收调用。
+  协议会话与样本断言，不进日常 lint 清单，由 kernel-e2e（Windows / Linux with-gstreamer /
+  Linux no-gstreamer）、打包流水线的产物直跑（`--bin`）与 `release.yml` Windows、
+  `release.yml`/`package-smoke.yml` Linux `debian:12` 的应用侧冒烟（`--app-url`）调用。
 - **都要过 `pyright main.py shell tools plugins`（零错误）与 ruff**：`tools/` 在两者的范围里，
   这是它们与 `tests/`（类型仍是基线）唯一的差别。selenium 按需导入并标注
   `# pyright: ignore[reportMissingImports]`——CI 的 typecheck 不装它；先 `sys.path` 注入再

@@ -4,17 +4,22 @@
 #
 # 功能：
 #   1. 构建 Vue 前端
-#   2. 使用 PyInstaller 打包 Linux 可执行文件
-#   3. 压缩为 tar.gz 便携包
+#   2. 在 python:3.12-slim-bookworm 容器内构建原生内核（glibc 2.36 基线）
+#   3. 使用 PyInstaller 打包 Linux 可执行文件
+#   4. 校验产物、直跑产物内内核并压缩为 tar.gz 便携包
 #
 # 用法：
-#   bash docs/Releases/build-release.sh                # 完整构建（需要 node/npm）
+#   bash docs/Releases/build-release.sh                # 完整构建（需要 node/npm 与 Docker）
 #   bash docs/Releases/build-release.sh --skip-frontend # 跳过前端构建，使用已有 dist
 #   bash docs/Releases/build-release.sh --clean-user-data
 #       打包前删掉产物目录里的 data/ .config/ logs/。2.0 起默认数据根不在产物目录里
 #       （见 shell/backend/paths.py：装好的程序写到用户数据根），保留这项检查是因为
 #       两个入口仍会把数据写进产物目录 —— 1.x 旧产物残留、以及便携模式（exe 旁放了
 #       portable.txt）。默认不删也不放行：发现残留直接中止打包。
+#
+# 前置：Python 3.12+、python3-venv、node/npm、binutils、Docker。内核只在容器内由
+# tools/build_native.py 构建（容器装固定 Rust 工具链），不使用宿主 cargo 产物，保证
+# 打包出的 cubby-kernel 与 PyInstaller 产物同样以 glibc 2.36 为基线。
 #
 set -euo pipefail
 
@@ -178,6 +183,50 @@ if ! command -v objdump >/dev/null 2>&1; then
     exit 1
 fi
 
+# ── 3.5 构建原生内核（python:3.12-slim-bookworm 容器）────────────────
+# 内核与 Linux 发布产物同一 glibc 基线：容器 python 3.12 / glibc 2.36，宿主 glibc 较新时
+# 不得直接使用宿主 cargo 产物。channel/components 只从 native/rust-toolchain.toml 读。
+require_cmd docker "Docker（内核在 python:3.12-slim-bookworm 容器内构建；https://docs.docker.com/get-docker/）"
+RUST_TOOLCHAIN="$("$PY" - "$PROJECT_ROOT/native/rust-toolchain.toml" <<'PY'
+import sys
+import tomllib
+from pathlib import Path
+
+toolchain = tomllib.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))['toolchain']
+print(toolchain['channel'])
+print(' '.join(toolchain.get('components', [])))
+PY
+)"
+RUST_CHANNEL="$(printf '%s\n' "$RUST_TOOLCHAIN" | sed -n '1p')"
+RUST_COMPONENTS="$(printf '%s\n' "$RUST_TOOLCHAIN" | sed -n '2p')"
+if [ -z "$RUST_CHANNEL" ]; then
+    error "读取 native/rust-toolchain.toml 失败（channel 为空）"
+    exit 1
+fi
+
+info "构建原生内核（python:3.12-slim-bookworm 容器，Rust $RUST_CHANNEL，glibc 2.36 基线）..."
+docker run --rm \
+    -v "$PROJECT_ROOT:/src" -w /src \
+    -e RUST_CHANNEL="$RUST_CHANNEL" -e RUST_COMPONENTS="$RUST_COMPONENTS" \
+    python:3.12-slim-bookworm bash -lc '
+        set -euo pipefail
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get update -qq
+        apt-get install -y -qq build-essential curl ca-certificates
+        export RUSTUP_HOME=/tmp/rustup CARGO_HOME=/tmp/cargo
+        export PATH="/tmp/cargo/bin:$PATH"
+        curl -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain "$RUST_CHANNEL"
+        rustup component add --toolchain "$RUST_CHANNEL" $RUST_COMPONENTS
+        rustup target add --toolchain "$RUST_CHANNEL" x86_64-unknown-linux-gnu
+        python3 tools/build_native.py
+        python3 tools/build_native.py --check
+    '
+if [ ! -f "$PROJECT_ROOT/native/bin/linux-x86_64/cubby-kernel" ]; then
+    error "容器构建后未找到 native/bin/linux-x86_64/cubby-kernel"
+    exit 1
+fi
+success "原生内核构建完成（bookworm 容器）"
+
 # ── 4. PyInstaller 打包 ───────────────────────────────────────────
 info "PyInstaller 打包 Linux 版本..."
 rm -rf "$BUILD_DIR" "$DIST_DIR/Cubby"
@@ -206,6 +255,15 @@ if [ ! -f "$WEB_LAUNCHER" ]; then
     exit 1
 fi
 chmod +x "$WEB_LAUNCHER"
+
+# 产物内核必须在产物内且带可执行位（spec_common.collect_data_files 收集；显式补 chmod
+# 不依赖 PyInstaller 对数据文件权限的行为）。
+KERNEL_BIN="$DIST_DIR/Cubby/native/bin/linux-x86_64/cubby-kernel"
+if [ ! -f "$KERNEL_BIN" ]; then
+    error "产物里没有 native/bin/linux-x86_64/cubby-kernel：spec_common.collect_data_files 没生效"
+    exit 1
+fi
+chmod +x "$KERNEL_BIN"
 # PyInstaller 会在 COLLECT 外留下一个多余的可执行文件，清理掉
 rm -f "$DIST_DIR/Cubby.bin"
 
@@ -239,6 +297,13 @@ if [ "$leftover" -eq 1 ]; then
 fi
 info "产物校验（tools/check_build_tree.py）..."
 "$PY" "$PROJECT_ROOT/tools/check_build_tree.py" "$DIST_TREE" --expect-exe Cubby
+
+# 产物内内核直跑冒烟（与 CI 的 kernel_session.py --bin 同一条）：真正启动产物里的
+# cubby-kernel 跑协议会话；样本目录由脚本在临时目录生成合成样本。
+info "产物内内核直跑冒烟（tools/debug/kernel_session.py）..."
+SMOKE_SAMPLES="$(mktemp -d "${TMPDIR:-/tmp}/cubby-kernel-smoke-XXXXXX")"
+"$PY" "$PROJECT_ROOT/tools/debug/kernel_session.py" --bin "$KERNEL_BIN" --samples "$SMOKE_SAMPLES"
+rm -rf "$SMOKE_SAMPLES"
 
 # ── 5. 压缩为 tar.gz ──────────────────────────────────────────────
 info "创建 tar.gz 压缩包..."
