@@ -40,11 +40,17 @@ venv/Scripts/python.exe tools/build_native.py --check
 ```
 
 协议会话（真实二进制；`--samples` 缺失或缺少同名样本时生成 17 种合成样本，已有同名文件
-直接使用；`--no-generate` 只用已有样本）：
+直接使用；`--no-generate` 只用已有样本）。合成 `sample.mp4` 不是真实视频：Windows 上解码器
+可用时它会返回 `frame_unavailable`，验证抽帧改用 `--expect-frame` 并先把 `sample.mp4` 换成
+ffmpeg 生成的真实 H.264 MP4；`--expect-no-decoder` 只适用于没有可用解码器的平台（Linux 在
+S6 之前）或空注册表测试：
 
 ```powershell
-venv/Scripts/python.exe tools/debug/kernel_session.py --bin native/bin/windows-x86_64/cubby-kernel.exe --samples <新临时目录> --expect-no-decoder
+venv/Scripts/python.exe tools/debug/kernel_session.py --bin native/bin/windows-x86_64/cubby-kernel.exe --samples <真实样本目录> --no-generate --expect-frame
 ```
+
+（真实样本目录里放 ffmpeg 生成的真实 H.264 `sample.mp4` 与其余 16 个同名样本；合成样本
+用默认生成方式构造，用于解析能力与字段断言，不用于真实抽帧。）
 
 Linux 用 `venv/bin/python` 与 `native/bin/linux-x86_64/cubby-kernel`。提交前清单不含
 `build_native.py` 与 `kernel_session.py`：它们是构建 / 验收工具，由打包流水线、
@@ -65,7 +71,8 @@ kernel-e2e 与需要验证 Rust 产物的本地提交前调用（登记见 [tool
 | `native/core/src/cancel.rs` | 共享取消标志与检查点 | `CancelToken` |
 | `native/core/src/parsers/` | 全部格式解析：WAV、MP3（ID3v2 / ID3v1）、FLAC、M4A / MP4 / MOV、AAC（ADTS + ID3v2）、Ogg / Opus、ASF（WMA / WMV）、APE（MAC + APEv2）、WavPack（+ APEv2）、EBML（MKV / WebM）、AVI、FLV、内嵌封面与分派 | `parse_audio`、`probe_video`、`extract_cover`、`CoverState`、`CoverCollector`、`AudioTags`、`parse_comment_block` |
 | `native/core/src/matrix_tests.rs` | 能力矩阵自检：遍历声明的 10 个音频与 7 个视频扩展名，构造 17 种合成容器验证字段形状、`null` 语义、未声明操作的 `unsupported_format` 与损坏文件的 `parse_failed` | — |
-| `native/core/src/decoder.rs` | 冻结的视频解码器 trait、解码上下文、注册表与能力条目 | `VideoDecoder`、`DecodeContext`、`DecoderRegistry`、`RawFrame` |
+| `native/core/src/decoder.rs` | 视频解码器 trait、解码上下文、注册表（平台注册 / 按容器列出候选 / 能力条目） | `VideoDecoder`、`DecodeContext`、`DecoderRegistry`、`RawFrame`、`register_platform_decoders` |
+| `native/core/src/windows_decoder/` | Windows 平台解码器（S5）：Media Foundation 主、Shell 缩略图次级；按需 COM 初始化、STA 线程、位图读回与 RGB8 转换 | `MediaFoundationDecoder`、`ShellThumbnailDecoder`、`copy_rgb32`、`hbitmap_to_frame`、`register_for_tests` |
 | `native/core/src/frame.rs` | 抽帧公共路径：像素 / 输出上限、等比缩放、JPEG 编码与质量映射 | `finalize_frame`、`resize_bilinear`、`jpeg_quality_for`、`check_frame_size` |
 | `native/core/src/jpeg.rs` | 基线 JPEG 编码（4:4:4、顺序 DCT、标准 Huffman 表） | `encode_rgb` |
 | `native/cli/src/main.rs` | 进程入口：`--version`、参数与退出码 | `main` |
@@ -104,6 +111,13 @@ kernel-e2e 与需要验证 Rust 产物的本地提交前调用（登记见 [tool
   输出字节上限统一走 `frame.rs` 的 `finalize_frame`；`decode_frame` 内用
   `DecodeContext` 的检查点处理取消与单 seek 时间预算。新增解码器时同步注册表、能力表、
   `native/README.md` 的平台段与 `license`（如引入 crate）。
+- **平台解码器按套间与优先级注册**：注册表由 `DecoderRegistry::platform()` 构造（CLI 启动时
+  调用一次），Windows 上先 `media_foundation` 后 `shell_thumbnail`；`capabilities` 只列
+  `is_available` 为真的项，`extract_frame` 用 `candidates_for` 按顺序逐个候选尝试全部 seeks，
+  前一个取不到帧才轮到下一个。COM 初始化放在各自使用处：Media Foundation 在抽帧池工作
+  线程按 MTA，Shell 缩略图在独立 STA 线程；初始化失败只让对应解码器不可用，不影响解析与
+  `parse_audio`。容器声明是"交给该解码器尝试"的范围，不保证每个文件都能出帧（缺扩展 /
+  缺缩略图处理程序时按 `frame_unavailable` 返回）。
 - **平台键与相对路径不在这里另写一份**：唯一实现是
   [native_platform.py](../shell/backend/native_platform.py)；Rust 侧 `hello.platform`
   输出同一组键（`platform_key`）。

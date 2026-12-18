@@ -155,12 +155,27 @@ For more information, please refer to <http://unlicense.org>
 | serde_json | 1.0.157 | MIT OR Apache-2.0 | https://github.com/serde-rs/json | `licenses/rust/serde_json-1.0.157/` |
 | syn | 3.0.10 | MIT OR Apache-2.0 | https://github.com/dtolnay/syn | `licenses/rust/syn-3.0.10/` |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | https://github.com/dtolnay/unicode-ident | `licenses/rust/unicode-ident-1.0.27/` |
+| windows | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | `licenses/rust/windows-0.101.0/` |
+| windows-collections | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | `licenses/rust/windows-collections-0.101.0/` |
+| windows-core | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | `licenses/rust/windows-core-0.101.0/` |
+| windows-future | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | `licenses/rust/windows-future-0.101.0/` |
+| windows-link | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | `licenses/rust/windows-link-0.101.0/` |
+| windows-numerics | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | `licenses/rust/windows-numerics-0.101.0/` |
+| windows-reference | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | `licenses/rust/windows-reference-0.101.0/` |
+| windows-result | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | `licenses/rust/windows-result-0.101.0/` |
+| windows-strings | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | `licenses/rust/windows-strings-0.101.0/` |
+| windows-threading | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | `licenses/rust/windows-threading-0.101.0/` |
+| windows-time | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | `licenses/rust/windows-time-0.101.0/` |
 | zmij | 1.0.23 | MIT | https://github.com/dtolnay/zmij | `licenses/rust/zmij-1.0.23/` |
 
 - `serde_derive` 与它的构建期依赖（`proc-macro2`、`quote`、`syn`、`unicode-ident`）只在
   编译期运行，不进入 `cubby-kernel` 二进制，但按逐 crate 记录一并列出。
 - `serde_json` 的依赖 `itoa`、`memchr`、`zmij` 与 `serde` 拆出的 `serde_core` 随二进制
   静态链接，按同一许可要求声明。
+- `windows` 0.101 与它的 10 个传递依赖（`windows-collections`、`windows-core`、`windows-future`、
+  `windows-link`、`windows-numerics`、`windows-reference`、`windows-result`、`windows-strings`、
+  `windows-threading`、`windows-time`）只在 Windows 目标启用，提供 Media Foundation / Shell /
+  GDI / COM 的 Win32 绑定；它们静态链接进 Windows 版 `cubby-kernel`，非 Windows 构建不编译。
 - 许可文本是上游发布包内 `LICENSE*` / `COPYING` / `UNLICENSE` 的原文，未改写。
 - 新增或升级 crate 时同步本表、`licenses/rust/` 下的文本目录与
   [native/README.md](native/README.md) 的 crate 选型段；只接受 MIT / Apache-2.0 / BSD /

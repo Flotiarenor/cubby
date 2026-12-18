@@ -320,35 +320,38 @@ fn handle_extract_frame(
             "no video frame decoder is available",
         ));
     }
-    // 有可用解码器时先核对路径与容器，再由平台解码器自行打开媒体文件。
+    // 有可用解码器时先核对路径与容器，再由平台解码器自行打开媒体文件。同一容器可以
+    // 有多个候选（Windows 上是 Media Foundation 之后回落 Shell 缩略图）：按注册顺序
+    // 逐个解码器尝试全部 seeks，第一个产出可用帧的候选胜出。
     let _file = open_media(path, MAX_VIDEO_FILE_BYTES)?;
     let ext = extension_of(path).unwrap_or_default();
-    let Some(decoder) = registry.find_for(&ext) else {
+    let candidates = registry.candidates_for(&ext);
+    if candidates.is_empty() {
         return Err(KernelError::new(
             ErrorCode::DecoderUnavailable,
             format!("no video frame decoder for container {ext:?}"),
         ));
-    };
+    }
     let media_path = Path::new(path);
-    for &seek in &seeks {
-        cancel.check()?;
-        let context = DecodeContext::new(media_path, max_width, quality, cancel);
-        match decoder.decode_frame(&context, seek) {
-            Ok(Some(raw)) => {
-                let frame = finalize_frame(raw, seek, decoder.name(), max_width, quality)?;
-                return Ok(frame_json(frame));
+    for decoder in &candidates {
+        for &seek in &seeks {
+            cancel.check()?;
+            let context = DecodeContext::new(media_path, max_width, quality, cancel);
+            match decoder.decode_frame(&context, seek) {
+                Ok(Some(raw)) => {
+                    let frame = finalize_frame(raw, seek, decoder.name(), max_width, quality)?;
+                    return Ok(frame_json(frame));
+                }
+                Ok(None) => continue,
+                Err(error) if error.code == ErrorCode::FrameUnavailable => continue,
+                Err(error) => return Err(error),
             }
-            Ok(None) => continue,
-            Err(error) if error.code == ErrorCode::FrameUnavailable => continue,
-            Err(error) => return Err(error),
         }
     }
+    let names: Vec<&str> = candidates.iter().map(|decoder| decoder.name()).collect();
     Err(KernelError::new(
         ErrorCode::FrameUnavailable,
-        format!(
-            "decoder {:?} produced no usable frame for seeks {seeks:?}",
-            decoder.name()
-        ),
+        format!("no usable frame from decoders {names:?} for seeks {seeks:?}"),
     ))
 }
 
@@ -660,15 +663,30 @@ mod tests {
 
     fn seeded_registry(outcomes: Vec<Option<RawFrame>>) -> DecoderRegistry {
         let mut registry = DecoderRegistry::new();
-        registry.register(Box::new(ScriptedDecoder {
-            name: "scripted",
-            containers: &[".mp4"],
-            available: true,
-            outcomes: Arc::new(Mutex::new(outcomes)),
-            seen_seeks: Arc::new(Mutex::new(Vec::new())),
-            seen_widths: Arc::new(Mutex::new(Vec::new())),
-        }));
+        let (decoder, _outcomes, _seeks) = scripted_decoder("scripted", true, outcomes);
+        registry.register(decoder);
         registry
+    }
+
+    type Outcomes = Arc<Mutex<Vec<Option<RawFrame>>>>;
+    type SeenSeeks = Arc<Mutex<Vec<f64>>>;
+
+    fn scripted_decoder(
+        name: &'static str,
+        available: bool,
+        outcomes: Vec<Option<RawFrame>>,
+    ) -> (Box<ScriptedDecoder>, Outcomes, SeenSeeks) {
+        let outcomes = Arc::new(Mutex::new(outcomes));
+        let seen_seeks = Arc::new(Mutex::new(Vec::new()));
+        let decoder = Box::new(ScriptedDecoder {
+            name,
+            containers: &[".mp4"],
+            available,
+            outcomes: Arc::clone(&outcomes),
+            seen_seeks: Arc::clone(&seen_seeks),
+            seen_widths: Arc::new(Mutex::new(Vec::new())),
+        });
+        (decoder, outcomes, seen_seeks)
     }
 
     #[test]
@@ -730,6 +748,115 @@ mod tests {
         );
         assert_eq!(response_error(&response).code, ErrorCode::Cancelled);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn extract_frame_falls_back_to_next_decoder_when_primary_yields_nothing() {
+        let path = write_temp("fallback.mp4", &minimal_wav());
+        let mut registry = DecoderRegistry::new();
+        let (primary, _primary_outcomes, primary_seeks) =
+            scripted_decoder("primary", true, vec![None, None, None]);
+        let (secondary, _secondary_outcomes, secondary_seeks) =
+            scripted_decoder("secondary", true, vec![Some(frame(40, 20))]);
+        registry.register(primary);
+        registry.register(secondary);
+        let cancel = CancelToken::new();
+        let response = handle_request(
+            &request(
+                "extract_frame",
+                serde_json::json!({"path": path.to_string_lossy(), "seeks": [10.0, 3.0, 1.0], "max_width": 20}),
+            ),
+            &registry,
+            &cancel,
+        );
+        let result = response_ok(&response);
+        assert_eq!(result["decoder"], "secondary");
+        assert_eq!(result["seek"], 10.0);
+        assert_eq!(result["width"], 20);
+        assert_eq!(result["height"], 10);
+        assert_eq!(
+            *primary_seeks.lock().unwrap(),
+            vec![10.0, 3.0, 1.0],
+            "主解码器按 seeks 顺序全部尝试"
+        );
+        assert_eq!(
+            *secondary_seeks.lock().unwrap(),
+            vec![10.0],
+            "次级解码器在第一个成功的 seek 停止"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn extract_frame_skips_unavailable_primary_decoder() {
+        let path = write_temp("skip.mp4", &minimal_wav());
+        let mut registry = DecoderRegistry::new();
+        let (primary, _primary_outcomes, primary_seeks) =
+            scripted_decoder("absent", false, vec![Some(frame(8, 8))]);
+        let (secondary, _secondary_outcomes, secondary_seeks) =
+            scripted_decoder("present", true, vec![Some(frame(40, 20))]);
+        registry.register(primary);
+        registry.register(secondary);
+        let cancel = CancelToken::new();
+        let response = handle_request(
+            &request(
+                "extract_frame",
+                serde_json::json!({"path": path.to_string_lossy(), "seeks": [1.0]}),
+            ),
+            &registry,
+            &cancel,
+        );
+        let result = response_ok(&response);
+        assert_eq!(result["decoder"], "present");
+        assert!(primary_seeks.lock().unwrap().is_empty());
+        assert_eq!(*secondary_seeks.lock().unwrap(), vec![1.0]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn extract_frame_frame_unavailable_when_all_candidate_decoders_fail() {
+        let path = write_temp("allfail.mp4", &minimal_wav());
+        let mut registry = DecoderRegistry::new();
+        registry.register(scripted_decoder("primary", true, vec![None]).0);
+        registry.register(scripted_decoder("secondary", true, vec![None]).0);
+        let cancel = CancelToken::new();
+        let response = handle_request(
+            &request(
+                "extract_frame",
+                serde_json::json!({"path": path.to_string_lossy(), "seeks": [1.0]}),
+            ),
+            &registry,
+            &cancel,
+        );
+        assert_eq!(
+            response_error(&response).code,
+            ErrorCode::FrameUnavailable,
+            "有解码器但全都取不到帧应为 frame_unavailable"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn extract_frame_reports_not_found_after_decoder_is_available() {
+        let missing =
+            std::env::temp_dir().join(format!("cubby-kernel-missing-{}.mp4", std::process::id()));
+        let _ = std::fs::remove_file(&missing);
+        let mut registry = DecoderRegistry::new();
+        registry.register(scripted_decoder("primary", true, vec![Some(frame(4, 4))]).0);
+        let cancel = CancelToken::new();
+        let response = handle_request(
+            &request(
+                "extract_frame",
+                serde_json::json!({"path": missing.to_string_lossy(), "seeks": [1.0]}),
+            ),
+            &registry,
+            &cancel,
+        );
+        assert_eq!(
+            response_error(&response).code,
+            ErrorCode::NotFound,
+            "有解码器后路径错误才会暴露（S5 的能力检查在前）"
+        );
     }
 
     #[test]

@@ -14,6 +14,19 @@ base64 = "0.23"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+# Windows 平台解码器（S5）：只用 Media Foundation / Shell / GDI 的 Win32 绑定，
+# 特性按实际调用点最小开启；不引入任何自带视频解码器的 crate。
+windows = { version = "0.101", default-features = false, features = [
+    "std",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_UI_Shell",
+] }
+
 [profile.release]
 opt-level = 3
 lto = "thin"

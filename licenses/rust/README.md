@@ -19,6 +19,17 @@
 | serde_json | 1.0.157 | MIT OR Apache-2.0 | `serde_json-1.0.157/LICENSE-MIT`、`serde_json-1.0.157/LICENSE-APACHE` |
 | syn | 3.0.10 | MIT OR Apache-2.0 | `syn-3.0.10/LICENSE-MIT`、`syn-3.0.10/LICENSE-APACHE` |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | `unicode-ident-1.0.27/LICENSE-MIT`、`unicode-ident-1.0.27/LICENSE-APACHE`、`unicode-ident-1.0.27/LICENSE-UNICODE` |
+| windows | 0.101.0 | MIT OR Apache-2.0 | `windows-0.101.0/LICENSE-MIT`、`windows-0.101.0/LICENSE-APACHE` |
+| windows-collections | 0.101.0 | MIT OR Apache-2.0 | `windows-collections-0.101.0/LICENSE-MIT`、`windows-collections-0.101.0/LICENSE-APACHE` |
+| windows-core | 0.101.0 | MIT OR Apache-2.0 | `windows-core-0.101.0/LICENSE-MIT`、`windows-core-0.101.0/LICENSE-APACHE` |
+| windows-future | 0.101.0 | MIT OR Apache-2.0 | `windows-future-0.101.0/LICENSE-MIT`、`windows-future-0.101.0/LICENSE-APACHE` |
+| windows-link | 0.101.0 | MIT OR Apache-2.0 | `windows-link-0.101.0/LICENSE-MIT`、`windows-link-0.101.0/LICENSE-APACHE` |
+| windows-numerics | 0.101.0 | MIT OR Apache-2.0 | `windows-numerics-0.101.0/LICENSE-MIT`、`windows-numerics-0.101.0/LICENSE-APACHE` |
+| windows-reference | 0.101.0 | MIT OR Apache-2.0 | `windows-reference-0.101.0/LICENSE-MIT`、`windows-reference-0.101.0/LICENSE-APACHE` |
+| windows-result | 0.101.0 | MIT OR Apache-2.0 | `windows-result-0.101.0/LICENSE-MIT`、`windows-result-0.101.0/LICENSE-APACHE` |
+| windows-strings | 0.101.0 | MIT OR Apache-2.0 | `windows-strings-0.101.0/LICENSE-MIT`、`windows-strings-0.101.0/LICENSE-APACHE` |
+| windows-threading | 0.101.0 | MIT OR Apache-2.0 | `windows-threading-0.101.0/LICENSE-MIT`、`windows-threading-0.101.0/LICENSE-APACHE` |
+| windows-time | 0.101.0 | MIT OR Apache-2.0 | `windows-time-0.101.0/LICENSE-MIT`、`windows-time-0.101.0/LICENSE-APACHE` |
 | zmij | 1.0.23 | MIT | `zmij-1.0.23/LICENSE-MIT` |
 
 ## S2b 说明
@@ -26,6 +37,15 @@
 S2b 补齐其余 12 种格式（`.aac`、`.ogg`、`.opus`、`.wma`、`.ape`、`.wv`、`.mkv`、`.webm`、
 `.avi`、`.mov`、`.flv`、`.wmv`）时**未新增任何 crate**：各容器解析器为仓库内自写实现，
 依赖与锁定版本仍是上表的 12 个 crate，许可文本不变。
+
+## S5 说明
+
+S5 为 Windows 平台解码器（Media Foundation 与 Shell 缩略图）新增 `windows` crate 0.101 与它的
+10 个传递依赖（`windows-core`、`windows-collections`、`windows-future`、`windows-link`、
+`windows-numerics`、`windows-reference`、`windows-result`、`windows-strings`、`windows-threading`、
+`windows-time`），均为 Microsoft 的 MIT OR Apache-2.0；仅 Windows 目标编译，非 Windows 构建不
+编译也不链接它们。许可原文取自 crates.io 发布包（上游文件名为 `license-mit` /
+`license-apache-2.0`，按本目录的 `LICENSE-MIT` / `LICENSE-APACHE` 布局存放，内容未经改写）。
 
 ## 维护
 

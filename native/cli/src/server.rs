@@ -35,7 +35,9 @@ const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// 进程入口的协议循环；返回退出码。
 pub fn run() -> i32 {
-    let registry = Arc::new(DecoderRegistry::new());
+    // 平台解码器按运行期探测注册：Windows 上是 Media Foundation 与 Shell 缩略图，
+    // 其它平台为空（Linux 的 GStreamer 由 S6 追加）。
+    let registry = Arc::new(DecoderRegistry::platform());
     let output = Arc::new(Output::new(io::stdout()));
     let state = Arc::new(InFlight::new());
 

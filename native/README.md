@@ -5,9 +5,11 @@
 不持有用户状态与缓存。子系统约定与阅读路径见 [AGENTS.md](AGENTS.md)；基准与资源
 上限的阈值与依据见 [BENCHMARKS.md](BENCHMARKS.md)。
 
-本文件按 S2b 完成时的实际状态编写：完整能力矩阵（10 种音频扩展名 + 7 种视频扩展名、
-5 种内嵌封面、`decoders.video_frame` 仍为空数组）；尚无 Python 生产代码接入。后续步骤
-在各自段落后追加，不推翻已冻结的协议与 trait。
+本文件按 S5 原生侧完成时的实际状态编写：完整能力矩阵（10 种音频扩展名 + 7 种视频扩展名、
+5 种内嵌封面）不变；Windows 构建注册 Media Foundation 与 Shell 缩略图两个抽帧解码器
+（`decoders.video_frame` 为运行期探测结果，其它平台仍为空数组，Linux 的 GStreamer 留给 S6）。
+S5 的插件侧接入（`cover_generator` / 后台预热 / 封面世代）与 S4 适配层由并行任务完成，
+不在本节范围。后续步骤在各自段落后追加，不推翻已冻结的协议与 trait。
 
 ## 目录
 
@@ -20,7 +22,7 @@ native/
 ├── cli/                  # cubby-kernel-cli：二进制 cubby-kernel 的协议循环与进程入口
 ├── bin/                  # 构建产物复制目标（.gitignore；由 tools/build_native.py 写）
 ├── target/               # cargo 输出（.gitignore）
-├── BENCHMARKS.md         # 分段骨架：S2a / S4 / S5 / S8
+├── BENCHMARKS.md         # 分段骨架：S2a / S2b / S4 / S5 / S8
 ├── AGENTS.md             # 子系统约定与阅读路径
 └── README.md
 ```
@@ -96,7 +98,10 @@ cargo test --locked
   （S5/S6 的真实 ffmpeg 样本走这条，缺的格式可先不带 `--no-generate` 补一次合成样本）。
   会话按 `hello.capabilities.parsers` 逐扩展名跑 `parse_audio` / `probe_video`，按
   `embedded_cover` 逐扩展名跑 `extract_cover`；断言开关见脚本顶部说明。脚本不得 import
-  `shell.backend`，只用标准库。
+  `shell.backend`，只用标准库。合成 `sample.mp4` 不是真实视频：Windows 上解码器可用时
+  抽帧命令应改用 `--expect-frame --no-generate` 并先把 `sample.mp4` 换成 ffmpeg 生成的
+  真实 H.264 MP4（上面的 `--expect-no-decoder` 示例适用于没有可用解码器的平台；Windows
+  上验证降级时不再断言"无解码器"）。
 
 ## 协议与进程行为
 
@@ -117,8 +122,12 @@ cargo test --locked
 - 响应写出前检查编码后长度，超过 24 MiB 单行上限时改写为同 id 的 `too_large` 错误行。
   16 MiB 封面的 base64 约 22.4 MiB，落在单行上限内。
 - `extract_frame` 的参数校验（`seeks` 非空、有限、非负、最多 8 项；`quality` 1–31、
-  默认 3；`max_width` 0–4096、默认 640）先于解码器可用性判定；S2a/S2b 注册表为空，
-  任何参数合法的 `extract_frame` 都返回 `decoder_unavailable`。
+  默认 3；`max_width` 0–4096、默认 640）先于解码器可用性判定。有可用解码器时再依次检查
+  路径 / 文件类型、容器候选与解码：无可用解码器 → `decoder_unavailable`（不碰路径）；
+  有解码器但容器没有候选 → `decoder_unavailable`；候选全部取不到帧 → `frame_unavailable`；
+  路径错误（`not_found` / `not_a_file`）只在可用性检查通过后才出现。Windows 的候选与
+  回落顺序见「Windows 平台解码器（S5）」；非 Windows 平台在 S5 阶段没有解码器，行为与
+  S2a/S2b 相同。
 
 ## 能力矩阵（S2b）
 
@@ -162,7 +171,7 @@ cargo test --locked
 | 操作 | 覆盖范围 |
 | --- | --- |
 | `extract_cover` | `.mp3`（ID3v2 `APIC`，优先图片类型 3）、`.flac`（`PICTURE`，`-->` URL 不算）、`.m4a`/`.mp4`（`ilst/covr`，类型 13 JPEG / 14 PNG / 其它按魔数）、`.aac`（开头 ID3v2 的 `APIC`） |
-| `extract_frame` | 任意（S2b 仍无解码器）：参数校验通过后固定 `decoder_unavailable`；trait 与注册表已冻结，S5/S6 注册实现 |
+| `extract_frame` | Windows：`media_foundation`（`.mp4`/`.mov`/`.wmv`/`.avi`）→ `shell_thumbnail`（`.mp4`/`.mov`/`.wmv`/`.avi`/`.mkv`/`.webm`）；其它平台在 S5 阶段仍无解码器（`decoder_unavailable`）。详见「Windows 平台解码器（S5）」 |
 
 字段语义：缺失标签一律 `null`（不填默认值）；`duration` 为浮点秒；`track` 归一化为
 非负整数（`"3/12"` 取 3）或 `null`；`format` 是容器短名，只用于诊断；`has_cover` /
@@ -203,9 +212,9 @@ MAC+APEv2 APE、WavPack+APEv2、MP4、MKV、WebM、AVI、MOV、FLV、ASF WMV）�
   压缩编码只映射已知四字码，其余 `null`。
 - `.flv`：宽高与时长以 `onMetaData` 为准；缺元数据时宽高为 `null`、时长为最后标签
   时间戳 / 1000 的近似值；不解析 SPS，因此仅靠视频标签时宽高仍为 `null`。
-- 平台解码器：`decoders.video_frame` 在 S2b 仍为空数组；S2a/S2b 二进制不链接任何平台
-  解码库，S5/S6 再按平台注册实现（Windows Media Foundation / Shell 缩略图，Linux 运行时
-  按需加载 GStreamer，解码器名 `gstreamer`）。
+- 平台解码器：S2b 时 `decoders.video_frame` 为空数组；S5 起 Windows 构建注册 Media
+  Foundation 与 Shell 缩略图（见「Windows 平台解码器（S5）」）；Linux 仍为空，由 S6 运行时
+  按需加载 GStreamer（解码器名 `gstreamer`）。
 - S2a 起保留的边界：FLAC 的 PICTURE 块长度 24 位使 FLAC 封面 `too_large` 结构性不可达；
   `.wav` 的 `has_cover` 恒为 `false`；MP3 无 Xing 时是 CBR 估计；`extract_frame` 错误
   优先级为参数校验 → 解码器可用性 → 路径 / 容器；响应超 `too_large` 改写在当前方法集上
@@ -238,18 +247,72 @@ MAC+APEv2 APE、WavPack+APEv2、MP4、MKV、WebM、AVI、MOV、FLV、ASF WMV）�
   器 crate：抽帧公共路径只需要基线 JPEG（4:4:4、顺序 DCT、标准 Huffman 表），自写实现
   避免 IJG 系许可进入许可清单。编码结果用 Pillow 解码核对过尺寸与像素梯度（开发期验证，
   验证脚本不入库）。
-- S2a/S2b 不注册任何解码器；S5（Windows：Media Foundation 取帧，Shell 缩略图作为内核内
-  次级尝试）与 S6（Linux：GStreamer 运行时按需加载，解码器名 `gstreamer`）各自实现 trait
-  并注册，`capabilities` 每次重新调用 `is_available` 探测。
+- S5 起 Windows 注册两个解码器：`media_foundation` 为主、`shell_thumbnail` 为次级尝试（见
+  下节）；注册表用 `candidates_for` 按容器列出全部可用候选，`extract_frame` 依次尝试。
+  S6 追加 Linux 的 GStreamer（运行时按需加载，解码器名 `gstreamer`）。`capabilities` 每次
+  重新调用 `is_available` 探测。
+
+## Windows 平台解码器（S5）
+
+Windows 构建（`x86_64-pc-windows-msvc`）在 `native/core/src/windows_decoder/` 注册两个解码器，
+按顺序出现在 `capabilities.decoders.video_frame`（只列运行期探测为可用的项）：
+
+| 解码器名 | 实现 | 声明的容器 | 说明 |
+| --- | --- | --- | --- |
+| `media_foundation` | `IMFSourceReader`（`native/core/src/windows_decoder/media_foundation.rs`） | `.mp4`、`.mov`、`.wmv`、`.avi` | 首条视频流协商成 RGB32 后按 seek 取帧；每个进程一次 `MFStartup`；抽帧池工作线程首次使用时按 MTA 做 `CoInitializeEx` |
+| `shell_thumbnail` | `IShellItemImageFactory::GetImage`（`native/core/src/windows_decoder/shell_thumbnail.rs`） | `.mp4`、`.mov`、`.wmv`、`.avi`、`.mkv`、`.webm` | 独立 STA 线程 `shell-thumbnail-sta` 做 COM 初始化与取图；`HBITMAP` 由 GDI `GetDIBits` 读成 BGRA 后转 RGB8；只用 `SIIGBF_THUMBNAILONLY`（不接受文件图标） |
+
+- 可用性：`media_foundation` 要求当前线程 COM MTA 初始化成功且 `MFStartup` 成功；
+  `shell_thumbnail` 要求 STA 线程的 `CoInitializeEx` 成功。任一项失败只让对应解码器不进入
+  能力表，另一个仍可用，解析与 `parse_audio` 不受影响。
+- 同一容器的候选顺序：`media_foundation` 先按 `seeks` 顺序尝试，全部取不到帧再由
+  `shell_thumbnail` 尝试。`shell_thumbnail` 不区分 seek：在第一个 seek 成功即返回（同一张
+  代表帧），结果里的 `seek` 是外层请求的那个值。`max_width == 0` 时向 Shell 请求 1024 边长
+  （Shell 缩略图没有"原始尺寸"），否则请求 `max_width` 的方形包围盒；缩放、像素上限与
+  JPEG 编码仍由 `finalize_frame` 统一完成。
+- 错误码：无可用解码器、或容器没有候选 → `decoder_unavailable`（Windows 上 `.flv` 属于
+  容器没有候选）；候选全部取不到帧 → `frame_unavailable`；可用性检查通过后才暴露路径错误
+  （`not_found` / `not_a_file`）。S2a 的"参数校验 → 解码器可用性 → 路径 / 容器"在 Windows 上
+  体现为"参数 → 可用性 → 路径 → 容器候选"。
+- Windows 前提：Windows 10/11 的 Media Foundation（N 版需安装 Media Feature Pack）；H.264 为
+  系统内置，HEVC / AV1 需要已安装对应扩展；MKV / WebM 不在 Media Foundation 候选里，只由
+  Shell 缩略图尝试，依赖系统已安装的缩略图处理程序（Web Media Extensions 或第三方扩展）；
+  FLV 不在任何候选里。缺组件时能力表可能仍列出对应解码器，但具体文件按 `frame_unavailable`
+  返回；如果 Shell 缩略图的 COM 初始化也失败，能力表只剩实际可用的项。
+- 已知缺口与限制：
+  - `.flv` 无解码器（`decoder_unavailable`）；VP9 / AV1 的 WebM 在未装 Web Media Extensions
+    的机器上通常是 `frame_unavailable`。
+  - 不处理旋转元数据（`MF_MT_VIDEO_ROTATION` / 容器 rotation），输出为解码器给出的存储方向；
+    不做 HDR 色调映射；Shell 缩略图丢弃 alpha，且同一文件的多个 seek 返回同一张缩略图。
+  - `media_foundation` 的 COM 调用（打开源、协商类型、`SetCurrentPosition`、`ReadSample`）是
+    同步的，无法在调用中途抢占；`cancel` 与单 seek 时间预算在调用之间与读取循环里检查，
+    Shell 路径在等待应答时按 50 ms 分片检查。客户端 30 秒总预算到点发 `cancel` 后，最坏要等
+    当前阻塞调用返回。
+  - 超过 8 GiB 的视频文件仍被 `open_media` 拒绝为 `too_large`；传给 MF / Shell 的是原始路径
+    字符串（未加 `\\?\` 长路径前缀），超长路径能否打开未单独验证。
+- 实测（Windows 11 26200，ffmpeg 生成 2 秒 640×360 测试片段，x64 release 构建）：
+
+  | 样本 | 结果 | `decoder` | 备注 |
+  | --- | --- | --- | --- |
+  | H.264 MP4（`seeks=[10,3,1]`） | 成功 | `media_foundation` | `seek=1.0`（10 / 3 秒超出 2 秒时长，取不到帧） |
+  | H.264 MOV / AVI、WMV2 WMV | 成功 | `media_foundation` | 各取 `seek=1.0` |
+  | H.264 MKV | 成功 | `shell_thumbnail` | MF 不声明 MKV；本机 Shell 缩略图处理程序可用 |
+  | VP9 WebM | `frame_unavailable` | （`shell_thumbnail` 候选） | 本机未装 Web Media Extensions |
+  | H.264 FLV | `decoder_unavailable` | — | 能力表缺口 |
+  | `kernel_session --expect-frame --no-generate` | 退出 0 | `media_foundation` | 真实 H.264 MP4 作为 `sample.mp4`；输出 640×360、`seek=1.0` |
+
+  抽帧结果另用 ffmpeg 抽帧与 Pillow 对比过方向与颜色：正常方向的平均绝对差约 16–18，
+  上下翻转约 41–42、BGR 交换约 87，说明两个解码器的行序与 RGB 字节序正确。
 
 ## 平台缓存行为与只读边界
 
 - 媒体文件只读：内核不写媒体文件、索引、数据库或用户状态；解析与抽帧不落盘任何派生
   数据（缓存、封面世代与索引由 Python 侧持有）。
-- 平台库会写系统缓存：Windows 的 Shell 缩略图使用系统级缩略图缓存；Linux 的 GStreamer
-  registry 指向临时目录并关闭更新（S6 落地）。（S5/S6 的运行时依赖与静态自带项在对应
-  段落补记。）S2a/S2b 的二进制不链接任何平台解码库，因此当前不会写系统缓存；本仓库
-  文档不宣称"系统无写入"。
+- 平台库会写系统缓存：Windows 的 Shell 缩略图使用系统级缩略图缓存；Media Foundation 可能
+  写其自身缓存，硬件解码路径还会由显卡驱动写缓存。Linux 的 GStreamer registry 指向临时目录
+  并关闭更新（S6 落地）。Windows 二进制经 `windows` crate 链接到系统导入库（Media Foundation、
+  Shell、GDI、COM 的 DLL 仍在运行时加载），不静态接入第三方解码库；本仓库文档不宣称
+  "系统无写入"。
 - 内核不依赖窗口系统；Linux 无头环境以 `DISPLAY=` 空值运行协议会话（S6 验收）。
 
 ## 资源与负载上限
@@ -263,11 +326,15 @@ EBML 字符串 1 KiB、短请求池 4、抽帧池 2。
 
 ## crate 选型与许可
 
-- 依赖只有三个直接 crate（均 MIT 或 Apache-2.0 或二者兼有）：
-  `serde`（`derive`）、`serde_json`、`base64`。`Cargo.lock` 锁定 12 个第三方 crate
-  （含 `serde_derive` 的构建期依赖 `proc-macro2`、`quote`、`syn`、`unicode-ident`，
-  `serde_json` 的 `itoa`、`memchr`、`zmij`，以及 `serde_core`）。S2b 补齐 12 种格式时
-  **未新增任何 crate**（各容器解析器为仓库内自写实现）。
+- 直接依赖：`serde`（`derive`）、`serde_json`、`base64`，以及仅在 Windows 目标启用的
+  `windows`（0.101，Microsoft，MIT OR Apache-2.0）。`windows` 拉入 10 个同许可的传递 crate
+  （`windows-core`、`windows-collections`、`windows-future`、`windows-link`、`windows-numerics`、
+  `windows-reference`、`windows-result`、`windows-strings`、`windows-threading`、`windows-time`）；
+  `Cargo.lock` 现锁定 23 个第三方 crate（S2b 的 12 个 + Windows 的 11 个）。S2b 补齐 12 种格式
+  时未新增 crate（各容器解析器为仓库内自写实现）；S5 只为 Windows 平台解码新增 `windows`
+  及其传递依赖，不引任何自带视频解码器的 crate。
+- Windows 解码只用 `windows` crate 的 Win32 绑定（Media Foundation、`IShellItemImageFactory`、
+  GDI、COM），许可文本在 `licenses/rust/windows*/`；非 Windows 目标不编译这些代码与依赖。
 - 不引任何自带视频解码器的 crate、不引编解码 SDK；JPEG 编码自写；不参考 mutagen 源码，
   各格式按容器规范独立实现。
 - 许可清单一律并入仓库根 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)（单一
@@ -295,6 +362,10 @@ EBML 字符串 1 KiB、短请求池 4、抽帧池 2。
 
 ## 步骤取舍与未做事项
 
+- S5 原生侧已完成（Windows Media Foundation + Shell 缩略图、trait / 注册表接入与真实抽帧
+  验证）；S5 插件侧（`cover_generator`、后台预热、封面世代）与 S4 适配层由并行任务接入；
+  Linux 的 GStreamer 解码器留给 S6；性能基准（含与 ffmpeg 每 seek 30 秒口径的差异）由
+  S5 验收与 S8 写入 `native/BENCHMARKS.md` 的对应段落。
 - S2b 未做性能基准；冷启动、解析耗时、内存与 ffmpeg 对比由 S8 的基准工具写入
   `native/BENCHMARKS.md`（当前只记录阈值与依据）。
 - S2b 未接入 Python 生产代码（S4 做适配层与能力表采用）；16 MiB 超大封面的

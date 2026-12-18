@@ -1,10 +1,13 @@
-//! 冻结的视频抽帧解码器 trait 与注册表。
+//! 视频抽帧解码器 trait 与注册表。
 //!
 //! S2a/S2b 不注册任何解码器：`decoders.video_frame` 为空数组，`extract_frame` 在参数校验
-//! 通过后返回 `decoder_unavailable`。S5 的 Windows 解码器与 S6 的 Linux 解码器各自
-//! 实现 [`VideoDecoder`]：探测可用性、声明容器、按 seek 产出 RGB8 原始帧，并在内部
-//! 用 [`DecodeContext::check_interrupt`] 处理取消与单 seek 时间检查点。缩放、JPEG 编码
-//! 与像素/字节上限由 [`crate::frame::finalize_frame`] 统一完成。
+//! 通过后返回 `decoder_unavailable`。S5 在 Windows 上注册 Media Foundation 与 Shell 缩略图
+//! 两个解码器（`crate::windows_decoder`）；S6 再追加 Linux 的 GStreamer 实现。各平台实现
+//! [`VideoDecoder`]：探测可用性、声明容器、按 seek 产出 RGB8 原始帧，并在内部用
+//! [`DecodeContext::check_interrupt`] 处理取消与单 seek 时间检查点。缩放、JPEG 编码与
+//! 像素/字节上限由 [`crate::frame::finalize_frame`] 统一完成。`extract_frame` 对同一容器
+//! 按注册顺序逐个解码器尝试：前一个取不到可用帧时由后一个接着试（Windows 上是
+//! Media Foundation 之后回落 Shell 缩略图）。
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -94,20 +97,29 @@ pub trait VideoDecoder: Send + Sync {
     ) -> KernelResult<Option<RawFrame>>;
 }
 
-/// 解码器注册表。顺序即候选顺序：`find_for` 取第一个可用且声明该容器的解码器。
+/// 解码器注册表。顺序即候选顺序：`candidates_for` 按注册顺序列出所有可用且声明该
+/// 容器的解码器，`find_for` 取其中第一个。
 #[derive(Default)]
 pub struct DecoderRegistry {
     decoders: Vec<Box<dyn VideoDecoder>>,
 }
 
 impl DecoderRegistry {
-    /// 空注册表（S2a/S2b 的形态）。
+    /// 空注册表（测试与无平台解码器的形态）。
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// 平台注册表：Windows 上依次注册 Media Foundation 与 Shell 缩略图；其它平台为空
+    /// （Linux 的 GStreamer 由 S6 追加）。内核进程启动时用它构造唯一的注册表。
+    pub fn platform() -> Self {
+        let mut registry = Self::new();
+        register_platform_decoders(&mut registry);
+        registry
+    }
+
     /// 追加一个解码器；探测不可用的解码器也会保留（`capabilities` 每次重新调用其
-    /// `is_available`），但不会进入能力表，也不会被 `find_for` 选中。
+    /// `is_available`），但不会进入能力表，也不会被 `candidates_for` 选中。
     pub fn register(&mut self, decoder: Box<dyn VideoDecoder>) {
         self.decoders.push(decoder);
     }
@@ -117,18 +129,25 @@ impl DecoderRegistry {
         self.decoders.iter().any(|decoder| decoder.is_available())
     }
 
-    /// 找到能处理该扩展名（带前导点）的第一个可用解码器。
-    pub fn find_for(&self, ext: &str) -> Option<&dyn VideoDecoder> {
+    /// 按注册顺序列出能处理该扩展名（带前导点）的全部可用解码器；`extract_frame` 依次
+    /// 尝试，用于"主解码器取不到帧时回落次级实现"。
+    pub fn candidates_for(&self, ext: &str) -> Vec<&dyn VideoDecoder> {
         self.decoders
             .iter()
             .filter(|decoder| decoder.is_available())
-            .find(|decoder| {
+            .filter(|decoder| {
                 decoder
                     .containers()
                     .iter()
                     .any(|container| container.eq_ignore_ascii_case(ext))
             })
             .map(|decoder| decoder.as_ref())
+            .collect()
+    }
+
+    /// 找到能处理该扩展名（带前导点）的第一个可用解码器。
+    pub fn find_for(&self, ext: &str) -> Option<&dyn VideoDecoder> {
+        self.candidates_for(ext).into_iter().next()
     }
 
     /// `capabilities.decoders.video_frame` 的条目：只列当前可用的解码器。
@@ -142,6 +161,15 @@ impl DecoderRegistry {
             })
             .collect()
     }
+}
+
+/// 注册当前平台的解码器实现。Windows 上注册 Media Foundation 与 Shell 缩略图；其它
+/// 平台在 S5 阶段为空操作（Linux 的 GStreamer 由 S6 追加）。
+pub fn register_platform_decoders(registry: &mut DecoderRegistry) {
+    #[cfg(target_os = "windows")]
+    crate::windows_decoder::register(registry);
+    #[cfg(not(target_os = "windows"))]
+    let _ = registry;
 }
 
 #[cfg(test)]
@@ -221,6 +249,40 @@ mod tests {
             Some("present")
         );
         assert!(registry.find_for(".mkv").is_none());
+    }
+
+    #[test]
+    fn candidates_for_returns_available_matching_decoders_in_registration_order() {
+        let mut registry = DecoderRegistry::new();
+        registry.register(fake("absent", &[".mp4"], false));
+        registry.register(fake("primary", &[".mp4", ".mov"], true));
+        registry.register(fake("unrelated", &[".avi"], true));
+        registry.register(fake("secondary", &[".mp4"], true));
+        let names: Vec<&str> = registry
+            .candidates_for(".MP4")
+            .into_iter()
+            .map(VideoDecoder::name)
+            .collect();
+        assert_eq!(names, vec!["primary", "secondary"]);
+        assert_eq!(
+            registry.candidates_for(".mkv").len(),
+            0,
+            "容器未声明时没有候选"
+        );
+        assert_eq!(
+            registry.find_for(".mp4").map(VideoDecoder::name),
+            Some("primary"),
+            "find_for 取第一个候选"
+        );
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn platform_registry_is_empty_off_windows() {
+        let registry = DecoderRegistry::platform();
+        assert!(!registry.has_available());
+        assert!(registry.video_frame_entries().is_empty());
+        assert!(registry.find_for(".mp4").is_none());
     }
 
     #[test]
