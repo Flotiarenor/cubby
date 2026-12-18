@@ -40,7 +40,7 @@
 
 | type | 用途 | 例 |
 | --- | --- | --- |
-| `feat` | 新增用户可见能力 | `feat(media-player): 视频封面支持系统 ffmpeg 后端抽取` |
+| `feat` | 新增用户可见能力 | `feat(media-player): 视频封面支持原生平台抽帧` |
 | `fix` | 修缺陷 | `fix(file-server): /thumbs 越界访问返回 403 而非 400` |
 | `refactor` | 不改行为的重构 | `refactor: 抽取媒体插件共享基建 BackgroundTask 与 ThumbCache` |
 | `docs` | 文档 | `docs(plugin-guide): 补共享基建章节` |

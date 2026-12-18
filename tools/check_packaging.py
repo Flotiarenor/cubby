@@ -15,6 +15,7 @@ from __future__ import annotations
 import ast
 import importlib.util
 import re
+import shutil
 import sys
 import tempfile
 from importlib.metadata import packages_distributions
@@ -34,7 +35,9 @@ for _stream in (sys.stdout, sys.stderr):
 # 对缺失文件直接判失败，spec 文件名再变时必须同步，否则门禁必红。
 SPECS = ['cubby.spec', 'cubby-linux.spec']
 
-# 打包时必须带上的关键路径（相对项目根）
+# 打包时必须带上的关键路径（相对项目根）。平台相关的原生内核与许可文件不在这里
+# 写死：由 spec_common 的 artifact_required_paths() / native_kernel_relative_path() /
+# license_artifact_paths() 动态给出，门禁与构建共用同一份契约。
 REQUIRED_PAYLOAD = [
     'shell/frontend/dist/index.html',
     'plugins/media-player/manifest.json',
@@ -136,8 +139,12 @@ def check_specs_parse_and_share_rules(errors: list) -> None:
                           f'（发布包里会缺"只跑 HTTP 服务"的启动器）')
 
 
-def _copy_minimal_project(dest: Path) -> None:
-    """造一个"最小可用"的项目树：前端产物 + 插件 + 若干噪声文件。"""
+def _copy_minimal_project(dest: Path, kernel_rel: str | None = None) -> None:
+    """造一个"最小可用"的项目树：前端 + 插件 + 原生内核 + 许可 + 若干噪声文件。
+
+    `kernel_rel` 缺省取 spec_common 按当前平台键给出的产物路径；测试助手与收集规则
+    共用同一份平台键实现，不写死某个平台的路径。
+    """
     (dest / 'shell' / 'frontend' / 'dist' / 'assets').mkdir(parents=True)
     (dest / 'shell' / 'frontend' / 'dist' / 'index.html').write_text('<html></html>', encoding='utf-8')
     (dest / 'shell' / 'frontend' / 'dist' / 'assets' / 'app.js').write_text('// js', encoding='utf-8')
@@ -150,6 +157,36 @@ def _copy_minimal_project(dest: Path) -> None:
     # 仓库级共享资源（不被 Vite 处理，必须由 spec 单独收集）
     (dest / 'res' / 'icons').mkdir(parents=True)
     (dest / 'res' / 'icons' / 'icons.svg').write_text('<svg></svg>', encoding='utf-8')
+
+    # 当前平台的原生内核产物（门禁不跑真实构建，只验证收集规则）
+    if kernel_rel is None:
+        kernel_rel = str(_spec_common().native_kernel_relative_path())
+    kernel_path = dest / kernel_rel
+    kernel_path.parent.mkdir(parents=True, exist_ok=True)
+    kernel_path.write_bytes(b'fake-kernel')
+    try:
+        kernel_path.chmod(0o755)
+    except OSError:
+        pass
+
+    # 构建输出树与其它平台键：都不能进包（造出来供收集结果反证）
+    target_decoy = dest / 'native' / 'target' / 'release' / 'cubby-kernel.exe'
+    target_decoy.parent.mkdir(parents=True, exist_ok=True)
+    target_decoy.write_bytes(b'fake-target')
+    other_key_decoy = dest / 'native' / 'bin' / 'other-key' / 'cubby-kernel'
+    other_key_decoy.parent.mkdir(parents=True, exist_ok=True)
+    other_key_decoy.write_bytes(b'fake-other')
+
+    # 许可声明与许可文本（仓库根 licenses/** 原样收进产物 licenses/）
+    (dest / 'THIRD_PARTY_NOTICES.md').write_text('# 第三方作品声明\n', encoding='utf-8')
+    (dest / 'licenses').mkdir(parents=True)
+    (dest / 'licenses' / 'README.md').write_text('# licenses\n', encoding='utf-8')
+    python_license = dest / 'licenses' / 'python' / 'demo-1.0'
+    python_license.mkdir(parents=True)
+    (python_license / 'LICENSE').write_text('MIT\n', encoding='utf-8')
+    rust_license = dest / 'licenses' / 'rust' / 'demo-0.1'
+    rust_license.mkdir(parents=True)
+    (rust_license / 'LICENSE-MIT').write_text('MIT\n', encoding='utf-8')
 
     # 噪声：缓存目录与字节码不应进包
     cache = plugin / '__pycache__'
@@ -166,16 +203,35 @@ def _copy_minimal_project(dest: Path) -> None:
     (dest / 'plugins' / 'demo' / '.DS_Store').write_bytes(b'\x00')
 
 
+def _artifact_rels(datas: list, root: Path) -> dict[str, str]:
+    """把 PyInstaller datas 映射成 {产物内相对路径: 目标目录}（POSIX，相对产物根）。"""
+    root_resolved = root.resolve()
+    artifacts: dict[str, str] = {}
+    for src, dest in datas:
+        rel = Path(str(src)).resolve().relative_to(root_resolved).as_posix()
+        target = str(dest).replace('\\', '/').strip('/')
+        name = Path(rel).name
+        artifact = f'{target}/{name}' if target not in ('', '.') else name
+        artifacts[artifact] = target
+    return artifacts
+
+
 def check_collect_data_files(errors: list) -> None:
     try:
-        collect_data_files = _spec_common().collect_data_files
+        spec_module = _spec_common()
     except Exception as e:  # pragma: no cover - 导入失败就是硬错误
-        _fail(errors, f'无法导入 spec_common.collect_data_files: {e}')
+        _fail(errors, f'无法导入 spec_common: {e}')
+        return
+    collect_data_files = spec_module.collect_data_files
+    try:
+        kernel_rel = spec_module.native_kernel_relative_path()
+    except Exception as e:
+        _fail(errors, f'取不到当前平台的原生内核相对路径: {e}')
         return
 
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
-        _copy_minimal_project(root)
+        _copy_minimal_project(root, kernel_rel)
 
         try:
             datas = collect_data_files(root)
@@ -186,6 +242,7 @@ def check_collect_data_files(errors: list) -> None:
         sources = {Path(src).resolve().as_posix() for src, _ in datas}
         root_resolved = root.resolve()
         rels = {Path(src).resolve().relative_to(root_resolved).as_posix() for src, _ in datas}
+        artifacts = _artifact_rels(datas, root)
 
         for required in REQUIRED_PAYLOAD:
             probe = (root / required).resolve()
@@ -199,6 +256,36 @@ def check_collect_data_files(errors: list) -> None:
         if 'plugins/demo/backend/main.py' not in rels:
             _fail(errors, '插件 backend 未被收集')
 
+        # 平台相关契约（原生内核 + 许可）来自 spec_common 的纯函数，不在门禁里另写列表
+        try:
+            artifact_required = spec_module.artifact_required_paths(root)
+        except Exception as e:
+            _fail(errors, f'取不到 spec_common.artifact_required_paths: {e}')
+            artifact_required = []
+        for artifact in artifact_required:
+            if artifact not in artifacts:
+                _fail(errors, f'未收集 spec_common 契约要求的产物文件: {artifact}')
+
+        native_target = Path(kernel_rel).parent.as_posix()
+        if artifacts.get(kernel_rel) != native_target:
+            _fail(errors, f'原生内核目标目录不对: {kernel_rel} -> {artifacts.get(kernel_rel)}'
+                          f'（应落在 {native_target}）')
+        notices_artifact = 'licenses/THIRD_PARTY_NOTICES.md'
+        if artifacts.get(notices_artifact) != 'licenses':
+            _fail(errors, f'THIRD_PARTY_NOTICES.md 应收集到产物 {notices_artifact}')
+        demo_license = 'licenses/python/demo-1.0/LICENSE'
+        if artifacts.get(demo_license) != 'licenses/python/demo-1.0':
+            _fail(errors, f'licenses/ 下的许可文本没有按产物 licenses/<子目录> 结构收集: '
+                          f'{demo_license} -> {artifacts.get(demo_license)}')
+
+        leaked_target = sorted(rel for rel in artifacts if rel.startswith('native/target/'))
+        if leaked_target:
+            _fail(errors, f'native/target/ 不该进包: {leaked_target[:3]}')
+        extra_bins = sorted(rel for rel in artifacts
+                            if rel.startswith('native/bin/') and rel != kernel_rel)
+        if extra_bins:
+            _fail(errors, f'只有当前平台的内核能进包，多收了: {extra_bins[:3]}')
+
         for rel in rels:
             for bad in FORBIDDEN_FRAGMENTS:
                 if bad in rel:
@@ -210,28 +297,31 @@ def check_collect_data_files(errors: list) -> None:
         if not any(t.endswith('plugins/demo/backend') for t in targets):
             _fail(errors, f'插件目标目录结构不对: {sorted(targets)[:5]}')
 
-    # 缺少前端产物时必须硬失败
-    with tempfile.TemporaryDirectory() as td:
-        root = Path(td)
-        (root / 'plugins' / 'demo').mkdir(parents=True)
-        try:
-            collect_data_files(root)
-        except SystemExit:
-            pass
-        else:
-            _fail(errors, '前端产物缺失时 collect_data_files 没有失败（会产出白屏包）')
-
-    # 缺少插件目录时必须硬失败
-    with tempfile.TemporaryDirectory() as td:
-        root = Path(td)
-        (root / 'shell' / 'frontend' / 'dist').mkdir(parents=True)
-        (root / 'shell' / 'frontend' / 'dist' / 'index.html').write_text('x', encoding='utf-8')
-        try:
-            collect_data_files(root)
-        except SystemExit:
-            pass
-        else:
-            _fail(errors, '插件目录缺失时 collect_data_files 没有失败')
+    # 负例各自独立构造最小树：每棵树只缺对应一项，其余（含内核与许可）齐全，
+    # 并断言异常文本指向对应缺失项 —— 否则某个负例可能因别的东西先失败而语义变松。
+    negative_cases = [
+        ('shell/frontend/dist/index.html', 'file', '前端', '缺前端产物'),
+        ('plugins', 'dir', '插件', '缺插件目录'),
+        (kernel_rel, 'file', '原生内核', '缺原生内核'),
+        ('THIRD_PARTY_NOTICES.md', 'file', '许可声明', '缺许可声明'),
+        ('licenses', 'dir', '许可文本', '缺许可文本目录'),
+    ]
+    for rel, kind, keyword, label in negative_cases:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _copy_minimal_project(root, kernel_rel)
+            victim = root / rel
+            if kind == 'dir':
+                shutil.rmtree(victim)
+            else:
+                victim.unlink()
+            try:
+                collect_data_files(root)
+            except SystemExit as e:
+                if keyword not in str(e):
+                    _fail(errors, f'{label}时 collect_data_files 的报错没有指向 {keyword!r}: {e}')
+            else:
+                _fail(errors, f'{label}时 collect_data_files 没有失败（构建会静默产出有问题的包）')
 
 
 # ── HIDDEN_IMPORTS 覆盖检查 ─────────────────────────────────────────
@@ -242,6 +332,15 @@ def check_collect_data_files(errors: list) -> None:
 # 图片浏览与媒体播放器整个不出现，而构建日志全绿。同一类坑还有：HIDDEN_IMPORTS
 # 里写了某个包，但 requirements.txt 没声明 → 干净环境里装不出来，PyInstaller 只会
 # 打一条 warning 然后跳过（chardet 就是这样）。
+#
+# 口径（与 tests/test_no_print_in_runtime.py 的运行期范围一致）：
+#   - 只扫运行期会被加载的插件文件：plugins/<name>/tool/** 是交互式伴侣脚本，
+#     随包分发（collect_data_files 照常收集）但不参与这里的运行期依赖判定；
+#   - 插件后端写完整点分 import（from shell.backend.<module> import ...），并在
+#     try/except ImportError 中回退旧路径；from shell.backend import <name> 会被
+#     展开成 shell.backend.<name> 再判定，from shell.backend import * 无法得到确定
+#     模块名，出现即报错；
+#   - HIDDEN_IMPORTS 只登记运行期 import。
 _STDLIB = set(sys.stdlib_module_names)
 _NON_THIRD_PARTY_TOP = {'plugins', 'tools', 'tests', 'main'}
 
@@ -259,38 +358,74 @@ def _declared_distributions() -> set:
     return declared
 
 
-def _plugin_imports() -> dict:
-    """返回 {被 import 的模块全名: 出现位置}，已滤掉插件自己的本地模块。
+def _runtime_plugin_files(plugin_dir: Path) -> list[Path]:
+    """插件里运行期会被加载的 Python 文件：`plugins/<name>/tool/**` 是伴侣脚本，跳过。
+
+    伴侣命令行工具的交互提示就是产品本身，它不在插件后端的运行期加载链里，
+    因此不参与运行期依赖判定（collect_data_files 仍照常把它随包分发）。
+    """
+    files: list[Path] = []
+    for py in sorted(plugin_dir.rglob('*.py')):
+        rel = py.relative_to(plugin_dir)
+        if rel.parts and rel.parts[0] == 'tool':
+            continue
+        files.append(py)
+    return files
+
+
+def _plugin_imports(plugins_dir: Path | None = None) -> tuple[dict, list[str]]:
+    """返回（{被 import 的模块全名: 出现位置}, [扫描期错误]），已滤掉插件自己的本地模块。
+
+    `plugins_dir` 可传入（默认仓库 plugins/）：纯函数只按传入目录扫描，用例因此能用
+    临时插件树构造正反例。只扫运行期会被加载的文件（见 _runtime_plugin_files）。
+
+    import 形态：
+      - `import shell.backend.media_kernel` 与 `from shell.backend.media_kernel import ...`
+        都记录完整模块名 `shell.backend.media_kernel`；
+      - `from shell.backend import <name>` 按每个 alias 展开成 `shell.backend.<name>`；
+      - `from shell.backend import *` 得不到确定模块名，作为扫描错误返回。
 
     标准库**不**在这里滤掉：插件源码是作为数据文件随包分发的，PyInstaller 的静态
     分析看不到它们，因此"插件用到的标准库子模块到底进没进包"必须单独判
     （见 check_hidden_imports 的第三条规则）。
     """
     found: dict = {}
-    plugins_dir = PROJECT_ROOT / 'plugins'
+    scan_errors: list[str] = []
+    plugins_dir = PROJECT_ROOT / 'plugins' if plugins_dir is None else plugins_dir
     if not plugins_dir.is_dir():
-        return found
+        return found, scan_errors
+    base = plugins_dir.parent
     for plugin_dir in sorted(p for p in plugins_dir.iterdir() if p.is_dir()):
         local = {p.stem for p in plugin_dir.rglob('*.py')}
         local |= {p.name for p in plugin_dir.rglob('*') if p.is_dir()}
-        for py in sorted(plugin_dir.rglob('*.py')):
+        for py in _runtime_plugin_files(plugin_dir):
             try:
                 tree = ast.parse(py.read_text(encoding='utf-8'))
             except (SyntaxError, UnicodeDecodeError):
                 continue
-            rel = py.relative_to(PROJECT_ROOT)
+            rel = py.relative_to(base)
             for node in ast.walk(tree):
-                names: list = []
+                names: list[str] = []
                 if isinstance(node, ast.Import):
                     names = [a.name for a in node.names]
                 elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-                    names = [node.module]
+                    if node.module == 'shell.backend':
+                        for alias in node.names:
+                            if alias.name == '*':
+                                scan_errors.append(
+                                    f'{rel} 使用 `from shell.backend import *`：星号导入没有确定的模块名，'
+                                    f'无法登记到 HIDDEN_IMPORTS（改用完整点分 import）'
+                                )
+                            else:
+                                names.append(f'shell.backend.{alias.name}')
+                    else:
+                        names = [node.module]
                 for full in names:
                     top = full.split('.')[0]
                     if top in local or top in _NON_THIRD_PARTY_TOP:
                         continue
                     found.setdefault(full, rel)
-    return found
+    return found, scan_errors
 
 
 def _always_importable(mod: str) -> bool:
@@ -308,13 +443,19 @@ def _always_importable(mod: str) -> bool:
     return spec is not None and spec.origin in ('built-in', 'frozen')
 
 
-def check_hidden_imports(errors: list) -> None:
-    """插件用到的模块必须在 HIDDEN_IMPORTS 里，且提供它的包必须在 requirements.txt 里。"""
-    HIDDEN_IMPORTS = _spec_common().HIDDEN_IMPORTS
+def check_hidden_imports(errors: list, plugins_dir: Path | None = None,
+                         hidden_imports: list[str] | None = None) -> None:
+    """插件运行期用到的模块必须在 HIDDEN_IMPORTS 里，且提供它的包必须在 requirements.txt 里。
+
+    `plugins_dir` 与 `hidden_imports` 可注入：用例用临时插件树与自选的登记表验证判定，
+    默认读仓库 plugins/ 与 spec_common.HIDDEN_IMPORTS。
+    """
+    HIDDEN_IMPORTS = _spec_common().HIDDEN_IMPORTS if hidden_imports is None else hidden_imports
 
     hidden = set(HIDDEN_IMPORTS)
     hidden_top = {h.split('.')[0] for h in hidden}
-    imports = _plugin_imports()
+    imports, scan_errors = _plugin_imports(plugins_dir)
+    errors.extend(scan_errors)
 
     for mod, where in sorted(imports.items()):
         if not mod.startswith('shell.backend.'):

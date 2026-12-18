@@ -191,6 +191,8 @@ jobs:
             spec: docs/Releases/cubby.spec
             artifact: Cubby-windows-x64.zip
             expect_exe: Cubby.exe
+            target: x86_64-pc-windows-msvc
+            kernel: native/bin/windows-x86_64/cubby-kernel.exe
           - os: ubuntu-latest
             spec: docs/Releases/cubby-linux.spec
             artifact: Cubby-linux-x64.tar.gz
@@ -198,6 +200,8 @@ jobs:
             # Cubby.bin 重命名掉，所以这里校验的是重命名后的名字（此前写成
             # Cubby.bin，导致校验必然失败）。
             expect_exe: Cubby
+            target: x86_64-unknown-linux-gnu
+            kernel: native/bin/linux-x86_64/cubby-kernel
     steps:
       # 与 verify 一致：产物必须来自 tag 指向的提交。
       - uses: actions/checkout@v4
@@ -217,6 +221,27 @@ jobs:
             requirements.txt
             requirements-dev.txt
 
+      - name: 读取固定的 Rust 工具链（native/rust-toolchain.toml）
+        id: rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - >> "$GITHUB_OUTPUT" <<'PY'
+          import tomllib
+          from pathlib import Path
+
+          toolchain = tomllib.loads(Path('native/rust-toolchain.toml').read_text(encoding='utf-8'))['toolchain']
+          print(f"channel={toolchain['channel']}")
+          print("components=" + " ".join(toolchain.get('components', [])))
+          PY
+
+      - name: 安装固定 Rust 工具链（Windows 宿主）
+        if: runner.os == 'Windows'
+        run: |
+          rustup toolchain install ${{ steps.rust.outputs.channel }} --profile minimal
+          rustup component add --toolchain ${{ steps.rust.outputs.channel }} ${{ steps.rust.outputs.components }}
+          rustup target add --toolchain ${{ steps.rust.outputs.channel }} ${{ matrix.target }}
+
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -232,6 +257,13 @@ jobs:
         run: |
           npm --prefix shell/frontend ci
           npm --prefix shell/frontend run build
+
+      # 打包入口在 PyInstaller 之前构建内核（Windows 宿主；Linux 在下一步 bookworm 容器内）。
+      - name: 构建原生内核（Windows 宿主）
+        if: runner.os == 'Windows'
+        run: |
+          python tools/build_native.py
+          python tools/build_native.py --check
 
       - name: PyInstaller 打包（Windows）
         if: runner.os == 'Windows'
@@ -251,11 +283,14 @@ jobs:
       #
       # 桌面窗口的 Python 绑定也在这里编译（见下面的 PyGObject 安装）：冻结进产物的
       # CPython 就是容器里的 python，绑定必须在同一份解释器上编译才有 ABI 一致性。
-      - name: PyInstaller 打包（Linux，python:3.12-slim-bookworm 容器）
+      - name: 内核构建 + PyInstaller 打包（Linux，python:3.12-slim-bookworm 容器）
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          docker run --rm -v "$PWD:/src" -w /src python:3.12-slim-bookworm bash -lc '
+          docker run --rm -v "$PWD:/src" -w /src \
+            -e RUST_CHANNEL='${{ steps.rust.outputs.channel }}' \
+            -e RUST_COMPONENTS='${{ steps.rust.outputs.components }}' \
+            python:3.12-slim-bookworm bash -lc '
             set -euo pipefail
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq
@@ -269,7 +304,12 @@ jobs:
             apt-get install -y -qq binutils \
               build-essential ninja-build pkg-config \
               libgirepository1.0-dev libcairo2-dev \
-              gir1.2-gtk-3.0 gir1.2-webkit2-4.1
+              gir1.2-gtk-3.0 gir1.2-webkit2-4.1 curl ca-certificates
+            export RUSTUP_HOME=/tmp/rustup CARGO_HOME=/tmp/cargo
+            export PATH="/tmp/cargo/bin:$PATH"
+            curl -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain "$RUST_CHANNEL"
+            rustup component add --toolchain "$RUST_CHANNEL" $RUST_COMPONENTS
+            rustup target add --toolchain "$RUST_CHANNEL" x86_64-unknown-linux-gnu
             python -m venv /tmp/venv
             /tmp/venv/bin/pip install -q --upgrade pip
             /tmp/venv/bin/pip install -q -r requirements-dev.txt
@@ -279,11 +319,15 @@ jobs:
             # 不能上 3.50：它改用 girepository-2.0，而 girepository 2.0 已并入 glib，
             # 要求 glib >= 2.80，在 bookworm 上编译不过。
             /tmp/venv/bin/pip install -q "PyGObject==3.48.2"
+            /tmp/venv/bin/python tools/build_native.py
+            /tmp/venv/bin/python tools/build_native.py --check
             /tmp/venv/bin/python -m PyInstaller --workpath .build-work --distpath .build-dist --noconfirm --log-level WARN docs/Releases/cubby-linux.spec
             mv -f .build-dist/Cubby/Cubby.bin .build-dist/Cubby/Cubby
             chmod +x .build-dist/Cubby/Cubby
             # 发布包里的"只跑 HTTP 服务"启动器随 datas 进来，datas 拷贝不保留可执行位
             chmod +x .build-dist/Cubby/cubby-web.sh
+            # 产物内核在 bookworm 基线内构建；显式补可执行位（不依赖 PyInstaller 数据文件权限）
+            chmod +x .build-dist/Cubby/native/bin/linux-x86_64/cubby-kernel
             # 依赖快照写到产物目录树之外：tar -C .build-dist Cubby 只收 Cubby/，写进
             # Cubby/ 就会被一起分发。它只用于审计构建环境（含 pyright/ruff/pyinstaller
             # 这类构建依赖），不能随包分发；同时打进日志供从运行页面复核。
@@ -298,17 +342,34 @@ jobs:
           .build-dist/Cubby
           --expect-exe ${{ matrix.expect_exe }}
 
-      # 只断言"文件齐全"证明不了动态链接：真的在目标发行版里起一次 --web-only，
-      # 再由容器内的 python3 发一次 HTTP GET /health 并等 200 才算过（它在
-      # _OPEN_ENDPOINTS 里，不需要令牌）。debian:12 基础镜像没有 curl，所以先装 python3。
-      # 只连端口不算数：服务绑上了端口但 /health 返回 500 也是坏的。
-      # 这里刻意**通过发布包里的 cubby-web.sh 启动**（而不是直接跑可执行文件）：
-      # 启动器本身也是产物，路径解析与参数透传坏了必须在这里暴露。
-      - name: Linux 产物在 debian:12 里起得来且 /health 返回 200
+      # 直跑覆盖全部打包入口（应用侧冒烟只在下面已有壳启动步骤的 Linux debian:12 与 Windows 步骤里）。
+      - name: 产物内内核直跑冒烟（Windows）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $samples = Join-Path $env:RUNNER_TEMP 'cubby-product-kernel-samples'
+          python tools/debug/kernel_session.py --bin .build-dist/Cubby/${{ matrix.kernel }} --samples $samples
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: 产物内内核直跑冒烟（Linux）
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          docker run --rm -v "$PWD/.build-dist/Cubby:/srv/Cubby:ro" -e CUBBY_HOME=/tmp/cubby-home debian:12 bash -lc '
+          python tools/debug/kernel_session.py --bin .build-dist/Cubby/${{ matrix.kernel }} --samples "$RUNNER_TEMP/cubby-product-kernel-samples"
+
+      # 只断言"文件齐全"证明不了动态链接：真的在目标发行版里起一次 --web-only，
+      # 再由容器内的 python3 发一次 HTTP GET /health 并等 200 才算过（它在
+      # _OPEN_ENDPOINTS 里，不需要令牌）。随后用同一容器内的 kernel_session.py
+      # 经已启动的壳调用 media_kernel_status（挂载仓库只读取脚本），确认产物内核在
+      # 应用内 state=ready；服务保持到应用冒烟结束再由 trap 清理，避免令牌/进程提前失效。
+      # debian:12 基础镜像没有 curl，所以先装 python3。
+      # 这里刻意**通过发布包里的 cubby-web.sh 启动**（而不是直接跑可执行文件）：
+      # 启动器本身也是产物，路径解析与参数透传坏了必须在这里暴露。
+      - name: Linux 产物在 debian:12 里起得来且 /health 返回 200（含应用侧内核冒烟）
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD/.build-dist/Cubby:/srv/Cubby:ro" -v "$PWD:/src:ro" -e CUBBY_HOME=/tmp/cubby-home debian:12 bash -lc '
             set -euo pipefail
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq >/dev/null
@@ -316,14 +377,14 @@ jobs:
             cd /srv/Cubby
             ./cubby-web.sh --port 18080 >/tmp/cubby.log 2>&1 &
             pid=$!
+            cleanup() { kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; }
+            trap cleanup EXIT
             ok=0
             for _ in $(seq 1 40); do
               # 真的发 HTTP GET：连得上端口只说明进程在听，/health 返回非 2xx 同样算失败。
               if python3 -c "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen(sys.argv[1], timeout=2).status == 200 else 1)" "http://127.0.0.1:18080/health" >/tmp/health.log 2>&1; then ok=1; break; fi
               sleep 0.5
             done
-            kill "$pid" 2>/dev/null || true
-            wait "$pid" 2>/dev/null || true
             if [ "$ok" != 1 ]; then
               echo "::error::产物在 debian:12 里没有起来，或 /health 没有返回 200"
               tail -20 /tmp/cubby.log
@@ -331,7 +392,8 @@ jobs:
               tail -5 /tmp/health.log 2>/dev/null || true
               exit 1
             fi
-            echo "产物在 debian:12 里启动，且 /health 返回 200"
+            python3 /src/tools/debug/kernel_session.py --app-url http://127.0.0.1:18080 --app-expect-no-video-decoder
+            echo "产物在 debian:12 里启动，/health 返回 200，应用侧 media_kernel_status 为 ready"
           '
 
       # 能起 --web-only 不代表能开窗：Linux 桌面窗口走 pywebview 的 GTK 后端，
@@ -377,8 +439,9 @@ jobs:
 
       # 发布包里的 Cubby-Web.cmd 是 Windows 上唯一"只跑 HTTP 服务"的入口（不加开始菜单
       # 快捷方式、不提供 .ps1）。除了文件存在，这里还真跑一次：启动 → 轮询 /health →
-      # taskkill 整棵树，确认脚本把参数透传给了主程序（--port 生效），而不是只声明了文件。
-      - name: Windows 产物里的 web-only 启动器可用
+      # kernel_session --app-url 应用侧内核冒烟 → taskkill 整棵树，确认脚本把参数透传给了
+      # 主程序（--port 生效）且产物内核能经默认 _MEIPASS 定位并进入 ready。
+      - name: Windows 产物里的 web-only 启动器可用（含应用侧内核冒烟）
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -406,6 +469,17 @@ jobs:
               exit 1
             }
             Write-Output 'Cubby-Web.cmd 启动成功，/health 返回 200'
+            # 应用侧内核冒烟：/health 已通、进程仍在，token 文件由壳启动时持久化
+            $tokenFile = Join-Path $env:CUBBY_HOME '.config/auth_token.txt'
+            if (-not (Test-Path -LiteralPath $tokenFile)) {
+              Write-Error "壳启动后没有生成令牌文件: $tokenFile"
+              exit 1
+            }
+            python tools/debug/kernel_session.py --app-url 'http://127.0.0.1:18090' --token-file $tokenFile
+            if ($LASTEXITCODE -ne 0) {
+              Write-Error "kernel_session --app-url 应用侧内核冒烟失败"
+              exit 1
+            }
           } finally {
             if ($null -ne $proc -and -not $proc.HasExited) {
               # /T 连子进程一起杀：cmd.exe 下面才是 Cubby.exe

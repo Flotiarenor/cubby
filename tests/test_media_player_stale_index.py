@@ -51,6 +51,19 @@ models_module = load_sibling(
 metadata_module = load_sibling(
     str(PLUGIN_BACKEND / 'metadata.py'), 'metadata', 'media_player_metadata_test')
 
+from tests.harness import kernel_env
+
+_PREVIOUS_KERNEL_ENV = None
+
+
+def setUpModule() -> None:
+    global _PREVIOUS_KERNEL_ENV
+    _PREVIOUS_KERNEL_ENV = kernel_env.set_kernel_off()
+
+
+def tearDownModule() -> None:
+    kernel_env.restore_kernel_env(_PREVIOUS_KERNEL_ENV)
+
 MP3_BYTES = b'ID3\x03\x00\x00\x00\x00\x00\x00'
 
 
@@ -466,7 +479,7 @@ class CoverSourceConsistencyTests(unittest.TestCase):
             directory = Path(tmp)
             (directory / 'folder.jpg').write_bytes(b'folder-cover')
             (directory / 'cover.jpg').write_bytes(b'cover-cover')
-            scanner = scanner_module.MediaScanner(models_module, metadata_module, None, None)
+            scanner = scanner_module.MediaScanner(models_module, metadata_module, None)
 
             picked = scanner.find_cover(directory)
             data = metadata_module.MetadataReader._find_folder_cover(

@@ -225,7 +225,7 @@ const MediaFrameExtractor = (function () {
             img.classList.remove('mp-thumb-pending');
             if (result && result !== 'locked') {
                 if (result === 'cached') {
-                    // 缓存已存在（另一标签页/后端 ffmpeg 刚写入）：回读一次 /thumbs
+                    // 缓存已存在（另一标签页或后端刚写入）：回读一次 /thumbs
                     // 万一仍失败则走 fallback 兜底，不留静默破图
                     img.onerror = () => { if (typeof entry.fallback === 'function') entry.fallback(img); };
                     img.src = Bridge.thumbUrl(itemId) + '&v=' + (++seq);

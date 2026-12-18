@@ -37,6 +37,19 @@ mp = load_sibling(str(PLUGIN_BACKEND / 'main.py'), 'main', 'media_player_playbac
 collections_module = load_sibling(
     str(PLUGIN_BACKEND / 'collections.py'), 'collections', 'media_player_collections_test')
 
+from tests.harness import kernel_env
+
+_PREVIOUS_KERNEL_ENV = None
+
+
+def setUpModule() -> None:
+    global _PREVIOUS_KERNEL_ENV
+    _PREVIOUS_KERNEL_ENV = kernel_env.set_kernel_off()
+
+
+def tearDownModule() -> None:
+    kernel_env.restore_kernel_env(_PREVIOUS_KERNEL_ENV)
+
 ITEM_ID = '0123456789abcdef'
 
 

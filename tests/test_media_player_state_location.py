@@ -25,6 +25,19 @@ from shell.backend.settings_store import SettingsStore
 
 _PLUGIN = PROJECT_ROOT / 'plugins' / 'media-player' / 'backend' / 'main.py'
 
+from tests.harness import kernel_env
+
+_PREVIOUS_KERNEL_ENV = None
+
+
+def setUpModule() -> None:
+    global _PREVIOUS_KERNEL_ENV
+    _PREVIOUS_KERNEL_ENV = kernel_env.set_kernel_off()
+
+
+def tearDownModule() -> None:
+    kernel_env.restore_kernel_env(_PREVIOUS_KERNEL_ENV)
+
 
 def _load_plugin_class():
     spec = importlib.util.spec_from_file_location('media_player_state_test', str(_PLUGIN))

@@ -1,0 +1,19 @@
+[package]
+name = "cubby-kernel-cli"
+description = "Cubby 原生内核 sidecar 的协议循环与进程入口"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "cubby-kernel"
+path = "src/main.rs"
+
+[dependencies]
+cubby-kernel-core = { path = "../core" }
+serde_json.workspace = true
+
+[dev-dependencies]
+base64.workspace = true

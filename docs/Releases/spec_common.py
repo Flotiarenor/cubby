@@ -15,6 +15,14 @@ spec 文件顶部只要：
 设计约束（都是踩过的坑）：
   - **前端产物必须存在**：以前 `if frontend_dist.exists():` 会在没有前端时静默跳过，
     产出一个打开白屏的 exe 而构建过程全绿。现在改为直接抛异常，强制失败。
+  - **原生内核必须存在**：只收集当前平台键对应的 `native/bin/<platform-key>/cubby-kernel(.exe)`，
+    目标平台产物缺失、平台组合不受支持时同样抛 SystemExit；不整目录扫描，
+    `native/target/` 与 `native/bin/` 下其它平台键都不进包。平台键与相对路径来自
+    `shell/backend/native_platform.py`（按文件路径加载，不在这里维护第二份映射）。
+  - **许可文件必须存在**：仓库根 `licenses/**` 收到产物 `licenses/`，`THIRD_PARTY_NOTICES.md`
+    收到产物 `licenses/THIRD_PARTY_NOTICES.md`；缺任一即抛 SystemExit，与前端产物同一策略。
+    `license_artifact_paths()` / `artifact_required_paths()` 是纯函数，供 check_packaging.py
+    与 check_build_tree.py 复用，产物契约不写第二份静态列表。
   - **不打 __pycache__/.pyc**：以前 `rglob('*')` 会把插件的字节码缓存一起打进包。
   - **不打运行时数据**：`data/`、`.config/`、`logs/` 属于用户数据，不进发行包。
 """
@@ -27,11 +35,21 @@ from pathlib import Path
 # ── 需要手动包含的隐藏模块 ──────────────────────────────────────────
 # 插件后端由运行时 importlib 动态加载，静态分析看不到这些依赖，必须显式声明。
 #
-# 规则：插件源码里出现的每一个 shell.backend.* 与第三方模块都要在这里有一份 ——
+# 规则：插件运行期源码里出现的每一个 shell.backend.* 与第三方模块都要在这里有一份 ——
 # 漏掉的表现是"装好后那个插件整个不出现"（运行时 ModuleNotFoundError），构建日志
 # 却是全绿的。真实事故：shell.backend.tasks / shell.backend.thumb_cache 漏在这里，
 # 只有 image-viewer 与 media-player 用它们，于是用户装完只剩漫画和文档两个插件。
 # tools/check_packaging.py 现在会把这条规则当作门禁检查。
+#
+# 三条口径：
+#   - 只登记**运行期** import：`plugins/<name>/tool/**` 是交互式伴侣脚本，collect_data_files
+#     照常把它随包分发，但它不在运行期加载，import 不在这里登记（与
+#     tests/test_no_print_in_runtime.py 的运行期范围一致）；
+#   - 插件后端使用完整点分 import（`from shell.backend.media_kernel import ...` 或
+#     `import shell.backend.media_kernel`），并包在 `try/except ImportError` 里回退旧路径；
+#     `from shell.backend import <name>` 会被门禁展开成 `shell.backend.<name>` 再判定，
+#     `from shell.backend import *` 无法得到确定模块名，门禁直接报错；
+#   - 主程序静态图之外的运行期 import（插件后端、函数内 import）都必须登记在这里。
 HIDDEN_IMPORTS = [
     'shell.backend.paths',
     'shell.backend.plugin_base',
@@ -52,6 +70,12 @@ HIDDEN_IMPORTS = [
     # 将来插件直接声明 FsSource 也要能 import
     'shell.backend.freshness',
     'shell.backend.file_server',
+    # ── 原生内核门面（S3）──
+    # 插件后端按完整点分路径 import media_kernel（try/except ImportError 回退旧路径），
+    # native_kernel 是壳侧唯一的进程管理器；两者都是运行期 import，主程序的静态图
+    # 看不到插件对它们的动态引用，必须显式登记。
+    'shell.backend.native_kernel',
+    'shell.backend.media_kernel',
     # ── group-mesh 协议内核（shell/groupmesh）──
     'shell.groupmesh',
     'shell.groupmesh.crypto_prims',
@@ -71,7 +95,6 @@ HIDDEN_IMPORTS = [
     'jinja2.ext',              # Flask 内部依赖
     'markupsafe._native',
     # 插件动态加载的第三方依赖
-    'mutagen',
     'PIL',
     'natsort',
     'chardet',
@@ -265,10 +288,72 @@ def _iter_files(base: Path, root: Path):
         yield path, path.relative_to(root)
 
 
+# ── 原生内核与许可文件的产物契约（纯函数，门禁与收集共用）──────────────
+# spec_common.py 位于 docs/Releases/，仓库根是它往上三级。平台键是构建主机的属性，
+# 与 collect_data_files(root) 传入的项目根无关，因此这里按文件路径加载真实仓库里的
+# shell/backend/native_platform.py，不在 spec_common 里复写 sys.platform / machine 映射。
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+
+
+def _native_platform_module():
+    """按文件路径加载 shell/backend/native_platform.py（平台键与内核相对路径的唯一实现）。"""
+    path = _REPO_ROOT / 'shell' / 'backend' / 'native_platform.py'
+    spec = importlib.util.spec_from_file_location('cubby_native_platform', path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f'无法为 {path} 创建加载器')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def native_kernel_relative_path(key: str | None = None) -> str:
+    """当前平台内核二进制在仓库内与产物内的相对路径（POSIX）。
+
+    `key` 缺省取 `native_platform.platform_key()`；未知平台键或不支持的平台组合由
+    `native_platform` 抛异常，`collect_data_files` 把它转成 `SystemExit` 让构建硬失败。
+    """
+    platform = _native_platform_module()
+    resolved = platform.platform_key() if key is None else key
+    return platform.kernel_relative_path(resolved)
+
+
+def license_artifact_paths(root: Path | None = None) -> list[str]:
+    """产物里必须存在的许可文件清单（相对产物根，POSIX）。
+
+    来源是仓库根 `licenses/**`（原样收到产物 `licenses/`）与 `THIRD_PARTY_NOTICES.md`
+    （收到产物 `licenses/THIRD_PARTY_NOTICES.md`）。纯函数：只列相对路径、不读内容；
+    check_packaging.py 与 check_build_tree.py 共用这份清单，不各写一份静态列表。
+    """
+    repo = _REPO_ROOT if root is None else Path(root).resolve()
+    paths = ['licenses/THIRD_PARTY_NOTICES.md']
+    licenses_dir = repo / 'licenses'
+    if licenses_dir.is_dir():
+        for _src, rel in _iter_files(licenses_dir, repo):
+            paths.append(rel.as_posix())
+    return paths
+
+
+def artifact_required_paths(root: Path | None = None) -> list[str]:
+    """产物里必须存在的、来自共享收集规则的路径（相对产物根，POSIX）。
+
+    当前平台的内核二进制 + 许可声明与许可文本。check_packaging.py 与
+    check_build_tree.py 的"该带的必须带"断言共用这一份清单。
+    """
+    return [native_kernel_relative_path(), *license_artifact_paths(root)]
+
+
 def collect_data_files(root: Path):
-    """收集需要随包分发的前端产物与插件目录。
+    """收集需要随包分发的前端产物、插件目录、原生内核与许可文件。
 
     root 为项目根目录。返回 PyInstaller 的 datas 列表 [(源文件, 目标相对目录)]。
+
+    产物落点：
+      - 原生内核：当前平台的 `native/bin/<platform-key>/cubby-kernel(.exe)` 收到
+        产物同名目录；缺失或不支持的平台组合抛 SystemExit。
+      - 许可：仓库根 `licenses/**` 原样收到产物 `licenses/...`；仓库根
+        `THIRD_PARTY_NOTICES.md` 收到产物 `licenses/THIRD_PARTY_NOTICES.md`；
+        缺任一抛 SystemExit。
+      - `native/target/` 与 `native/bin/` 下其它平台键都不收集。
     """
     root = Path(root).resolve()
     datas = []
@@ -298,6 +383,40 @@ def collect_data_files(root: Path):
     if not plugins_dir.is_dir():
         raise SystemExit(f'[spec] 插件目录不存在: {plugins_dir}')
     for src, rel in _iter_files(plugins_dir, root):
+        datas.append((str(src), str(rel.parent)))
+
+    # ── 原生内核（只收当前平台的产物；缺失或平台不支持直接失败）──
+    try:
+        kernel_rel = native_kernel_relative_path()
+    except Exception as e:
+        raise SystemExit(
+            f'[spec] 无法确定当前平台的原生内核产物（不支持的平台组合或平台键无效）: {e}'
+        ) from e
+    kernel_path = root / kernel_rel
+    if not kernel_path.is_file():
+        raise SystemExit(
+            f'[spec] 原生内核产物缺失: {kernel_path}\n'
+            f'       先在 native/ 下构建内核并复制到 {Path(kernel_rel).parent.as_posix()}/'
+            f'（tools/build_native.py）再打包；\n'
+            f'       否则安装包里的媒体解析与抽帧会整体不可用。'
+        )
+    datas.append((str(kernel_path), Path(kernel_rel).parent.as_posix()))
+
+    # ── 许可声明与许可文本（随安装树分发）──
+    notices = root / 'THIRD_PARTY_NOTICES.md'
+    if not notices.is_file():
+        raise SystemExit(
+            f'[spec] 许可声明缺失: {notices}\n'
+            f'       THIRD_PARTY_NOTICES.md 是第三方作品许可的单一来源，必须随安装树分发。'
+        )
+    datas.append((str(notices), 'licenses'))
+    licenses_dir = root / 'licenses'
+    if not licenses_dir.is_dir():
+        raise SystemExit(
+            f'[spec] 许可文本目录缺失: {licenses_dir}\n'
+            f'       licenses/** 下的第三方许可全文必须随安装树分发（产物 licenses/）。'
+        )
+    for src, rel in _iter_files(licenses_dir, root):
         datas.append((str(src), str(rel.parent)))
 
     if not datas:

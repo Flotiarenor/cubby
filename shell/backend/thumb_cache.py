@@ -21,7 +21,9 @@ limitations under the License.
 - 每个插件持有自己的 `ThumbCache` 实例，DB 文件放在各自数据根目录
   `.cache/thumbs.db`（数据跟数据走，换数据目录自动重建）；
 - 键为相对路径，`source_mtime`（0.5s 容差）+ `source_size` 双条件失效校验，
-  源文件替换后自动重生成；
+  源文件替换后自动重生成；`generation` 列（默认 0）承接"解析来源或解码器切换"
+  造成的封面字节变化，旧 generation 行自动失效并由重建覆盖（既有 DB 自动补列，
+  缺列按 0 处理）；
 - 单图按需生成（/thumbs 路由），批量并行生成（全量重建/同步任务）；
 - `clear()` 先 `wal_checkpoint(TRUNCATE)` 再 `VACUUM`，并加进程级锁，
   避免与按需生成的连接交错导致收缩静默失败；
@@ -82,7 +84,8 @@ class ThumbCache:
     def __init__(self, db_path: Path, size: Tuple[int, int] = (300, 300),
                  mime_map: Optional[Dict[str, str]] = None,
                  workers: Optional[int] = None,
-                 generator: Optional[Callable[[Path], Optional[Tuple[bytes, str]]]] = None) -> None:
+                 generator: Optional[Callable[[Path], Optional[Tuple[bytes, str]]]] = None,
+                 generation: int = 0) -> None:
         self.db_path = Path(db_path)
         # 保持为具体的二元元组：tuple(size) 的静态类型是 tuple[int, ...]（变长），
         # 而 Pillow 的 thumbnail() 只接受二元组，显式解包能让类型与 IntEnum 都对上。
@@ -90,6 +93,8 @@ class ThumbCache:
         self.mime_map = dict(mime_map or DEFAULT_MIME_MAP)
         self.workers = workers or min(8, max(1, os.cpu_count() or 4))
         self._mtime_tolerance = 0.5
+        # 封面结果世代：默认 0 保持既有调用者的行为；插件按解析/解码器切换递增。
+        self.generation = int(generation)
         # 自定义生成器（可选）：优先于默认 Pillow 实现；子类也可直接覆写 _generate()
         self._generator = generator
         with _INSTANCES_LOCK:
@@ -109,9 +114,17 @@ class ThumbCache:
                 source_size  INTEGER NOT NULL DEFAULT 0,
                 mime         TEXT NOT NULL DEFAULT 'image/jpeg',
                 data         BLOB NOT NULL,
-                created_at   REAL NOT NULL DEFAULT 0
+                created_at   REAL NOT NULL DEFAULT 0,
+                generation   INTEGER NOT NULL DEFAULT 0
             )
         ''')
+        columns = {row[1] for row in conn.execute('PRAGMA table_info(thumbs)').fetchall()}
+        if 'generation' not in columns:
+            # 既有 DB 补列：旧行按 0 处理，默认 generation=0 的调用者行为不变。
+            try:
+                conn.execute('ALTER TABLE thumbs ADD COLUMN generation INTEGER NOT NULL DEFAULT 0')
+            except sqlite3.OperationalError:
+                pass
         return conn
 
     def _mime_for(self, rel_path: str) -> str:
@@ -154,22 +167,47 @@ class ThumbCache:
 
     def _read_valid(self, conn: sqlite3.Connection, rel_path: str,
                     source_mtime: float, source_size: int) -> Optional[Tuple[bytes, str]]:
-        row = conn.execute(
-            'SELECT data, mime, source_mtime, source_size FROM thumbs WHERE path = ?',
-            (rel_path,),
-        ).fetchone()
+        try:
+            row = conn.execute(
+                'SELECT data, mime, source_mtime, source_size, generation '
+                'FROM thumbs WHERE path = ?',
+                (rel_path,),
+            ).fetchone()
+        except sqlite3.OperationalError:
+            # 缺 generation 列的旧库（补列失败或只读打开）：旧行按 generation 0 处理。
+            if self.generation != 0:
+                return None
+            row = conn.execute(
+                'SELECT data, mime, source_mtime, source_size FROM thumbs WHERE path = ?',
+                (rel_path,),
+            ).fetchone()
+            if row and abs(float(row[2]) - float(source_mtime)) < self._mtime_tolerance \
+                    and int(row[3]) == int(source_size):
+                return row[0], row[1]
+            return None
         if row and abs(float(row[2]) - float(source_mtime)) < self._mtime_tolerance \
-                and int(row[3]) == int(source_size):
+                and int(row[3]) == int(source_size) \
+                and int(row[4]) == self.generation:
             return row[0], row[1]
         return None
 
     def _write(self, conn: sqlite3.Connection, rel_path: str,
                data: bytes, mime: str, source_mtime: float, source_size: int) -> None:
-        conn.execute(
-            'INSERT OR REPLACE INTO thumbs(path, source_mtime, source_size, mime, data, created_at) '
-            'VALUES (?, ?, ?, ?, ?, ?)',
-            (rel_path, source_mtime, source_size, mime, data, time.time()),
-        )
+        try:
+            conn.execute(
+                'INSERT OR REPLACE INTO thumbs(path, source_mtime, source_size, mime, data, '
+                'created_at, generation) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                (rel_path, source_mtime, source_size, mime, data, time.time(), self.generation),
+            )
+        except sqlite3.OperationalError:
+            # 缺列旧库：写入时省略 generation（读取侧按 0 处理，等价于 generation==0 的写入）。
+            if self.generation != 0:
+                raise
+            conn.execute(
+                'INSERT OR REPLACE INTO thumbs(path, source_mtime, source_size, mime, data, '
+                'created_at) VALUES (?, ?, ?, ?, ?, ?)',
+                (rel_path, source_mtime, source_size, mime, data, time.time()),
+            )
 
     # ===== 单图：按需生成（/thumbs 路由用） =====
 

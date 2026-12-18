@@ -23,7 +23,7 @@ venv/bin/python tools/build_brand.py --check          # 图标比像素 + 向导
                                                       # 比字节——PNG 压缩字节随 zlib 版本变；后者只查存在/尺寸）
 venv/bin/python tools/check_packaging.py
 venv/bin/python tools/check_npm_audit.py
-venv/bin/python tools/check_private_paths.py
+venv/bin/python tools/check_private_paths.py    # 仅开发机：读本地 .config/plugins/*.json；CI 跳过
 venv/bin/python tools/check_tests.py
 venv/bin/python tools/check_docs.py
 venv/bin/python -m pyright main.py shell tools plugins
@@ -31,6 +31,10 @@ venv/bin/python -m unittest discover -s tests
 venv/bin/python tools/shell_e2e_smoke.py    # 真实浏览器冒烟：需 Chrome + requirements-e2e.txt
 node tools/check_frontend_escape.cjs        # 前端属性注入转义一致性
 ```
+
+上表是开发机提交前清单（`check_private_paths.py` 只在开发机、CI 跳过）；CI 以
+`.github/workflows/ci.yml` 为准，另有需要 Rust、GStreamer 或 ffmpeg 生成真实样本的
+kernel-e2e（Windows / Linux with-gstreamer / Linux no-gstreamer 三条），不属于日常本地清单。
 
 门禁脚本合计约 15 秒（`pyright` 一次全范围分析占大半）；`unittest discover` 是全量里最慢的一段，
 本机实测约 4 分钟（插件实例启动的用例占主要部分），改动小也建议跑全量 —— 插件测试按前缀拆分，
@@ -42,15 +46,17 @@ node tools/check_frontend_escape.cjs        # 前端属性注入转义一致性
 selenium / Chrome / 前端产物、有用例被跳过、用例数少于预期，一律以非 0 退出 —— 这类用例在
 `unittest` 里是条件跳过、退出码 0，跳过不等于验证过。CI 的 shell-e2e job 跑同一条。
 每个门禁为什么存在、什么时候必须跑，见 [tools/AGENTS.md](tools/AGENTS.md)。
+改 `native/**`、`tools/build_native.py`、`tools/debug/kernel_session.py`、`licenses/**`、`THIRD_PARTY_NOTICES.md` 或 `shell/backend/native_platform.py` 时：另跑 `native/` 下的 cargo 三项（`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --locked`）与 `venv/Scripts/python.exe tools/build_native.py --check`，并按 [docs/Releases/AGENTS.md](docs/Releases/AGENTS.md) 追加一次真实构建（`tools/check_packaging.py`、真实 PyInstaller、`tools/check_build_tree.py`、产物内 `tools/debug/kernel_session.py --bin` 直跑冒烟）；Linux 打包在 `python:3.12-slim-bookworm` 容器内构建内核。`tools/build_native.py` 是构建工具/条件门禁，`tools/debug/kernel_session.py` 是构建/验收工具，两者都不进日常本地 lint 清单；kernel-e2e 属 CI 门禁。
 
 ## 按改动选读
 
 | 改动落在 | 先读 |
 | --- | --- |
 | `shell/backend/**` | [shell/backend/AGENTS.md](shell/backend/AGENTS.md) |
+| `native/**`（Rust 原生内核 sidecar） | [native/AGENTS.md](native/AGENTS.md)、[native/README.md](native/README.md) —— 改 `native/**` 时另跑 `native/` 下的 cargo 三项（`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --locked`）与 `venv/Scripts/python.exe tools/build_native.py --check` |
 | `shell/frontend/**`（含 `public/shell/**`） | [shell/frontend/AGENTS.md](shell/frontend/AGENTS.md) —— 改共享资源后必须 `npm --prefix shell/frontend run build`，否则改动不生效；改壳交互（导航 / iframe / 生命周期通知）后再跑 `venv/Scripts/python.exe tools/shell_e2e_smoke.py` |
 | `plugins/**` | [plugins/AGENTS.md](plugins/AGENTS.md)；单个插件内部另有 `plugins/<name>/AGENTS.md`（按 [docs/plugin-doc-spec.md](docs/plugin-doc-spec.md) 写）；改后端结构先读 [docs/plugin-backend-layout.md](docs/plugin-backend-layout.md) |
-| `docs/Releases/**`、`requirements*.txt`、`pyproject.toml`、`tools/check_packaging.py`、`tools/check_build_tree.py` | [docs/Releases/AGENTS.md](docs/Releases/AGENTS.md) —— 追加一次真实构建与 `check_build_tree.py` |
+| `docs/Releases/**`、`requirements*.txt`、`pyproject.toml`、`tools/check_packaging.py`、`tools/check_build_tree.py`、`tools/build_native.py`、`tools/debug/kernel_session.py`、`native/**`、`licenses/**`、`THIRD_PARTY_NOTICES.md`、`shell/backend/native_platform.py` | [docs/Releases/AGENTS.md](docs/Releases/AGENTS.md) —— 追加一次真实构建、`check_build_tree.py` 与产物内内核直跑冒烟；Windows 需固定 Rust，Linux 内核在 bookworm 容器内构建 |
 | `tools/**` | [tools/AGENTS.md](tools/AGENTS.md) |
 | `tests/**` | [tests/AGENTS.md](tests/AGENTS.md) |
 | 写文档（`docs/**`、`readme.md`、各 `AGENTS.md`） | 先读 [docs/plugin-doc-spec.md](docs/plugin-doc-spec.md)：设计文档用**名字**定位（文件路径 / CSS 选择器 / DOM id / 函数名 / API 名），不写行号 |

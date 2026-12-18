@@ -2,7 +2,7 @@
 
 > 版本：**v1.0（方向定稿）**
 > 日期：2026-08-21
-> 状态：**部分实装**（§2 能力表里多数已满足、§3.1–3.3 的改造已落地；§3.4–3.6 的独立运行环境、`adapter_process.py` 与 Worker 协议仍未实装，§9–§10 为规划）
+> 状态：**部分实装**（§2 能力表里多数已满足、§3.1–3.3 的改造已落地；§3.4–3.6 的独立运行环境、`adapter_process.py` 与 Worker 协议仍未实装，§9–§10 为规划；壳自有的共享原生内核 sidecar 已实装，不是插件 runtime，见 §2 状态表与 §3.5）
 > 关联文档：`docs/plugin-guide.md`
 
 ---
@@ -28,9 +28,12 @@
 | 扩展注册 | `system_get_plugin_extensions(host, placement)` 已实装 | 宿主侧扩展入口渲染 | 已满足 |
 | 独立 venv | 无；全部插件共享主 venv | manifest `runtime` + 部署脚本按插件建 env | 中 |
 | 子进程生命周期 | 未实装（adapter-spec 为 RFC） | `shell/backend/adapter_process.py` 最小实装 | 中 |
+| 共享原生内核 sidecar | 已实装：`shell/backend/native_kernel.py` 持有进程，`shell/backend/media_kernel.py` 是插件与壳诊断可见的领域门面 | 媒体解析与平台抽帧共用同一份壳自有进程 | 无（与插件 runtime 是两条线） |
 | 长驻 Worker 通信 | 无 | stdio JSON-lines 协议 | 中 |
 | 长任务进度/取消/续跑 | 无统一约定 | 插件级约定 + Shell 进度组件 | 小 |
 | 权限控制 | `permissions` 仅记录 | 定位为「知情明示」：记录、不强制（最终立场，非临时收窄） | 无 |
+
+> **共享内核不是插件 runtime。** 原生内核 sidecar 不走 `manifest.json` 的 `runtime` 与 venv 发现，不经 `PluginBase.adapter_*`，也不由插件各自启动；插件只经 `shell.backend.media_kernel` 复用它。进程监督与退出清理只保留一套实现：当前由 `shell/backend/native_kernel.py` 提供，`main.py` 在现有 `atexit` 注册段之前注册唯一一个幂等 `shutdown_kernel` 兜底（LIFO：先 `_commit_last_route`、再 `_unload_plugins`、最后内核关闭）；`adapter_process.py` 实装时复用同一套进程监督原语与同一清理入口，不另建第二套清理路径。两套线协议各自独立：内核协议 v1（`hello` 与请求 / 响应信封、错误码、退出语义）见 `shell/backend/native_kernel.py` 与 `shell/backend/media_kernel.py`；插件 Worker 协议仍是 §3.6 与 §9.4 形态 D 的规划。
 
 ---
 
@@ -136,6 +139,8 @@ class AdapterProcessManager:
 ```
 
 第一版**不做**：HTTP 常驻、端口分配、反向代理、DB 直连、SIGTERM 优雅退出。
+
+> **共享内核不走 `adapter_process.py`。** 壳自有的原生内核 sidecar 由 `shell/backend/native_kernel.py` 启动、持有与关闭，插件只经 `shell/backend/media_kernel.py` 读取解析与抽帧结果；它不走 `manifest.json` 的 `runtime` / venv 发现，也不是插件 runtime。§2 的「进程监督只保留一套」在此落地：`adapter_process.py` 实装时复用 `native_kernel` 的进程监督原语，或反过来让 `native_kernel` 复用它的底层实现，不出现两套独立的清理路径；内核关闭只保留 `main.py` 注册的唯一一个幂等 `atexit` 兜底，不重复注册。两套线协议各自独立：内核协议 v1 的请求 / 响应信封、错误码与退出语义在 `shell/backend/native_kernel.py` 与 `shell/backend/media_kernel.py` 中定义；插件 Worker 协议（§3.6、§9.4 形态 D）仍是本节的规划协议。
 
 ### 3.6 长驻 Worker 协议（stdio JSON-lines）
 

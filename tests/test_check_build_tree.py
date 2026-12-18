@@ -1,0 +1,315 @@
+"""`tools/check_build_tree.py`（PyInstaller 产物校验）的判定逻辑。
+
+为什么需要用例
+--------------
+产物校验是发布前的最后一道闸，它的判据写错不会让任何单测变红 —— 只有真正构建
+出来的包才会暴露问题。这里用临时产物树把判据钉住：
+
+1. 原生内核按平台键断言：Windows 期望 `cubby-kernel.exe` 存在即可；Linux 期望
+   `cubby-kernel` 存在且带 POSIX 可执行位（少了 `chmod +x` 用户会报 Permission denied）；
+2. 许可文件随安装树分发：`licenses/THIRD_PARTY_NOTICES.md` 与仓库 `licenses/**`
+   契约清单列出的每个文件都必须在产物里；
+3. PYZ 禁用模块机制按模块边界判定（默认列表为空；显式传入拒绝名时生效）；
+4. 既有断言（必需文件、web-only 启动器、禁止内容）不退化。
+
+用例全部在临时产物树上构造，不依赖本机真实构建；`nt` / `posix` 分支通过平台名参数
+注入，在同一台机器上都能覆盖。
+
+运行：
+    python -m unittest tests.test_check_build_tree -v
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from tools import check_build_tree
+from tools.check_packaging import _spec_common
+
+
+class BuildTreeGateTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.dist = self.root / 'Cubby'
+        self.dist.mkdir()
+
+        self._write('shell/frontend/dist/index.html', '<html></html>')
+        self._write('shell/frontend/dist/shell/base.js', '// base\n')
+        self._write('shell/frontend/dist/shell/toast.js', '// toast\n')
+        self._write('res/icons/icons.svg', '<svg/>')
+        self._write('plugins/media-player/manifest.json', '{}')
+        self._write('plugins/media-player/backend/main.py', '# main\n')
+        self._write('base_library.zip', b'PK')
+        self._write('Cubby-Web.cmd', '@echo off\r\n')
+        self._write('cubby-web.sh', '#!/bin/sh\n', executable=True)
+        self._write(check_build_tree.native_kernel_artifact(), b'fake-kernel', executable=True)
+        if os.name != 'nt':
+            self._write('libpython3.12.so.1.0', b'fake-libpython')
+
+    def _write(self, rel: str, content: str | bytes, executable: bool = False) -> Path:
+        path = self.dist / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(content, bytes):
+            path.write_bytes(content)
+        else:
+            path.write_text(content, encoding='utf-8')
+        if executable:
+            try:
+                path.chmod(0o755)
+            except OSError:
+                pass
+        return path
+
+    def _add_all_licenses(self) -> list[str]:
+        paths = _spec_common().license_artifact_paths()
+        for rel in paths:
+            if not (self.dist / rel).is_file():
+                self._write(rel, '')
+        return paths
+
+    def _run_main(self, *extra: str) -> tuple[int, str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = check_build_tree.main(['check_build_tree.py', str(self.dist), *extra])
+        return code, out.getvalue()
+
+    # ---------- 整棵树：当前平台的正例 ----------
+
+    def test_current_platform_artifact_passes(self):
+        self._add_all_licenses()
+        code, out = self._run_main()
+        self.assertEqual(code, 0, out)
+        self.assertIn('check_build_tree: OK', out)
+
+    # ---------- 静态必需文件与 web-only 启动器 ----------
+
+    def test_missing_static_required_file_is_reported(self):
+        self._add_all_licenses()
+        (self.dist / 'shell/frontend/dist/shell/toast.js').unlink()
+
+        code, out = self._run_main()
+
+        self.assertEqual(code, 1)
+        self.assertIn('shell/frontend/dist/shell/toast.js', out)
+
+    def test_required_files_honor_platform_launcher(self):
+        errors: list = []
+        check_build_tree.check_required_files(self.dist, errors, platform='nt')
+        self.assertEqual(errors, [])
+        check_build_tree.check_required_files(self.dist, errors, platform='posix')
+        self.assertEqual(errors, [])
+
+        (self.dist / 'Cubby-Web.cmd').unlink()
+        errors = []
+        check_build_tree.check_required_files(self.dist, errors, platform='nt')
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn('Cubby-Web.cmd', errors[0])
+        errors = []
+        check_build_tree.check_required_files(self.dist, errors, platform='posix')
+        self.assertEqual(errors, [])
+
+        (self.dist / 'cubby-web.sh').unlink()
+        errors = []
+        check_build_tree.check_required_files(self.dist, errors, platform='posix')
+        self.assertTrue(any('cubby-web.sh' in error for error in errors), errors)
+
+    # ---------- 原生内核：nt / posix 两个分支 ----------
+
+    def test_nt_branch_expects_exe_kernel_without_exec_bit(self):
+        kernel_rel = 'native/bin/windows-x86_64/cubby-kernel.exe'
+        self._write(kernel_rel, b'k')
+
+        errors: list = []
+        check_build_tree.check_native_kernel(self.dist, errors, platform='nt', kernel_rel=kernel_rel)
+        self.assertEqual(errors, [])
+
+        (self.dist / kernel_rel).unlink()
+        errors = []
+        check_build_tree.check_native_kernel(self.dist, errors, platform='nt', kernel_rel=kernel_rel)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn('原生内核', errors[0])
+        self.assertIn(kernel_rel, errors[0])
+
+    def test_posix_branch_requires_kernel_exec_bit(self):
+        kernel_rel = 'native/bin/linux-x86_64/cubby-kernel'
+        self._write(kernel_rel, b'k', executable=True)
+
+        errors: list = []
+        check_build_tree.check_native_kernel(self.dist, errors, platform='posix', kernel_rel=kernel_rel)
+        self.assertEqual(errors, [])
+
+        with mock.patch.object(check_build_tree.os, 'access', return_value=False):
+            errors = []
+            check_build_tree.check_native_kernel(self.dist, errors, platform='posix', kernel_rel=kernel_rel)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn('可执行位', errors[0])
+        self.assertIn(kernel_rel, errors[0])
+
+    @unittest.skipIf(os.name == 'nt', 'Windows 没有 POSIX 可执行位')
+    def test_posix_kernel_without_exec_bit_real_chmod(self):
+        kernel_rel = 'native/bin/linux-x86_64/cubby-kernel'
+        path = self._write(kernel_rel, b'k')
+        path.chmod(0o644)
+
+        errors: list = []
+        check_build_tree.check_native_kernel(self.dist, errors, platform='posix', kernel_rel=kernel_rel)
+
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn('可执行位', errors[0])
+
+    def test_native_kernel_path_uses_native_platform_mapping(self):
+        platform_module = check_build_tree._native_platform_module()
+        expected = platform_module.kernel_relative_path(platform_module.platform_key())
+
+        self.assertEqual(check_build_tree.native_kernel_artifact(), expected)
+        spec = _spec_common()
+        self.assertEqual(spec.native_kernel_relative_path(), expected)
+        self.assertEqual(spec.artifact_required_paths()[0], expected)
+
+    def test_missing_native_kernel_is_reported_by_main(self):
+        self._add_all_licenses()
+        kernel_rel = check_build_tree.native_kernel_artifact()
+        (self.dist / kernel_rel).unlink()
+
+        code, out = self._run_main()
+
+        self.assertEqual(code, 1)
+        self.assertIn('原生内核', out)
+        self.assertIn(kernel_rel, out)
+
+    # ---------- 许可声明与许可文本 ----------
+
+    def test_missing_license_notices_and_text_are_reported(self):
+        paths = self._add_all_licenses()
+        notices = 'licenses/THIRD_PARTY_NOTICES.md'
+        self.assertIn(notices, paths)
+
+        (self.dist / notices).unlink()
+        errors: list = []
+        check_build_tree.check_licenses(self.dist, errors)
+        self.assertTrue(any('许可声明' in e and notices in e for e in errors), errors)
+
+        (self.dist / notices).write_text('# notices\n', encoding='utf-8')
+        license_texts = [p for p in paths if p.startswith(('licenses/python/', 'licenses/rust/'))]
+        self.assertTrue(license_texts, '仓库 licenses/ 下应当有许可文本可供断言')
+        victim = license_texts[0]
+        (self.dist / victim).unlink()
+        errors = []
+        check_build_tree.check_licenses(self.dist, errors)
+        self.assertTrue(any('许可文件' in e and victim in e for e in errors), errors)
+
+    def test_injected_license_contract_path_missing_is_reported(self):
+        self._write('licenses/THIRD_PARTY_NOTICES.md', '# notices\n')
+
+        errors: list = []
+        check_build_tree.check_licenses(
+            self.dist, errors,
+            license_paths=['licenses/THIRD_PARTY_NOTICES.md', 'licenses/native/demo/LICENSE'])
+
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn('licenses/native/demo/LICENSE', errors[0])
+
+    # ---------- 既有禁止内容断言保留 ----------
+
+    def test_forbidden_content_is_still_reported(self):
+        self._add_all_licenses()
+        self._write('data/secret.json', '{}')
+        self._write('__pycache__/main.cpython-312.pyc', b'\x00')
+        self._write('requirements.lock.txt', 'flask==3\n')
+
+        code, out = self._run_main()
+
+        self.assertEqual(code, 1)
+        self.assertIn('用户数据', out)
+        self.assertIn('字节码', out)
+        self.assertIn('构建期审计文件', out)
+
+    @unittest.skipIf(os.name == 'nt', 'Windows 没有 POSIX 可执行位')
+    def test_posix_launcher_without_exec_bit_is_reported(self):
+        self._add_all_licenses()
+        (self.dist / 'cubby-web.sh').chmod(0o644)
+
+        code, out = self._run_main()
+
+        self.assertEqual(code, 1)
+        self.assertIn('cubby-web.sh', out)
+        self.assertIn('可执行位', out)
+
+    # ---------- --expect-exe 行为不变 ----------
+
+    def test_expect_exe_missing_is_reported(self):
+        self._add_all_licenses()
+
+        code, out = self._run_main('--expect-exe', 'Cubby.exe')
+
+        self.assertEqual(code, 1)
+        self.assertIn('产物缺少可执行文件: Cubby.exe', out)
+
+    # ---------- PYZ 禁用模块机制 ----------
+
+    def test_forbidden_pyz_modules_match_module_boundary(self):
+        modules = {
+            'not_allowed', 'not_allowed.sub', 'not_allowed.sub.deep',
+            'not_allowed_helper', 'not_allowedx.foo', 'json',
+        }
+
+        self.assertEqual(
+            check_build_tree.forbidden_pyz_modules(modules, ['not_allowed']),
+            ['not_allowed', 'not_allowed.sub', 'not_allowed.sub.deep'],
+        )
+        self.assertEqual(check_build_tree.forbidden_pyz_modules(modules, ['not_allowed_helper']),
+                         ['not_allowed_helper'])
+        self.assertEqual(check_build_tree.forbidden_pyz_modules(modules, []), [])
+        self.assertEqual(check_build_tree.forbidden_pyz_modules(modules), [])
+        self.assertEqual(tuple(check_build_tree.PYZ_FORBIDDEN_MODULES), (),
+                         '默认禁用列表为空，拒绝名由调用方显式传入')
+
+    def test_pyz_forbidden_check_does_not_parse_when_list_empty(self):
+        errors: list = []
+        with mock.patch.object(check_build_tree, '_pyz_module_names') as pyz:
+            check_build_tree.check_pyz_forbidden_modules(Path('Cubby.exe'), errors)
+
+        pyz.assert_not_called()
+        self.assertEqual(errors, [])
+
+    def test_pyz_forbidden_check_reports_hits_and_ignores_boundary_misses(self):
+        errors: list = []
+        with mock.patch.object(check_build_tree, '_pyz_module_names',
+                               return_value={'not_allowed.sub', 'not_allowed',
+                                             'not_allowed_helper', 'json'}):
+            check_build_tree.check_pyz_forbidden_modules(Path('Cubby.exe'), errors, banned=('not_allowed',))
+
+        self.assertEqual(len(errors), 2, errors)
+        self.assertTrue(any('not_allowed.sub' in e for e in errors), errors)
+        self.assertTrue(any('禁用模块' in e for e in errors), errors)
+        self.assertFalse(any('not_allowed_helper' in e for e in errors), errors)
+
+        errors = []
+        with mock.patch.object(check_build_tree, '_pyz_module_names', return_value={'json'}):
+            check_build_tree.check_pyz_forbidden_modules(Path('Cubby.exe'), errors, banned=('not_allowed',))
+        self.assertEqual(errors, [])
+
+    def test_pyz_forbidden_check_reports_parse_failure(self):
+        errors: list = []
+        with mock.patch.object(check_build_tree, '_pyz_module_names', side_effect=RuntimeError('boom')):
+            check_build_tree.check_pyz_forbidden_modules(Path('Cubby.exe'), errors, banned=('not_allowed',))
+
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn('PYZ', errors[0])
+
+
+if __name__ == '__main__':   # pragma: no cover
+    unittest.main()

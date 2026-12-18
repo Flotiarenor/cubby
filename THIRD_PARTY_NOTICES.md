@@ -1,7 +1,10 @@
 # 第三方作品声明
 
 本仓库以 Apache-2.0 发布（见根目录 `LICENSE`）。下面列出**被包含进本仓库源码**的第三方
-作品及其许可。只作为运行时依赖安装、没有代码被复制的包不在本文件中声明。
+作品及其许可。随应用分发或打包使用的 Python 依赖与 Rust crate 的许可原文统一放在
+`licenses/`（`licenses/python/` 与 `licenses/rust/`，总览见 [licenses/README.md](licenses/README.md)），
+本文件不重复它们的许可正文：Python 依赖清单见 [licenses/python/README.md](licenses/python/README.md)，
+Rust crate 清单见下方。
 
 ---
 
@@ -128,3 +131,52 @@ OTHER DEALINGS IN THE SOFTWARE.
 
 For more information, please refer to <http://unlicense.org>
 ```
+
+---
+
+## Rust crate（随 `cubby-kernel` 静态链接分发）
+
+以下 crate 由 `native/Cargo.lock` 锁定版本，静态链接进原生内核二进制 `cubby-kernel`
+并随安装树分发（`native/bin/<platform-key>/cubby-kernel(.exe)`，打包时收进产物）。
+源码层没有复制它们的代码，但二进制包含其编译结果，按许可要求在本文声明。许可全文
+按 `<crate>-<version>` 放在 `licenses/rust/`；本表是 Rust crate 清单的单一来源，
+[licenses/rust/README.md](licenses/rust/README.md) 只说明文本布局与维护方式。
+
+| crate | 版本 | 许可 | 出处 | 许可文本 |
+| --- | --- | --- | --- | --- |
+| base64 | 0.23.1 | MIT OR Apache-2.0 | https://github.com/marshallpierce/rust-base64 | `licenses/rust/base64-0.23.1/` |
+| itoa | 1.0.19 | MIT OR Apache-2.0 | https://github.com/dtolnay/itoa | `licenses/rust/itoa-1.0.19/` |
+| memchr | 2.8.4 | Unlicense OR MIT | https://github.com/BurntSushi/memchr | `licenses/rust/memchr-2.8.4/` |
+| proc-macro2 | 1.0.107 | MIT OR Apache-2.0 | https://github.com/dtolnay/proc-macro2 | `licenses/rust/proc-macro2-1.0.107/` |
+| quote | 1.0.47 | MIT OR Apache-2.0 | https://github.com/dtolnay/quote | `licenses/rust/quote-1.0.47/` |
+| serde | 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde | `licenses/rust/serde-1.0.230/` |
+| serde_core | 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde | `licenses/rust/serde_core-1.0.230/` |
+| serde_derive | 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde | `licenses/rust/serde_derive-1.0.230/` |
+| serde_json | 1.0.157 | MIT OR Apache-2.0 | https://github.com/serde-rs/json | `licenses/rust/serde_json-1.0.157/` |
+| syn | 3.0.10 | MIT OR Apache-2.0 | https://github.com/dtolnay/syn | `licenses/rust/syn-3.0.10/` |
+| unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | https://github.com/dtolnay/unicode-ident | `licenses/rust/unicode-ident-1.0.27/` |
+| windows | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | `licenses/rust/windows-0.101.0/` |
+| windows-collections | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | `licenses/rust/windows-collections-0.101.0/` |
+| windows-core | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | `licenses/rust/windows-core-0.101.0/` |
+| windows-future | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | `licenses/rust/windows-future-0.101.0/` |
+| windows-link | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | `licenses/rust/windows-link-0.101.0/` |
+| windows-numerics | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | `licenses/rust/windows-numerics-0.101.0/` |
+| windows-reference | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | `licenses/rust/windows-reference-0.101.0/` |
+| windows-result | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | `licenses/rust/windows-result-0.101.0/` |
+| windows-strings | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | `licenses/rust/windows-strings-0.101.0/` |
+| windows-threading | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | `licenses/rust/windows-threading-0.101.0/` |
+| windows-time | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | `licenses/rust/windows-time-0.101.0/` |
+| zmij | 1.0.23 | MIT | https://github.com/dtolnay/zmij | `licenses/rust/zmij-1.0.23/` |
+
+- `serde_derive` 与它的构建期依赖（`proc-macro2`、`quote`、`syn`、`unicode-ident`）只在
+  编译期运行，不进入 `cubby-kernel` 二进制，但按逐 crate 记录一并列出。
+- `serde_json` 的依赖 `itoa`、`memchr`、`zmij` 与 `serde` 拆出的 `serde_core` 随二进制
+  静态链接，按同一许可要求声明。
+- `windows` 0.101 与它的 10 个传递依赖（`windows-collections`、`windows-core`、`windows-future`、
+  `windows-link`、`windows-numerics`、`windows-reference`、`windows-result`、`windows-strings`、
+  `windows-threading`、`windows-time`）只在 Windows 目标启用，提供 Media Foundation / Shell /
+  GDI / COM 的 Win32 绑定；它们静态链接进 Windows 版 `cubby-kernel`，非 Windows 构建不编译。
+- 许可文本是上游发布包内 `LICENSE*` / `COPYING` / `UNLICENSE` 的原文，未改写。
+- 新增或升级 crate 时同步本表、`licenses/rust/` 下的文本目录与
+  [native/README.md](native/README.md) 的 crate 选型段；只接受 MIT / Apache-2.0 / BSD /
+  Unlicense 等宽松许可，不引入自带视频解码器的 crate。

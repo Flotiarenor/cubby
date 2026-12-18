@@ -26,7 +26,8 @@ a = Analysis(
     [str(PROJECT_ROOT / 'main.py')],
     pathex=[],
     binaries=[],
-    # 通用收集规则之外，再把本平台的「只跑 HTTP 服务」启动器放到可执行文件同目录
+    # 通用收集规则（前端 + 插件 + 原生内核 + 许可文件）之外，再把本平台的「只跑 HTTP 服务」
+    # 启动器放到可执行文件同目录
     datas=[*collect_data_files(PROJECT_ROOT), *web_only_launchers()],
     hiddenimports=HIDDEN_IMPORTS,
     hookspath=[],

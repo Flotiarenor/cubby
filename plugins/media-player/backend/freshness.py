@@ -23,6 +23,7 @@
 """
 
 import logging
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -33,6 +34,9 @@ log = logging.getLogger(__name__)
 #: 为什么要给封面单独一类键：它是"影响派生数据但不进索引"的文件。键里带上目录，
 #: 于是"某目录的封面被加入/替换/删除"都能定位到要重算 `has_cover` 的那批条目。
 COVER_KEY_PREFIX = 'cover:'
+
+#: 停止后台封面预热时的有界等待（秒）：退出不阻塞，也不把内核关闭留给悬空线程。
+WARM_STOP_WAIT = 2.0
 
 
 class FreshnessProvider:
@@ -45,6 +49,9 @@ class FreshnessProvider:
         self._covers = covers
         self._scanner = scanner
         self._engine = engine_provider
+        self._warm_stop = threading.Event()
+        self._warm_lock = threading.Lock()
+        self._warm_thread: Optional[threading.Thread] = None
 
     # ===== 规格 =====
 
@@ -174,8 +181,15 @@ class FreshnessProvider:
                 and not report.get('errors')
                 and not report.get('unreachable_roots')):
             self._index.mark_authoritative()
+            authoritative = True
+        else:
+            authoritative = False
         if self._index.dirty:
             self._index.save(time.time())
+        if authoritative:
+            # 只有权威趟才在后台预热缺失封面：不阻塞本趟返回；非权威趟（子目录 /
+            # partial / 读取错误 / 不可达根）的索引不是完整观察结果，不能据此预热。
+            self._start_warm()
         audio = sum(1 for item in self._index.items.values() if item.kind == 'audio')
         video = sum(1 for item in self._index.items.values() if item.kind == 'video')
         return {'audio': audio, 'video': video, 'total': len(self._index.items),
@@ -256,7 +270,16 @@ class FreshnessProvider:
         return {'success': engine.request_cancel()}
 
     def shutdown(self) -> None:
-        """进程退出收尾：取消在跑的校验并落盘索引。"""
+        """进程退出收尾：停止后台封面预热、取消在跑的校验并落盘索引。
+
+        停止信号置位后 `warm_missing` 在下一个条目开始前退出；当前条目若正阻塞在
+        解码 / 抽帧里，等待有界（`WARM_STOP_WAIT`），不阻塞插件卸载与内核关闭。
+        """
+        self._warm_stop.set()
+        with self._warm_lock:
+            thread = self._warm_thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=WARM_STOP_WAIT)
         engine = self._engine()
         if engine is not None:
             engine.request_cancel()
@@ -266,6 +289,26 @@ class FreshnessProvider:
             self._index.save(time.time())
         except Exception as error:
             log.error(f'[MediaPlayer] 退出前保存索引失败: {error}')
+
+    # ===== 后台封面预热 =====
+
+    def _start_warm(self) -> None:
+        """启动后台预热线程；已有预热在跑时不启动第二个（并发固定 1）。"""
+        if self._warm_stop.is_set():
+            return
+        with self._warm_lock:
+            if self._warm_thread is not None and self._warm_thread.is_alive():
+                return
+            thread = threading.Thread(
+                target=self._warm_worker, name='media-player-cover-warm', daemon=True)
+            self._warm_thread = thread
+            thread.start()
+
+    def _warm_worker(self) -> None:
+        try:
+            self._covers.warm_missing(stop_event=self._warm_stop)
+        except Exception as error:
+            log.warning(f'[MediaPlayer] 后台封面预热失败: {error}')
 
     # ===== 内部工具 =====
 
@@ -281,6 +324,9 @@ class FreshnessProvider:
         （`CoverStore.get_thumb_data` 传的是 `item.path`），替换同名 `folder.jpg` 不改
         媒体文件，旧缩略图会被判成有效并原样返回 —— 版本号前进了、浏览器回源了，
         拿到的还是旧图。只对**受影响的目录**做（封面变化是低频事件），不做全库重查。
+        `has_cover` 走 `scanner.has_embedded_cover`，与建索引时的元数据判据同源（内核
+        可用时以内核判定为准）；解析来源/解码器切换则由 `COVER_GENERATION` 让旧
+        generation 行自动失效，不在这里整库清空。
         """
         if not dirs:
             return items
