@@ -44,8 +44,9 @@ use crate::limits::MAX_FRAME_DIMENSION;
 use super::wide_null;
 
 const CONTAINERS: &[&str] = &[".mp4", ".mov", ".wmv", ".avi"];
-/// 单个 seek 最多读取的样本数：跳过流切换 / 类型变更 / 空样本，防止畸形文件拖成死循环。
-const MAX_SAMPLES_PER_SEEK: usize = 512;
+/// 单个 seek 最多读取的样本数：Media Foundation 定位到关键帧后要逐帧解到目标时间，
+/// 这段缓冲要容纳常见长 GOP；同时防止畸形文件拖成死循环。
+const MAX_SAMPLES_PER_SEEK: usize = 4096;
 
 thread_local! {
     static COM_READY: Cell<bool> = const { Cell::new(false) };
@@ -143,7 +144,11 @@ impl VideoDecoder for MediaFoundationDecoder {
             return Ok(None);
         }
         context.check_interrupt()?;
-        let position = seek_position(seek);
+        // MP4 的编辑列表 / 负 DTS 会让 Media Foundation 的时间线从非零时间开始（例如首帧
+        // 时间戳为 0.3 秒），而调用方的 seek 是相对视频起点的。先取首帧时间戳把它换算到
+        // MF 时间线；否则带首部偏移的文件会整体落早 1–2 帧。读不到首帧时间戳时按 0 处理。
+        let timeline_start = first_sample_timestamp(&reader, context)?;
+        let position = target_on_timeline(seek_position(seek), timeline_start);
         let variant = propvariant_i64(position);
         // SAFETY: 全零 GUID 表示位置以 100 纳秒为单位；variant 由本函数按 VT_I8 构造。
         if unsafe { reader.SetCurrentPosition(&GUID::zeroed(), &variant) }.is_err() {
@@ -162,7 +167,7 @@ impl VideoDecoder for MediaFoundationDecoder {
                 "decoded frame exceeds the pixel limit",
             ));
         }
-        let Some(sample) = read_frame_sample(&reader, context)? else {
+        let Some(sample) = read_frame_sample(&reader, context, position)? else {
             return Ok(None);
         };
         context.check_interrupt()?;
@@ -178,6 +183,13 @@ fn stream_index() -> u32 {
 /// seek（秒）换算成 100 纳秒单位；负值归零，极大值饱和到 i64 上限。
 fn seek_position(seconds: f64) -> i64 {
     (seconds.max(0.0) * 10_000_000.0).clamp(0.0, i64::MAX as f64) as i64
+}
+
+/// 把相对视频起点的 seek 换算到 Media Foundation 的媒体时间线：带编辑列表 / 负 DTS
+/// 的文件首帧时间戳不在 0，直接拿相对时间当 MF 时间会整体偏移；叠加首帧时间戳后，
+/// 按目标时间取帧才会落在正确的画面上。饱和加法防止极端输入溢出。
+fn target_on_timeline(request: i64, timeline_start: i64) -> i64 {
+    request.saturating_add(timeline_start)
 }
 
 /// 构造装 64 位整数的 PROPVARIANT（VT_I8），供 `SetCurrentPosition` 使用；不分配资源。
@@ -249,11 +261,56 @@ fn frame_geometry(media_type: &IMFMediaType) -> Option<(u32, u32, i32)> {
     Some((width, height, stride))
 }
 
-/// 读取定位之后的第一帧；空样本（流 tick / 类型切换）继续读，直到拿到样本、遇到流结束
-/// 或错误。每个读取都过取消 / 时间检查点。
+/// 样本时间戳是否早于目标时间；缺失时间戳的样本不跳过（宁可返回最近的可用帧）。
+fn timestamp_before_target(timestamp: Option<i64>, target: i64) -> bool {
+    matches!(timestamp, Some(time) if time < target)
+}
+
+/// 视频流起点在 MF 时间线上的时间戳；读不到时返回 0。只读首个样本，不参与抽帧结果。
+fn first_sample_timestamp(
+    reader: &IMFSourceReader,
+    context: &DecodeContext<'_>,
+) -> KernelResult<i64> {
+    for _ in 0..MAX_SAMPLES_PER_SEEK {
+        context.check_interrupt()?;
+        let mut flags: u32 = 0;
+        let mut sample: Option<IMFSample> = None;
+        let read = unsafe {
+            reader.ReadSample(
+                stream_index(),
+                0,
+                None,
+                Some(&mut flags),
+                None,
+                Some(&mut sample),
+            )
+        };
+        if read.is_err() {
+            return Ok(0);
+        }
+        if flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0
+            || flags & (MF_SOURCE_READERF_ERROR.0 as u32) != 0
+        {
+            return Ok(0);
+        }
+        if let Some(sample) = sample {
+            if let Ok(timestamp) = unsafe { sample.GetSampleTime() } {
+                return Ok(timestamp.max(0));
+            }
+            return Ok(0);
+        }
+    }
+    Ok(0)
+}
+
+/// 读取定位之后的第一个不早于目标时间的帧。`SetCurrentPosition` 对视频只保证从目标前
+/// 最近的关键帧开始出帧，直接返回首个样本会拿到关键帧（偏移可达数秒）；这里跳过时间戳
+/// 早于目标的样本，直到拿到目标时刻或之后的帧。空样本（流 tick / 类型切换）继续读，
+/// 遇到流结束或错误返回 `None`。每个读取都过取消 / 时间检查点。
 fn read_frame_sample(
     reader: &IMFSourceReader,
     context: &DecodeContext<'_>,
+    target: i64,
 ) -> KernelResult<Option<IMFSample>> {
     for _ in 0..MAX_SAMPLES_PER_SEEK {
         context.check_interrupt()?;
@@ -278,9 +335,14 @@ fn read_frame_sample(
         {
             return Ok(None);
         }
-        if sample.is_some() {
-            return Ok(sample);
+        let Some(sample) = sample else {
+            continue;
+        };
+        let timestamp = unsafe { sample.GetSampleTime() }.ok();
+        if timestamp_before_target(timestamp, target) {
+            continue;
         }
+        return Ok(Some(sample));
     }
     Ok(None)
 }
@@ -412,6 +474,21 @@ mod tests {
         };
         assert_eq!(vt, VT_I8);
         assert_eq!(value, 42);
+    }
+
+    #[test]
+    fn target_on_timeline_adds_leading_timestamp_and_saturates() {
+        assert_eq!(target_on_timeline(100, 0), 100);
+        assert_eq!(target_on_timeline(100, 30), 130);
+        assert_eq!(target_on_timeline(i64::MAX, 30), i64::MAX);
+    }
+
+    #[test]
+    fn timestamp_before_target_skips_only_older_samples() {
+        assert!(timestamp_before_target(Some(99), 100));
+        assert!(!timestamp_before_target(Some(100), 100));
+        assert!(!timestamp_before_target(Some(101), 100));
+        assert!(!timestamp_before_target(None, 100));
     }
 
     #[test]

@@ -304,6 +304,18 @@ Windows 构建（`x86_64-pc-windows-msvc`）在 `native/core/src/windows_decoder
   抽帧结果另用 ffmpeg 抽帧与 Pillow 对比过方向与颜色：正常方向的平均绝对差约 16–18，
   上下翻转约 41–42、BGR 交换约 87，说明两个解码器的行序与 RGB 字节序正确。
 
+- 真实视频对拍补充（12 个本机 MP4，横 / 竖 / 方形、I/P/B 帧，样本不入仓）：合成测试片段
+  未暴露的两处缺陷已在此轮修复：
+  - JPEG 编码器的自然序下标曾把水平 / 垂直频率写反，编码出的每个 8×8 块整体转置；真实
+    画面看起来像块状花屏。回归用例 `horizontal_frequencies_stay_in_row_zero` 锁定下标。
+  - Media Foundation 的媒体时间线以首帧时间戳为起点（带编辑列表 / 负 DTS 的文件首帧不在
+    0），按相对时间 seek 会整体落早 1–2 帧；现在先读首帧时间戳、用
+    `target_on_timeline` 叠加后再定位，并跳过早于目标的样本。
+  修复后与 FFmpeg 同目标时间的抽帧平均绝对差 0.5–5.1（JPEG 4:4:4 有损），12 个样本全部
+  可解码。Windows Explorer 缩略图由 Shell 自行选择代表帧，不一定在 10% 时间点，有时选到
+  片头 / 字幕或界面浮层，和按 seek 取帧不是同一语义；`extract_frame` 仍按 `seeks` 取帧，
+  `shell_thumbnail` 只作为 MF 无候选时的回退。
+
 ## Linux 平台解码器（S6）
 
 Linux 构建（`x86_64-unknown-linux-gnu`）在 `native/core/src/linux_decoder/` 注册一个解码器
@@ -387,6 +399,9 @@ Linux 构建（`x86_64-unknown-linux-gnu`）在 `native/core/src/linux_decoder/`
     「库缺失」路径，缺核心元素 / 缺解复用器的路径由单元测试与探测代码覆盖；
   - 方向与颜色：ffmpeg 参考帧与内核 JPEG 解码成原始 RGB 后，正常方向平均绝对差 5.5（同一
     seek 的帧选择差异与 JPEG 有损），上下翻转 40.4、BGR 交换 85.4。
+  - 真实视频对拍（同样的 12 个本机 MP4，最终源码重建后）：与 FFmpeg 同一目标时间的抽帧
+    平均绝对差通常 1.9–9.9，一个高运动场景为 26.1（未进一步归因）；画面无块状损坏，
+    与 Windows 对拍的 JPEG 编码修复一致。
 - 已知缺口与限制：
   - 旋转元数据（MP4/MOV 的 matrix / GStreamer 的 video-orientation）与 HDR 色调映射未处理；
     输出为解码器给出的存储方向与转换后的 SDR 像素（未用旋转样本验证）。
@@ -400,9 +415,9 @@ Linux 构建（`x86_64-unknown-linux-gnu`）在 `native/core/src/linux_decoder/`
   - `gst_init` 是进程级且只调用一次；探测失败（例如库缺失）后即使运行中安装 GStreamer，
     `is_available` 也保持 `false`，需要重启内核进程（S3 的崩溃 / 重置路径会重启）。
   - 启动插件扫描约 0.74 秒（hello 前）；为换取新插件即时可见而不用持久 registry 缓存。
-  - 真实验证只在 WSL Ubuntu 22.04 + GStreamer 1.20.3 上做过；Debian 12 / GStreamer 1.22 的
-    with-gstreamer CI 未在本机跑过（CI 配置由并行任务维护）；Windows 上做过
-    `cargo check --target x86_64-unknown-linux-gnu`（不链接）。
+  - 本地真实验证覆盖 WSL Ubuntu 22.04 + GStreamer 1.20.3 与 Docker Ubuntu 24.04 +
+    GStreamer 1.24.2；Debian 12 / GStreamer 1.22 由 CI 的 with-gstreamer 作业覆盖（已通过）。
+    Windows 上做过 `cargo check --target x86_64-unknown-linux-gnu`（不链接）。
 
 ## 平台缓存行为与只读边界
 

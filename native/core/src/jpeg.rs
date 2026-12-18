@@ -195,11 +195,11 @@ fn dct_quantize(
         }
     }
     let mut out = [0i32; 64];
-    for v in 0..8 {
+    for (v, cos_v) in cos.iter().enumerate() {
         for u in 0..8 {
             let mut sum = 0.0;
             for y in 0..8 {
-                sum += temp[u * 8 + y] * cos[v][y];
+                sum += temp[u * 8 + y] * cos_v[y];
             }
             let cu = if u == 0 {
                 std::f64::consts::FRAC_1_SQRT_2
@@ -212,8 +212,10 @@ fn dct_quantize(
                 1.0
             };
             let coefficient = 0.25 * cu * cv * sum;
-            let quantized = (coefficient / f64::from(quant[u * 8 + v])).round();
-            out[u * 8 + v] = quantized.clamp(-32768.0, 32767.0) as i32;
+            // 自然序下标是 `行 = 垂直频率 v`、`列 = 水平频率 u`，不能写反。
+            let natural = v * 8 + u;
+            let quantized = (coefficient / f64::from(quant[natural])).round();
+            out[natural] = quantized.clamp(-32768.0, 32767.0) as i32;
         }
     }
     out
@@ -406,6 +408,36 @@ mod tests {
 
     fn find_marker(jpeg: &[u8], marker: u8) -> Option<usize> {
         jpeg.windows(2).position(|window| window == [0xFF, marker])
+    }
+
+    #[test]
+    fn horizontal_frequencies_stay_in_row_zero() {
+        // 只在水平方向变化（左右两种常量）的 8×8 块：DCT 结果只应有 v=0（自然序第 0 行）
+        // 的系数；若 u/v 下标写反，垂直方向会出现非零系数，解码后每个 8×8 块会呈现
+        // 转置型花屏。真实视频对比暴露过这个错误，保留该回归用例。
+        let mut rgb = Vec::with_capacity(8 * 8 * 3);
+        for _y in 0..8 {
+            for x in 0..8 {
+                let value = if x < 4 { 0u8 } else { 255u8 };
+                rgb.extend_from_slice(&[value, value, value]);
+            }
+        }
+        let quant = scaled_quant(&LUMA_QUANT_BASE, 100);
+        let cos = build_cos();
+        let coefficients = dct_quantize(&rgb, 8, 8, 0, 0, &quant, &cos, 0);
+        assert!(
+            coefficients[1..8].iter().any(|&value| value != 0),
+            "expected horizontal frequencies in the first row: {coefficients:?}"
+        );
+        for v in 1..8 {
+            for u in 0..8 {
+                assert_eq!(
+                    coefficients[v * 8 + u],
+                    0,
+                    "unexpected vertical frequency at v={v}, u={u}: {coefficients:?}"
+                );
+            }
+        }
     }
 
     #[test]
