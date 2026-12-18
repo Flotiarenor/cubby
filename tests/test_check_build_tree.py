@@ -7,8 +7,8 @@
 
 1. 原生内核按平台键断言：Windows 期望 `cubby-kernel.exe` 存在即可；Linux 期望
    `cubby-kernel` 存在且带 POSIX 可执行位（少了 `chmod +x` 用户会报 Permission denied）；
-2. 许可文件随安装树分发：`licenses/THIRD_PARTY_NOTICES.md` 与仓库 `licenses/**`
-   契约清单列出的每个文件都必须在产物里；
+2. 许可文件随安装树分发：`licenses/THIRD_PARTY_NOTICES.md`、`licenses/LICENSE`、
+   `licenses/NOTICE` 与仓库 `licenses/**` 契约清单列出的每个文件都必须在产物里；
 3. PYZ 禁用模块机制按模块边界判定（默认列表为空；显式传入拒绝名时生效）；
 4. 既有断言（必需文件、web-only 启动器、禁止内容）不退化。
 
@@ -210,6 +210,20 @@ class BuildTreeGateTests(unittest.TestCase):
         errors = []
         check_build_tree.check_licenses(self.dist, errors)
         self.assertTrue(any('许可文件' in e and victim in e for e in errors), errors)
+
+    def test_missing_project_license_and_notice_are_reported(self):
+        paths = self._add_all_licenses()
+        for rel, keyword in (('licenses/LICENSE', '项目自身许可正文'),
+                             ('licenses/NOTICE', '项目版权声明')):
+            with self.subTest(rel=rel):
+                self.assertIn(rel, paths)
+                victim = self.dist / rel
+                self.assertTrue(victim.is_file(), rel)
+                victim.unlink()
+                errors: list = []
+                check_build_tree.check_licenses(self.dist, errors)
+                self.assertTrue(any(keyword in e and rel in e for e in errors), errors)
+                victim.write_text('', encoding='utf-8')
 
     def test_injected_license_contract_path_missing_is_reported(self):
         self._write('licenses/THIRD_PARTY_NOTICES.md', '# notices\n')

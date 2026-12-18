@@ -1,4 +1,4 @@
-<!--This product includes software developed by flotiarenor.Copyright 2026 flotiarenor-->
+<!--This product includes software developed by Flotiarenor. Copyright 2026 Flotiarenor-->
 <script setup lang="ts">
 /**
  * 壳内插件设置弹窗：盖住整个壳文档（含导航栏），按插件后端声明的 settings_schema 渲染。

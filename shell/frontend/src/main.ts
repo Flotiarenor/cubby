@@ -1,4 +1,4 @@
-/*This product includes software developed by flotiarenor.Copyright 2026 flotiarenor*/
+/*This product includes software developed by Flotiarenor. Copyright 2026 Flotiarenor*/
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'

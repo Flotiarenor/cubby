@@ -46,7 +46,7 @@ kernel-e2e（Windows / Linux with-gstreamer / Linux no-gstreamer 三条），不
 selenium / Chrome / 前端产物、有用例被跳过、用例数少于预期，一律以非 0 退出 —— 这类用例在
 `unittest` 里是条件跳过、退出码 0，跳过不等于验证过。CI 的 shell-e2e job 跑同一条。
 每个门禁为什么存在、什么时候必须跑，见 [tools/AGENTS.md](tools/AGENTS.md)。
-改 `native/**`、`tools/build_native.py`、`tools/debug/kernel_session.py`、`licenses/**`、`THIRD_PARTY_NOTICES.md` 或 `shell/backend/native_platform.py` 时：另跑 `native/` 下的 cargo 三项（`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --locked`）与 `venv/Scripts/python.exe tools/build_native.py --check`，并按 [docs/Releases/AGENTS.md](docs/Releases/AGENTS.md) 追加一次真实构建（`tools/check_packaging.py`、真实 PyInstaller、`tools/check_build_tree.py`、产物内 `tools/debug/kernel_session.py --bin` 直跑冒烟）；Linux 打包在 `python:3.12-slim-bookworm` 容器内构建内核。`tools/build_native.py` 是构建工具/条件门禁，`tools/debug/kernel_session.py` 是构建/验收工具，两者都不进日常本地 lint 清单；kernel-e2e 属 CI 门禁。
+改 `native/**`、`tools/build_native.py`、`tools/debug/kernel_session.py`、`licenses/**`、`LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md` 或 `shell/backend/native_platform.py` 时：另跑 `native/` 下的 cargo 三项（`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --locked`）与 `venv/Scripts/python.exe tools/build_native.py --check`，并按 [docs/Releases/AGENTS.md](docs/Releases/AGENTS.md) 追加一次真实构建（`tools/check_packaging.py`、真实 PyInstaller、`tools/check_build_tree.py`、产物内 `tools/debug/kernel_session.py --bin` 直跑冒烟）；Linux 打包在 `python:3.12-slim-bookworm` 容器内构建内核。`tools/build_native.py` 是构建工具/条件门禁，`tools/debug/kernel_session.py` 是构建/验收工具，两者都不进日常本地 lint 清单；kernel-e2e 属 CI 门禁。
 
 ## 按改动选读
 
@@ -56,7 +56,7 @@ selenium / Chrome / 前端产物、有用例被跳过、用例数少于预期，
 | `native/**`（Rust 原生内核 sidecar） | [native/AGENTS.md](native/AGENTS.md)、[native/README.md](native/README.md) —— 改 `native/**` 时另跑 `native/` 下的 cargo 三项（`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --locked`）与 `venv/Scripts/python.exe tools/build_native.py --check` |
 | `shell/frontend/**`（含 `public/shell/**`） | [shell/frontend/AGENTS.md](shell/frontend/AGENTS.md) —— 改共享资源后必须 `npm --prefix shell/frontend run build`，否则改动不生效；改壳交互（导航 / iframe / 生命周期通知）后再跑 `venv/Scripts/python.exe tools/shell_e2e_smoke.py` |
 | `plugins/**` | [plugins/AGENTS.md](plugins/AGENTS.md)；单个插件内部另有 `plugins/<name>/AGENTS.md`（按 [docs/plugin-doc-spec.md](docs/plugin-doc-spec.md) 写）；改后端结构先读 [docs/plugin-backend-layout.md](docs/plugin-backend-layout.md) |
-| `docs/Releases/**`、`requirements*.txt`、`pyproject.toml`、`tools/check_packaging.py`、`tools/check_build_tree.py`、`tools/build_native.py`、`tools/debug/kernel_session.py`、`native/**`、`licenses/**`、`THIRD_PARTY_NOTICES.md`、`shell/backend/native_platform.py` | [docs/Releases/AGENTS.md](docs/Releases/AGENTS.md) —— 追加一次真实构建、`check_build_tree.py` 与产物内内核直跑冒烟；Windows 需固定 Rust，Linux 内核在 bookworm 容器内构建 |
+| `docs/Releases/**`、`requirements*.txt`、`pyproject.toml`、`tools/check_packaging.py`、`tools/check_build_tree.py`、`tools/build_native.py`、`tools/debug/kernel_session.py`、`native/**`、`licenses/**`、`LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md`、`shell/backend/native_platform.py` | [docs/Releases/AGENTS.md](docs/Releases/AGENTS.md) —— 追加一次真实构建、`check_build_tree.py` 与产物内内核直跑冒烟；Windows 需固定 Rust，Linux 内核在 bookworm 容器内构建 |
 | `tools/**` | [tools/AGENTS.md](tools/AGENTS.md) |
 | `tests/**` | [tests/AGENTS.md](tests/AGENTS.md) |
 | 写文档（`docs/**`、`readme.md`、各 `AGENTS.md`） | 先读 [docs/plugin-doc-spec.md](docs/plugin-doc-spec.md)：设计文档用**名字**定位（文件路径 / CSS 选择器 / DOM id / 函数名 / API 名），不写行号 |

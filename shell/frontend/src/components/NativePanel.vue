@@ -1,4 +1,4 @@
-<!--This product includes software developed by flotiarenor.Copyright 2026 flotiarenor-->
+<!--This product includes software developed by Flotiarenor. Copyright 2026 Flotiarenor-->
 <script setup lang="ts">
 /**
  * 原生内容面板：逻辑在隐藏的 content iframe 里，渲染在壳里。

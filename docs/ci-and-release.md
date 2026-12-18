@@ -13,7 +13,7 @@
 | 插件规范 | `python tools/check_plugins.py` | **exit 0**（硬门禁） |
 | 插件后端分层 | `python tools/check_plugin_layering.py` | **exit 0**（硬门禁；禁 Mixin 切分 R1、文件行数上限 R2、只有 manifest 声明的入口可加载兄弟模块 R3。豁免机制按插件生效：`--allowlist-dir` 指向的目录里放 `<插件名>.txt` 即该插件不被拦，删掉才正式受约束，豁免文件过期本身是错误。8 个插件已全部完成组件化，当前没有豁免文件。形态与迁移步骤见 [plugin-backend-layout.md](plugin-backend-layout.md)） |
 | 打包规则（spec/收集） | `python tools/check_packaging.py` | **exit 0**（硬门禁） |
-| 原生内核构建（条件门禁） | `python tools/build_native.py` / `python tools/build_native.py --check` | 构建工具 / 条件门禁：日常提交前清单不含它；改 `native/**`、`tools/build_native.py`、`shell/backend/native_platform.py`、`licenses/**`、`THIRD_PARTY_NOTICES.md` 或打包流水线 / 需要验证 Rust 产物时调用。`--check` 校验产物存在且 `--version` 的协议主版本为 1 |
+| 原生内核构建（条件门禁） | `python tools/build_native.py` / `python tools/build_native.py --check` | 构建工具 / 条件门禁：日常提交前清单不含它；改 `native/**`、`tools/build_native.py`、`shell/backend/native_platform.py`、`licenses/**`、`LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md` 或打包流水线 / 需要验证 Rust 产物时调用。`--check` 校验产物存在且 `--version` 的协议主版本为 1 |
 | 版本一致性 | `python tools/check_version.py` | **exit 0**（硬门禁） |
 | 测试文件可运行性 | `python tools/check_tests.py` | **exit 0**（硬门禁；`tests/test_*.py` 必须能被 unittest 收集到用例，手工脚本统一放 `tools/debug/`） |
 | 文档引用一致性 | `python tools/check_docs.py` | **exit 0**（硬门禁；每个 `AGENTS.md` 反引号里的名字/路径、围栏命令里的路径、Markdown 链接都必须还存在。插件界面文档只查后两类，理由见脚本头部） |
@@ -202,7 +202,7 @@ spec + `check_build_tree.py` 产物校验。插件矩阵按插件拆分，失败
 `installer-notes.txt` 两份 spec `spec_common.py` `migrate-*` `build-release.*`，加上
 `requirements*.txt`、`pyproject.toml`、`tools/check_packaging.py`、`tools/check_build_tree.py`、
 `tools/build_native.py`、`tools/debug/kernel_session.py`、`native/**`（含 `rust-toolchain.toml`
-与 `Cargo.lock`）、`licenses/**`、`THIRD_PARTY_NOTICES.md`、
+与 `Cargo.lock`）、`licenses/**`、`LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md`、
 `shell/backend/native_platform.py`、`.github/actions/**` 与本文件 / `release.yml`。
 改 `docs/Releases/AGENTS.md` 这类文档不触发（那是"每次改文档烧 20 分钟"的来源）。
 目的是让"打包坏了"在 PR 阶段暴露，而不是等到打 tag。
@@ -326,7 +326,8 @@ Linux 在 `python:3.12-slim-bookworm` 容器内装固定 Rust + `tools/build_nat
   `REQUIRED`（产物）各有一条断言兜住。
 - **内核与许可随产物分发**：spec 通过 `spec_common.collect_data_files()` 收集当前平台的
   `native/bin/<platform-key>/cubby-kernel(.exe)` 到产物同名目录，并把
-  `THIRD_PARTY_NOTICES.md` 收到产物 `licenses/THIRD_PARTY_NOTICES.md`、仓库根
+  `THIRD_PARTY_NOTICES.md` 收到产物 `licenses/THIRD_PARTY_NOTICES.md`、仓库根 `LICENSE` 与
+  `NOTICE` 收到产物 `licenses/LICENSE` 与 `licenses/NOTICE`、仓库根
   `licenses/**`（含 `licenses/python/` 与 `licenses/rust/`）原样收到 `licenses/`。目标平台内核缺失或平台组合
   不受支持时 `collect_data_files` 硬失败；`check_build_tree.py` 按平台断言内核存在（Linux
   还要求可执行位）与许可文件齐全。Linux 内核在 `python:3.12-slim-bookworm` 容器内由

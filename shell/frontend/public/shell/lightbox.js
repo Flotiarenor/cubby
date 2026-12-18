@@ -1,5 +1,5 @@
 /**
- * This product includes software developed by flotiarenor.Copyright 2026 flotiarenor
+ * This product includes software developed by Flotiarenor. Copyright 2026 Flotiarenor
  * 共享运行时 · 灯箱（createLightbox）：全屏看图、看图信息、左右切换、缩放拖动。
  *
  * 文件里还有解码位图的内存缓存：客户端持有文件字节不等于显示时不卡 —— 同一张原图重复

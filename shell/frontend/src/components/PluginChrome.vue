@@ -1,4 +1,4 @@
-<!--This product includes software developed by flotiarenor.Copyright 2026 flotiarenor-->
+<!--This product includes software developed by Flotiarenor. Copyright 2026 Flotiarenor-->
 <script setup lang="ts">
 /**
  * 壳渲染的插件页面骨架。

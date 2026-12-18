@@ -1,5 +1,5 @@
 /**
- * This product includes software developed by flotiarenor.Copyright 2026 flotiarenor
+ * This product includes software developed by Flotiarenor. Copyright 2026 Flotiarenor
  * 共享运行时 · 宿主通道（HostChannel）：内嵌插件页请上层用自己的文档渲染 chrome，而不是
  * 自造一套 UI 或伸手读上层对象。
  *

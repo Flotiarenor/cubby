@@ -681,7 +681,7 @@ jobs:
     # 覆盖率没有丢：
     #   - 改到打包相关文件（docs/Releases/**、requirements*.txt、pyproject.toml、
     #     tools/check_packaging.py、tools/check_build_tree.py、native/**、tools/build_native.py、
-    #     licenses/**、THIRD_PARTY_NOTICES.md、shell/backend/native_platform.py 等）时，
+    #     licenses/**、LICENSE、NOTICE、THIRD_PARTY_NOTICES.md、shell/backend/native_platform.py 等）时，
     #     package-smoke.yml 会在 PR 与 main/develop push 上按路径触发，跑的是同一套双平台
     #     内核构建 + PyInstaller + check_build_tree.py 产物校验；
     #   - 进主干（push main）或手动触发时，这里再各跑一次，作为"改应用代码把打包

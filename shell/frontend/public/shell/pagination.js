@@ -1,5 +1,5 @@
 /**
- * This product includes software developed by flotiarenor.Copyright 2026 flotiarenor
+ * This product includes software developed by Flotiarenor. Copyright 2026 Flotiarenor
  * 共享运行时 · 分页组件（createPagination）：首末页 + 当前页附近的页码、省略号与当前页标记。
  *
  * 渲染前清空容器（插件常在 render 之前自己清一次），并按「容器内原本是否有焦点」决定

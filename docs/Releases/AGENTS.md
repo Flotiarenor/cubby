@@ -10,7 +10,7 @@ PyInstaller 打包、产物校验与发布脚本。根 [AGENTS.md](../../AGENTS.
 | `cubby.spec` `cubby-linux.spec` | 两份 PyInstaller 规格 |
 | `spec_common.py` | 两份 spec 共享的唯一一份收集逻辑与 `HIDDEN_IMPORTS` |
 | `web-only/` | 发布包里"只跑 HTTP 服务"的启动器：Windows `Cubby-Web.cmd`、Linux `cubby-web.sh`，由 `spec_common.web_only_launchers()` 按平台收进产物根目录，与可执行文件同目录。两者只做「找同目录的主程序 + 透传参数 + `--web-only`」：不 cd、不探测、不复制降级逻辑（降级判定在 `main.py`），也不改变 cwd（便携模式靠 exe 旁的 portable.txt）。加逻辑会与主程序行为漂移 |
-| `cubby.iss` | Windows 安装器（Inno Setup 6）：把 `.build-dist/Cubby` 打成 per-user 安装包；CI 传 `/DAppVersion=<版本>` `/DSourceDir=<产物目录>` `/O<输出目录>`，产物是 `Cubby-Setup-<版本>.exe` |
+| `cubby.iss` | Windows 安装器（Inno Setup 6）：把 `.build-dist/Cubby` 打成 per-user 安装包；CI 传 `/DAppVersion=<版本>` `/DSourceDir=<产物目录>` `/O<输出目录>`，产物是 `Cubby-Setup-<版本>.exe`；安装向导的许可页展示产物里的项目 Apache-2.0 许可全文 |
 | `ChineseSimplified.isl` | vendor 的 Inno Setup 官方简体中文语言包：Inno 自带的 `Languages\` 没有中文，向导与卸载器的中文全靠它。升 Inno 大版本时从上游同路径重新取，取回后补回文件顶部的来源说明，不要手改译文 |
 | `installer-banner-100.png` `-125` `-150` 与 `installer-small-100.png` `-125` `-150` | 向导图：由 `tools/build_brand.py` 生成的 3 档 DPI（100% 的图像区是 202×386 与 58×58，125%/150% 按 Inno 的缩放表）；入仓成品，构建期不重新生成、不依赖字体 |
 | `installer-notes.txt` | 安装前的说明页（`InfoBeforeFile`）：数据根在哪、1.4.0 升级要先跑迁移脚本、卸载默认保留数据；UTF-8 with BOM |
@@ -26,10 +26,10 @@ PyInstaller 打包、产物校验与发布脚本。根 [AGENTS.md](../../AGENTS.
 - **`plugins/<插件>/tool/**` 不参与运行期依赖判定**：那里是交互式伴侣脚本（交互提示就是产品本身），`collect_data_files` 照常把它随包分发，但它的 import 不进 `HIDDEN_IMPORTS` 判定；扫描范围与 `tests/test_no_print_in_runtime.py` 的运行期口径一致。
 - **插件后端用完整点分 import**：写 `from shell.backend.media_kernel import ...`（或 `import shell.backend.media_kernel`），并包在 `try/except ImportError` 里回退旧路径；不要写 `from shell.backend import media_kernel`。门禁会把 `from shell.backend import <name>` 展开成 `shell.backend.<name>` 再判定，`from shell.backend import *` 无法确定模块名，出现即报错。
 - **用户数据不在安装目录**：非便携安装的数据根是 `%LOCALAPPDATA%\Cubby`（Linux 上是 `$XDG_DATA_HOME/cubby`），安装目录只放只读资源；便携模式由可执行文件旁的 portable.txt 显式声明，此时数据才落在可执行文件所在目录，便携产物运行过后不要直接压缩发布。
-- **产物必须带内核与许可**：`collect_data_files()` 按当前平台把 `native/bin/<platform-key>/cubby-kernel(.exe)` 收到产物同名目录（目标平台缺失或不支持的组合硬失败），并把仓库根 `licenses/**`（含 `licenses/python/` 与 `licenses/rust/`）原样收到产物 `licenses/`，以及把根 `THIRD_PARTY_NOTICES.md` 收到产物 `licenses/` 目录内（文件名不变）。Linux 产物内核必须在 `python:3.12-slim-bookworm`（glibc 2.36 基线）容器内由 `tools/build_native.py` 构建，PyInstaller 后显式 `chmod +x`；`check_build_tree.py` 按平台断言内核存在（Linux 还要求可执行位）与许可文件齐全。
+- **产物必须带内核与许可**：`collect_data_files()` 按当前平台把 `native/bin/<platform-key>/cubby-kernel(.exe)` 收到产物同名目录（目标平台缺失或不支持的组合硬失败），并把仓库根 `licenses/**`（含 `licenses/python/` 与 `licenses/rust/`）原样收到产物 `licenses/`，以及把根 `THIRD_PARTY_NOTICES.md`、`LICENSE`、`NOTICE` 收到产物 `licenses/` 目录内（文件名不变）。Linux 产物内核必须在 `python:3.12-slim-bookworm`（glibc 2.36 基线）容器内由 `tools/build_native.py` 构建，PyInstaller 后显式 `chmod +x`；`check_build_tree.py` 按平台断言内核存在（Linux 还要求可执行位）与许可文件齐全。
 - **打包入口先构建内核再 PyInstaller**：所有打包入口（`ci.yml` 的 `package`、`package-smoke.yml`、`release.yml`、`build-release.ps1`、`build-release.sh`）都从 `native/rust-toolchain.toml` 读固定 Rust 的 channel/components 并安装，随后调用 `tools/build_native.py`（及 `--check`），再跑 PyInstaller。Windows 在宿主执行；Linux 在 `python:3.12-slim-bookworm` 容器内执行（本地 `build-release.sh` 只有内核在容器内，PyInstaller 仍按宿主流程，Docker 是其新前置）。产物冒烟：全部入口直跑 `tools/debug/kernel_session.py --bin <产物内内核> --samples <临时目录>`；`--app-url` 应用侧冒烟只加在已有壳启动步骤的 `release.yml` Windows 与 `release.yml`/`package-smoke.yml` 的 Linux `debian:12` web-only 步骤内（`/health` 200 之后、进程清理之前）；`ci.yml` 的 `package` 与 `package-smoke.yml` 的 Windows 不做应用冒烟。
 - **`requirements.lock.txt` 不手工维护**：由 `pip freeze` 生成并被忽略；本地 `build-release.*` 写仓库根，CI 容器写 `.build-dist/requirements.lock.txt`。它是构建环境全量快照，不随包分发，不要手工编辑。
-- **安装器只在 CI 里编译**：`cubby.iss` 由 iscc 编译，本地不需要安装 Inno Setup。编译、校验和与静默安装/卸载冒烟抽在 [`.github/actions/windows-installer`](../../.github/actions/windows-installer/action.yml) 里，`release.yml` 与 `package-smoke.yml` 共用同一份：改动 `package-smoke.yml` 列出的打包输入（`docs/Releases/**` 构建输入、`native/**`、`tools/build_native.py`、`tools/debug/kernel_session.py`、`licenses/**`、`THIRD_PARTY_NOTICES.md`、`shell/backend/native_platform.py` 等，含 `docs/Releases/web-only/**`）时打包冒烟就会真编一次，不必等到打 tag。升级靠固定 AppId 覆盖同一安装目录，用户数据在 `%LOCALAPPDATA%\Cubby`（不在安装目录里），因此升级不迁移数据，卸载默认保留它。
+- **安装器只在 CI 里编译**：`cubby.iss` 由 iscc 编译，本地不需要安装 Inno Setup。编译、校验和与静默安装/卸载冒烟抽在 [`.github/actions/windows-installer`](../../.github/actions/windows-installer/action.yml) 里，`release.yml` 与 `package-smoke.yml` 共用同一份：改动 `package-smoke.yml` 列出的打包输入（`docs/Releases/**` 构建输入、`native/**`、`tools/build_native.py`、`tools/debug/kernel_session.py`、`licenses/**`、`LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md`、`shell/backend/native_platform.py` 等，含 `docs/Releases/web-only/**`）时打包冒烟就会真编一次，不必等到打 tag。升级靠固定 AppId 覆盖同一安装目录，用户数据在 `%LOCALAPPDATA%\Cubby`（不在安装目录里），因此升级不迁移数据，卸载默认保留它。
 - **安装器的中文来自仓库内的语言包**：Inno Setup 自带的 `Languages\` 没有中文，向导、卸载器与"应用和功能"里的文案全靠 `ChineseSimplified.isl`。改动安装界面文案时，同步检查 `[Languages]`、`installer-notes.txt` 与这份语言包；不要改成引用 `compiler:Languages\...` 的路径，编译机上不存在那个文件。
 - **卸载删除用户数据只发生在交互确认**：非静默卸载用默认"否"的询问框，静默卸载一律保留。任何"自动清理数据"的路径都必须显式且可审计，不能依赖消息框的默认按钮被自动按下。
 
@@ -37,7 +37,7 @@ PyInstaller 打包、产物校验与发布脚本。根 [AGENTS.md](../../AGENTS.
 
 改动涉及 `docs/Releases/**`（构建输入）、`requirements*.txt`、`pyproject.toml`、
 `tools/check_packaging.py`、`tools/check_build_tree.py`、`native/**`、`tools/build_native.py`、
-`tools/debug/kernel_session.py`、`licenses/**`、`THIRD_PARTY_NOTICES.md` 或
+`tools/debug/kernel_session.py`、`licenses/**`、`LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md` 或
 `shell/backend/native_platform.py` 时：
 
 ```bash

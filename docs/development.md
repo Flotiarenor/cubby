@@ -324,10 +324,12 @@ node tools/check_frontend_escape.cjs
 
 ## 许可证
 
-本项目基于 **Apache License 2.0** 开源。详见 [LICENSE](../LICENSE) 文件。
+本项目基于 **Apache License 2.0** 开源。许可全文见 [LICENSE](../LICENSE)，版权声明见 [NOTICE](../NOTICE)；
+被包含进仓库源码的第三方作品及其许可见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。
+源码文件头的署名统一使用下面的样板：
 
 ```
-Copyright 2025 Cubby Contributors
+Copyright 2026 Flotiarenor
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.

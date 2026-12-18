@@ -1,0 +1,6 @@
+格子铺（Cubby）
+Copyright 2026 Flotiarenor
+
+本作品以 Apache License 2.0 发布，许可全文见 LICENSE。
+被包含进本仓库源码的第三方作品及其许可见 THIRD_PARTY_NOTICES.md；
+随应用分发的 Python 依赖与 Rust crate 许可原文见 licenses/ 目录。

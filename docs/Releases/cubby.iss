@@ -93,6 +93,10 @@ WizardSmallImageBackColor=#1B1E27
 ; 中文在哪个 Inno Setup 版本上都不会被按 ANSI 代码页解释成乱码。
 InfoBeforeFile=installer-notes.txt
 
+; 许可页：展示项目自身的 Apache-2.0 许可全文。文件来自产物 licenses\LICENSE
+; （spec_common.collect_data_files() 收集，check_build_tree.py 断言存在）。
+LicenseFile={#SourceDir}\licenses\LICENSE
+
 ; 多语言且非静默时才弹语言选择对话框；静默安装不弹，直接用 [Languages] 第一项。
 ShowLanguageDialog=auto
 

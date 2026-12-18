@@ -1,5 +1,5 @@
 /**
- * This product includes software developed by flotiarenor.Copyright 2026 flotiarenor
+ * This product includes software developed by Flotiarenor. Copyright 2026 Flotiarenor
  * 插件内容页 ↔ 壳的页面骨架（chrome）握手客户端。
  *
  * 为什么需要：document-reader / image-viewer / manga-library / media-player 各写过一份

@@ -9,6 +9,7 @@ readme = "readme.md"
 # 两者的版本门禁见 setup-venv.ps1 / setup-venv.sh。
 requires-python = ">=3.12,<3.16"
 license = { text = "Apache-2.0" }
+authors = [{ name = "Flotiarenor" }]
 
 # 运行时依赖的唯一声明源仍是 requirements.txt（手写，不用 pip freeze 覆盖）。
 # 这里只做元数据，避免出现"两处依赖声明互相漂移"。

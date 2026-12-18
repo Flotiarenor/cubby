@@ -179,6 +179,8 @@ def _copy_minimal_project(dest: Path, kernel_rel: str | None = None) -> None:
 
     # 许可声明与许可文本（仓库根 licenses/** 原样收进产物 licenses/）
     (dest / 'THIRD_PARTY_NOTICES.md').write_text('# 第三方作品声明\n', encoding='utf-8')
+    (dest / 'LICENSE').write_text('Apache License 2.0\n', encoding='utf-8')
+    (dest / 'NOTICE').write_text('# 版权声明\n', encoding='utf-8')
     (dest / 'licenses').mkdir(parents=True)
     (dest / 'licenses' / 'README.md').write_text('# licenses\n', encoding='utf-8')
     python_license = dest / 'licenses' / 'python' / 'demo-1.0'
@@ -273,6 +275,12 @@ def check_collect_data_files(errors: list) -> None:
         notices_artifact = 'licenses/THIRD_PARTY_NOTICES.md'
         if artifacts.get(notices_artifact) != 'licenses':
             _fail(errors, f'THIRD_PARTY_NOTICES.md 应收集到产物 {notices_artifact}')
+        project_license = 'licenses/LICENSE'
+        if artifacts.get(project_license) != 'licenses':
+            _fail(errors, f'项目 LICENSE 应收集到产物 {project_license}')
+        project_notice = 'licenses/NOTICE'
+        if artifacts.get(project_notice) != 'licenses':
+            _fail(errors, f'项目 NOTICE 应收集到产物 {project_notice}')
         demo_license = 'licenses/python/demo-1.0/LICENSE'
         if artifacts.get(demo_license) != 'licenses/python/demo-1.0':
             _fail(errors, f'licenses/ 下的许可文本没有按产物 licenses/<子目录> 结构收集: '
@@ -304,6 +312,8 @@ def check_collect_data_files(errors: list) -> None:
         ('plugins', 'dir', '插件', '缺插件目录'),
         (kernel_rel, 'file', '原生内核', '缺原生内核'),
         ('THIRD_PARTY_NOTICES.md', 'file', '许可声明', '缺许可声明'),
+        ('LICENSE', 'file', '项目许可正文', '缺项目许可正文'),
+        ('NOTICE', 'file', '项目版权声明', '缺项目版权声明'),
         ('licenses', 'dir', '许可文本', '缺许可文本目录'),
     ]
     for rel, kind, keyword, label in negative_cases:

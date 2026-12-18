@@ -191,6 +191,8 @@ class CollectDataFilesPayloadTests(unittest.TestCase):
         self.assertIn(kernel_rel, artifacts)
         self.assertEqual(artifacts[kernel_rel], Path(kernel_rel).parent.as_posix())
         self.assertEqual(artifacts['licenses/THIRD_PARTY_NOTICES.md'], 'licenses')
+        self.assertEqual(artifacts['licenses/LICENSE'], 'licenses')
+        self.assertEqual(artifacts['licenses/NOTICE'], 'licenses')
         self.assertEqual(artifacts['licenses/README.md'], 'licenses')
         self.assertEqual(artifacts['licenses/python/demo-1.0/LICENSE'], 'licenses/python/demo-1.0')
         self.assertEqual(artifacts['licenses/rust/demo-0.1/LICENSE-MIT'], 'licenses/rust/demo-0.1')
@@ -198,6 +200,8 @@ class CollectDataFilesPayloadTests(unittest.TestCase):
         expected = self.spec.artifact_required_paths(self.root)
         self.assertEqual(expected[0], kernel_rel)
         self.assertIn('licenses/THIRD_PARTY_NOTICES.md', expected)
+        self.assertIn('licenses/LICENSE', expected)
+        self.assertIn('licenses/NOTICE', expected)
         for artifact in expected:
             with self.subTest(artifact=artifact):
                 self.assertIn(artifact, artifacts)
@@ -215,6 +219,8 @@ class CollectDataFilesPayloadTests(unittest.TestCase):
             ('plugins', '插件'),
             (kernel_rel, '原生内核'),
             ('THIRD_PARTY_NOTICES.md', '许可声明'),
+            ('LICENSE', '项目许可正文'),
+            ('NOTICE', '项目版权声明'),
             ('licenses', '许可文本'),
         ]
         for rel, keyword in cases:

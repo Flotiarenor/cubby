@@ -1,10 +1,10 @@
 # 第三方作品声明
 
-本仓库以 Apache-2.0 发布（见根目录 `LICENSE`）。下面列出**被包含进本仓库源码**的第三方
+本仓库以 Apache-2.0 发布（见根目录 `LICENSE`），版权声明见根目录 `NOTICE`。下面列出**被包含进本仓库源码**的第三方
 作品及其许可。随应用分发或打包使用的 Python 依赖与 Rust crate 的许可原文统一放在
 `licenses/`（`licenses/python/` 与 `licenses/rust/`，总览见 [licenses/README.md](licenses/README.md)），
 本文件不重复它们的许可正文：Python 依赖清单见 [licenses/python/README.md](licenses/python/README.md)，
-Rust crate 清单见下方。
+Rust crate 清单见下方。打包时，根 `LICENSE`、`NOTICE` 与本文件会收到产物的 `licenses/` 目录，`licenses/**` 原样保留。
 
 ---
 

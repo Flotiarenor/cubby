@@ -1,5 +1,5 @@
 /**
- * This product includes software developed by flotiarenor.Copyright 2026 flotiarenor
+ * This product includes software developed by Flotiarenor. Copyright 2026 Flotiarenor
  * 共享运行时 · 基础层：插件生命周期钩子（onShow / onHide / onDispose）、内核 → 插件的消息接收、
  * Bridge（与后端通信）、Utils（转义 / 图标 / 文本工具）。
  *
@@ -13,7 +13,7 @@
  */
 
 /**
- * This product includes software developed by flotiarenor.Copyright 2026 flotiarenor
+ * This product includes software developed by Flotiarenor. Copyright 2026 Flotiarenor
  * Shell 注入的基础运行时
  * 提供：Bridge（通信）、Utils（工具）、通用 UI 组件函数
  */

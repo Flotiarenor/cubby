@@ -63,7 +63,7 @@ USE_HREF_RE = re.compile(r'<use\s+href="#([a-z0-9]+(?:-[a-z0-9]+)*)"')
 
 ICON_NAME_RE = re.compile(r'^[a-z0-9]+(?:-[a-z0-9]+)*$')
 
-HEADER = """<!--This product includes software developed by flotiarenor.Copyright 2026 flotiarenor-->
+HEADER = """<!--This product includes software developed by Flotiarenor. Copyright 2026 Flotiarenor-->
 <!--
   格子铺（Cubby）图标 sprite —— 由 tools/build_icons.py 生成，请勿手工编辑。
   图标来自 Lucide（{package}），授权 {license}（https://lucide.dev/license）。

@@ -19,8 +19,9 @@ spec 文件顶部只要：
     目标平台产物缺失、平台组合不受支持时同样抛 SystemExit；不整目录扫描，
     `native/target/` 与 `native/bin/` 下其它平台键都不进包。平台键与相对路径来自
     `shell/backend/native_platform.py`（按文件路径加载，不在这里维护第二份映射）。
-  - **许可文件必须存在**：仓库根 `licenses/**` 收到产物 `licenses/`，`THIRD_PARTY_NOTICES.md`
-    收到产物 `licenses/THIRD_PARTY_NOTICES.md`；缺任一即抛 SystemExit，与前端产物同一策略。
+  - **许可文件必须存在**：仓库根 `licenses/**` 原样收到产物 `licenses/`，根 `LICENSE` 与 `NOTICE`
+    收到产物 `licenses/LICENSE` 与 `licenses/NOTICE`，`THIRD_PARTY_NOTICES.md` 收到产物
+    `licenses/THIRD_PARTY_NOTICES.md`；缺任一即抛 SystemExit，与前端产物同一策略。
     `license_artifact_paths()` / `artifact_required_paths()` 是纯函数，供 check_packaging.py
     与 check_build_tree.py 复用，产物契约不写第二份静态列表。
   - **不打 __pycache__/.pyc**：以前 `rglob('*')` 会把插件的字节码缓存一起打进包。
@@ -320,12 +321,14 @@ def native_kernel_relative_path(key: str | None = None) -> str:
 def license_artifact_paths(root: Path | None = None) -> list[str]:
     """产物里必须存在的许可文件清单（相对产物根，POSIX）。
 
-    来源是仓库根 `licenses/**`（原样收到产物 `licenses/`）与 `THIRD_PARTY_NOTICES.md`
-    （收到产物 `licenses/THIRD_PARTY_NOTICES.md`）。纯函数：只列相对路径、不读内容；
-    check_packaging.py 与 check_build_tree.py 共用这份清单，不各写一份静态列表。
+    来源是仓库根 `licenses/**`（原样收到产物 `licenses/`）、根 `THIRD_PARTY_NOTICES.md`
+    （收到产物 `licenses/THIRD_PARTY_NOTICES.md`）、根 `LICENSE`（收到产物
+    `licenses/LICENSE`）与根 `NOTICE`（收到产物 `licenses/NOTICE`）。纯函数：只列相对
+    路径、不读内容；check_packaging.py 与 check_build_tree.py 共用这份清单，不各写一份
+    静态列表。
     """
     repo = _REPO_ROOT if root is None else Path(root).resolve()
-    paths = ['licenses/THIRD_PARTY_NOTICES.md']
+    paths = ['licenses/THIRD_PARTY_NOTICES.md', 'licenses/LICENSE', 'licenses/NOTICE']
     licenses_dir = repo / 'licenses'
     if licenses_dir.is_dir():
         for _src, rel in _iter_files(licenses_dir, repo):
@@ -352,6 +355,7 @@ def collect_data_files(root: Path):
         产物同名目录；缺失或不支持的平台组合抛 SystemExit。
       - 许可：仓库根 `licenses/**` 原样收到产物 `licenses/...`；仓库根
         `THIRD_PARTY_NOTICES.md` 收到产物 `licenses/THIRD_PARTY_NOTICES.md`；
+        仓库根 `LICENSE` 与 `NOTICE` 收到产物 `licenses/LICENSE` 与 `licenses/NOTICE`；
         缺任一抛 SystemExit。
       - `native/target/` 与 `native/bin/` 下其它平台键都不收集。
     """
@@ -410,6 +414,20 @@ def collect_data_files(root: Path):
             f'       THIRD_PARTY_NOTICES.md 是第三方作品许可的单一来源，必须随安装树分发。'
         )
     datas.append((str(notices), 'licenses'))
+    license_path = root / 'LICENSE'
+    if not license_path.is_file():
+        raise SystemExit(
+            f'[spec] 项目许可正文缺失: {license_path}\n'
+            f'       LICENSE 是项目自身 Apache-2.0 许可的全文，必须随安装树分发（产物 licenses/LICENSE）。'
+        )
+    datas.append((str(license_path), 'licenses'))
+    notice_path = root / 'NOTICE'
+    if not notice_path.is_file():
+        raise SystemExit(
+            f'[spec] 项目版权声明缺失: {notice_path}\n'
+            f'       NOTICE 记录项目版权归属与第三方声明入口，必须随安装树分发（产物 licenses/NOTICE）。'
+        )
+    datas.append((str(notice_path), 'licenses'))
     licenses_dir = root / 'licenses'
     if not licenses_dir.is_dir():
         raise SystemExit(

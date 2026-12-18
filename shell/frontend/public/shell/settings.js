@@ -1,5 +1,5 @@
 /**
- * This product includes software developed by flotiarenor.Copyright 2026 flotiarenor
+ * This product includes software developed by Flotiarenor. Copyright 2026 Flotiarenor
  * 共享运行时 · 设置层：按 settings_schema 渲染字段（createSettingsForm）、插件自己的设置弹窗
  * （openSettingsModal）、通用弹窗（openModal）。
  *

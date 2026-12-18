@@ -1,5 +1,5 @@
 /**
- * This product includes software developed by flotiarenor.Copyright 2026 flotiarenor
+ * This product includes software developed by Flotiarenor. Copyright 2026 Flotiarenor
  * 共享运行时 · 树组件（createTree）：展开折叠、勾选、数字徽标与异步子节点。
  *
  * 图标走 Utils.iconHtml（名字来自仓库常量），节点文案走 textContent 或 Utils.escapeHtml；

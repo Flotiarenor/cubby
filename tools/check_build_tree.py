@@ -148,7 +148,7 @@ def check_native_kernel(dist: Path, errors: list, platform: str | None = None,
 
 def check_licenses(dist: Path, errors: list,
                    license_paths: list[str] | None = None) -> None:
-    """产物必须带许可声明与 spec_common 契约清单列出的全部许可文件。"""
+    """产物必须带项目许可与版权声明、第三方许可声明与契约清单列出的全部许可文件。"""
     if license_paths is None:
         try:
             license_paths = list(_spec_common().license_artifact_paths())
@@ -163,8 +163,13 @@ def check_licenses(dist: Path, errors: list,
         if rel == notices:
             continue
         if not (dist / rel).is_file():
-            errors.append(f'产物缺少许可文件: {rel}'
-                          f'（THIRD_PARTY_NOTICES.md 列出的许可全文要随安装树分发）')
+            if rel == 'licenses/LICENSE':
+                reason = '项目自身许可正文'
+            elif rel == 'licenses/NOTICE':
+                reason = '项目版权声明'
+            else:
+                reason = 'THIRD_PARTY_NOTICES.md 列出的许可全文'
+            errors.append(f'产物缺少许可文件: {rel}（{reason}要随安装树分发）')
 
 
 def _pyz_module_names(exe: Path) -> set:

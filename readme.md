@@ -205,7 +205,7 @@ curl -H "X-Cubby-Token: $(cat .config/auth_token.txt)" \
 
 ## 许可证与反馈
 
-本项目基于 **Apache License 2.0** 开源，详见 [LICENSE](./LICENSE)。
+本项目基于 **Apache License 2.0** 开源，详见 [LICENSE](./LICENSE)，版权声明见 [NOTICE](./NOTICE)。
 
 问题与建议请提 [Issue](https://github.com/Flotiarenor/Cubby/issues)，欢迎 PR。
 
