@@ -27,6 +27,19 @@ def _load_tool():
 
 tool = _load_tool()
 
+from tests.harness import kernel_env
+
+_PREVIOUS_KERNEL_ENV = None
+
+
+def setUpModule() -> None:
+    global _PREVIOUS_KERNEL_ENV
+    _PREVIOUS_KERNEL_ENV = kernel_env.set_kernel_off()
+
+
+def tearDownModule() -> None:
+    kernel_env.restore_kernel_env(_PREVIOUS_KERNEL_ENV)
+
 
 class _TempTree(unittest.TestCase):
     def setUp(self):

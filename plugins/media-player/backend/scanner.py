@@ -16,7 +16,12 @@ from pathlib import Path
 from typing import Any, FrozenSet, Optional
 
 #: 索引结构与解析规则的版本。升级它 = 让统一刷新基建整体作废派生数据后重建。
-INDEX_VERSION = 5
+#: S4 音频标签/时长/封面切到原生内核，由 5 递增到 6（索引文件格式不变）。
+INDEX_VERSION = 6
+
+#: 封面生成世代：独立于 `INDEX_VERSION`，递增它让旧 generation 的封面缓存行自动失效。
+#: S4 音频内嵌封面切到内核，初始为 1；S5 视频帧切到平台解码器时只递增它。
+COVER_GENERATION = 1
 
 #: 视频扩展名（音频扩展名以 `metadata.SUPPORTED_EXTS` 为准，构造时取一次）。
 VIDEO_EXTS: FrozenSet[str] = frozenset(
@@ -110,7 +115,7 @@ class MediaScanner:
         return None
 
     def has_embedded_cover(self, file_path: Path) -> bool:
-        """该文件是否有内嵌封面（扫描期与封面失效重算共用，不落盘）。"""
+        """该文件是否有内嵌封面（扫描期与封面失效重算共用，不落盘；与元数据同源）。"""
         return bool(self._metadata.MetadataReader.has_embedded_cover(file_path))
 
     @staticmethod
@@ -152,13 +157,17 @@ class MediaScanner:
             album = _text(meta.get('album'),
                           directory.name if directory != root else (namespace or '未分类'))
             album_artist = _text(meta.get('album_artist'), meta.get('artist') or '未知艺术家')
-            # 封面检测：目录封面图或内嵌封面（不落盘，字节懒生成）
+            # 封面检测：目录封面图优先；否则优先用内核路径给出的内部 has_cover
+            # （内核已判定时不再重复检测），再退回内嵌封面检测（旧路径/未列入封面能力）。
             has_cover = bool(folder_cover)
             if not has_cover:
-                try:
-                    has_cover = self._metadata.MetadataReader.has_embedded_cover(full_path)
-                except Exception:
-                    has_cover = False
+                if 'has_cover' in meta:
+                    has_cover = bool(meta.get('has_cover'))
+                else:
+                    try:
+                        has_cover = self._metadata.MetadataReader.has_embedded_cover(full_path)
+                    except Exception:
+                        has_cover = False
             return self._models.MediaItem(
                 id=iid,
                 path=str(full_path),

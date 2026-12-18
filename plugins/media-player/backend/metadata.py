@@ -5,6 +5,12 @@ mutagen 是**强制依赖**（`requirements.txt` 固定版本，`HIDDEN_IMPORTS`
 "可能未绑定"，静态检查被迫放弃这十来个调用点的类型。`HAS_MUTAGEN` 保留为 True ——
 它是 `MetadataReader.debug_meta()` 对外载荷里的字段名（诊断输出说什么库可用）。
 
+内核路径优先：入口注入 `kernel_adapter` 后，音频标签/内嵌封面先走原生内核（能力表
+判定 → `parse_audio` / `extract_audio_cover`），失败再回退 mutagen；未注入、内核不可用
+或能力表未声明格式时与旧行为一致（mutagen → 文件名解析），所以维护脚本在不带
+`shell/` 的环境里仍能按路径加载本模块。`MetadataReader.debug_meta` 的 `parse_source`
+只描述本次诊断调用的重新解析，不写入索引。
+
 分类读取的兜底策略：mutagen 能读就用它（内嵌标签与时长），读失败或没有标签时退回
 文件名解析（`_read_by_filename`），保证索引里永远有条目。
 """
@@ -18,6 +24,15 @@ from mutagen.id3 import APIC, ID3
 from mutagen.mp4 import MP4
 
 HAS_MUTAGEN = True
+
+#: 内核适配组件：入口用 `load_sibling` 加载后注入；未注入时全部走旧路径。
+_kernel_adapter: Any = None
+
+
+def configure(kernel_adapter: Any) -> None:
+    """注入内核适配组件（由入口调用；测试可传模块或 None 还原旧路径）。"""
+    global _kernel_adapter
+    _kernel_adapter = kernel_adapter
 
 SUPPORTED_EXTS = {'.mp3', '.flac', '.wav', '.aac', '.ogg', '.wma', '.m4a', '.opus', '.ape', '.wv'}
 
@@ -69,19 +84,42 @@ class MetadataReader:
 
     @staticmethod
     def read(file_path: Path) -> dict:
+        cover_rule = False
+        adapter = _kernel_adapter
+        if adapter is not None:
+            kernel = adapter.audio_parse(file_path)
+            if kernel['result'] is not None:
+                return kernel['result']
+            cover_rule = bool(kernel.get('cover_rule'))
+        result = None
         if HAS_MUTAGEN:
             try:
-                return MetadataReader._read_with_mutagen(file_path)
+                result = MetadataReader._read_with_mutagen(file_path)
             except Exception:
-                pass
-        return MetadataReader._read_by_filename(file_path)
+                result = None
+        if result is None:
+            result = MetadataReader._read_by_filename(file_path)
+        if cover_rule:
+            # 内核路径已调用但失败：内嵌封面按来源规则视为无，不再回退 mutagen 检测。
+            result = dict(result)
+            result['has_cover'] = False
+        return result
 
     @staticmethod
     def extract_cover_bytes(file_path: Path) -> Optional[bytes]:
         """返回封面图片字节（内嵌封面优先，其次同目录 cover/folder 图）；无则 None。
 
-        供 ThumbCache 自定义生成器调用（线程池并发，需无共享可变状态）。
+        供 ThumbCache 自定义生成器调用（线程池并发，需无共享可变状态）。内核覆盖的
+        扩展名以内核为准：`failed` / `unsupported` 只接目录封面，不回退 mutagen 内嵌封面。
         """
+        adapter = _kernel_adapter
+        if adapter is not None:
+            kernel = adapter.cover_info(file_path)
+            if kernel['mode'] == 'kernel':
+                data = kernel['data']
+                if data:
+                    return data
+                return MetadataReader._find_folder_cover(Path(file_path).parent)
         data = MetadataReader._extract_embedded_cover(file_path)
         if data:
             return data
@@ -89,14 +127,36 @@ class MetadataReader:
 
     @staticmethod
     def has_embedded_cover(file_path: Path) -> bool:
-        """是否存在内嵌封面（扫描期 has_cover 检测用，不落盘）。"""
+        """是否存在内嵌封面（扫描期 has_cover 检测用，不落盘）；与封面字节同源。"""
+        adapter = _kernel_adapter
+        if adapter is not None:
+            kernel = adapter.cover_info(file_path)
+            if kernel['mode'] == 'kernel':
+                return bool(kernel['data'])
         return MetadataReader._extract_embedded_cover(file_path) is not None
 
     @staticmethod
     def debug_meta(file_path: Path) -> dict:
-        info = {'file': str(file_path), 'mutagen_available': HAS_MUTAGEN}
-        if not HAS_MUTAGEN:
+        adapter = _kernel_adapter
+        kernel = adapter.audio_parse(file_path) if adapter is not None else None
+        info = {
+            'file': str(file_path),
+            'mutagen_available': HAS_MUTAGEN,
+            'kernel_available': bool(kernel['available']) if kernel is not None else False,
+            'kernel_outcome': kernel['outcome'] if kernel is not None else None,
+            'kernel_error': kernel['error'] if kernel is not None else None,
+            'parse_source': 'filename',
+        }
+        if kernel is not None and kernel['raw'] is not None:
+            info['parse_source'] = 'kernel'
+            info.update(kernel['raw'])
             return info
+        if HAS_MUTAGEN:
+            try:
+                MetadataReader._read_with_mutagen(file_path)
+                info['parse_source'] = 'mutagen'
+            except Exception:
+                info['parse_source'] = 'filename'
         try:
             info['exists'] = file_path.exists()
             info['size'] = file_path.stat().st_size if file_path.exists() else 0

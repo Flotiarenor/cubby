@@ -29,6 +29,10 @@ _const = load_sibling(__file__, 'const', 'media_player')
 _models = load_sibling(__file__, 'models', 'media_player')
 _metadata = load_sibling(__file__, 'metadata', 'media_player')
 _video_meta = load_sibling(__file__, 'video_meta', 'media_player')
+_kernel_adapter = load_sibling(__file__, 'kernel_adapter', 'media_player')
+# 内核适配组件由入口注入两个解析组件（组件之间不互相 import；未注入时按旧路径回退）。
+_metadata.configure(_kernel_adapter)
+_video_meta.configure(_kernel_adapter)
 _ffmpeg = load_sibling(__file__, 'video_ffmpeg', 'media_player')
 _scanner = load_sibling(__file__, 'scanner', 'media_player')
 _paths = load_sibling(__file__, 'paths', 'media_player')
@@ -67,7 +71,8 @@ class MediaPlayerPlugin(PluginBase):
             self.state, self.index, _const.QUEUE_PERSIST_LIMIT,
             lambda: self._verified_keys())
         self.covers = _covers.CoverStore(self.paths, self.index,
-                                         self.scanner.cover_generator)
+                                         self.scanner.cover_generator,
+                                         cover_generation=_scanner.COVER_GENERATION)
         self.library = _library.MediaLibrary(self.index, self.state, _models)
         self.report = _report.MissingReport(self.paths, self.index)
         self.lyrics = _lyrics.LyricsReader(self.index)
@@ -127,6 +132,7 @@ class MediaPlayerPlugin(PluginBase):
             'media_thumb_missing': self.covers.missing,
             'media_debug_meta': self.diagnostics.debug_meta,
             'media_ffmpeg_status': self.diagnostics.ffmpeg_status,
+            'media_kernel_status': self.diagnostics.kernel_status,
             'media_list_eq_presets': self.presets.list_all,
             'media_save_eq_preset': self.presets.save,
             'media_get_config': lambda key, default=None: self.setting(key, default),

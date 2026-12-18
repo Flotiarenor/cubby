@@ -31,6 +31,19 @@ from shell.backend.plugin_utils import load_sibling
 
 mp = load_sibling(str(PLUGIN_BACKEND / 'main.py'), 'main', 'media_player_api_table_test')
 
+from tests.harness import kernel_env
+
+_PREVIOUS_KERNEL_ENV = None
+
+
+def setUpModule() -> None:
+    global _PREVIOUS_KERNEL_ENV
+    _PREVIOUS_KERNEL_ENV = kernel_env.set_kernel_off()
+
+
+def tearDownModule() -> None:
+    kernel_env.restore_kernel_env(_PREVIOUS_KERNEL_ENV)
+
 #: 迁移前的键与顺序（前端按名字调用，改动即静默 404）。
 EXPECTED_KEYS = [
     'media_scan',
@@ -63,6 +76,7 @@ EXPECTED_KEYS = [
     'media_thumb_missing',
     'media_debug_meta',
     'media_ffmpeg_status',
+    'media_kernel_status',
     'media_list_eq_presets',
     'media_save_eq_preset',
     'media_get_config',
@@ -103,6 +117,7 @@ EXPECTED_COMPONENTS = {
     'media_thumb_missing': 'covers',
     'media_debug_meta': 'diagnostics',
     'media_ffmpeg_status': 'diagnostics',
+    'media_kernel_status': 'diagnostics',
     'media_list_eq_presets': 'presets',
     'media_save_eq_preset': 'presets',
 }

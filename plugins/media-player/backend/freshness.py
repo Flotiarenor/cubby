@@ -281,6 +281,9 @@ class FreshnessProvider:
         （`CoverStore.get_thumb_data` 传的是 `item.path`），替换同名 `folder.jpg` 不改
         媒体文件，旧缩略图会被判成有效并原样返回 —— 版本号前进了、浏览器回源了，
         拿到的还是旧图。只对**受影响的目录**做（封面变化是低频事件），不做全库重查。
+        `has_cover` 走 `scanner.has_embedded_cover`，与建索引时的元数据判据同源（内核
+        可用时以内核判定为准）；解析来源/解码器切换则由 `COVER_GENERATION` 让旧
+        generation 行自动失效，不在这里整库清空。
         """
         if not dirs:
             return items

@@ -82,12 +82,10 @@
 
 ## S4 解析接入
 
-待填：由 S4 的对拍与基准流程补充。
-
-- 样本库规模与格式分布：
-- 解析每文件耗时（内核 vs 旧路径）：
-- 字段差异与白名单（含 16 MiB 超大封面的 `too_large` 预期差异）：
-- 默认值映射与 `parse_source` 诊断的验收记录：
+- 样本库规模与格式分布：2026-12-18 在 Windows 开发机用 ffmpeg N-124111 生成的 6 个短样本（全部 1.2 秒）：音频 `track.mp3`、`track.flac`、`track.m4a`、`track.ogg`（各带 title/artist/album/track 标签），视频 `clip.mp4`、`clip.mkv`（都是 320×240、10fps）；样本放系统临时目录，不入仓库。另用 `tools/debug/kernel_session.py` 的合成样本构造器临时生成 17 种（10 音频 + 7 视频）跑一轮能力矩阵对拍。`kernel_parity.py --selfcheck` 用合成 `sample.mp3` / `sample.mp4` 验证字段形状（通过）。
+- 解析每文件耗时（内核 vs 旧路径）：真实样本 6 个文件 `adapted_seconds=0.0804`（约 13.4 ms/文件，含一次内核懒启动握手与逐文件能力表读取）vs 旧路径 `legacy_seconds=0.0185`（约 3.1 ms/文件）；17 种合成样本一轮 `adapted_seconds=0.0846` vs `legacy_seconds=0.0171`。同一趟里的 4 个真实音频全部 `内核成功`、字段零差异。数量级仅供 S8 基准对照（短样本、冷启动、无缓存），不作为门槛。
+- 字段差异与白名单（含 16 MiB 超大封面的 `too_large` 预期差异）：真实样本意外差异 0；预期差异 2 条，均为视频时长精度（`video_duration_precision`）：`clip.mp4` 内核 1.2 s vs mutagen 1.2232 s，`clip.mkv` 内核 1.223 s vs mutagen `None`；4 个音频的 `title/artist/album/album_artist/track/duration`、`album_key`、`MediaAlbum.artist` 与 `has_cover` 全部一致。17 种合成样本一轮意外差异 0、预期差异 28 条：`kernel_tag_coverage`（`.aac`/`.wav`/`.wma` 内核按格式读到标签而 mutagen 回退默认值；`.ape`/`.wv` 内核读到 track 号而 mutagen 为 0）、`derived_from_expected_field_diff`（随字段差异变化的 `album_key` / `MediaAlbum.artist`）、`cover_selection_order`（`.aac` 内核读到内嵌封面）、`video_duration_precision`（avi/flv/mkv/webm 内核有值而 mutagen 为 `None`）。本次未构造超过 16 MiB 的内嵌封面样本，`too_large_cover` 白名单类别仅由代码与单测覆盖。
+- 默认值映射与 `parse_source` 诊断的验收记录：[tests/test_media_player_metadata_kernel.py](../tests/test_media_player_metadata_kernel.py) 18 个用例覆盖默认值/`album_artist` 链式回退、`album_key` 与 `MediaAlbum.artist` 不变、单次解析与 `has_cover` 同源、能力表裁剪、封面来源规则、路径本地拒绝、视频时长三分支、`debug_meta` 字段（`parse_source` / `kernel_outcome` / `kernel_error` / `kernel_available`）与 `media_kernel_status` 的 `probe` 归一化/冷却约束、`ThumbCache` generation 旧行失效；`tools/debug/kernel_parity.py` 在真实样本与 17 种合成样本上均 `unexpected_diffs=0`。
 
 ## S5 Windows 抽帧与后台封面预热
 

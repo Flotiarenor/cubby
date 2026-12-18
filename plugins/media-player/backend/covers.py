@@ -3,6 +3,9 @@
 状态自持：ThumbCache 句柄与它的落点（媒体根下 `.cache/thumbs.db`）。音频内嵌封面 /
 目录封面图由 `scanner.cover_generator` 懒生成；视频封面由前端 canvas 抽帧后经 `put()`
 回写（不经过生成器）。mtime/size 失效自动重生成，不再散落 `.cache/covers`。
+
+`cover_generation` 由入口注入 `scanner.COVER_GENERATION` 并传给 `ThumbCache`：解析来源或
+解码器切换时递增它，旧 generation 行自动失效并由重建覆盖；`rebind()` 沿用同一个世代。
 """
 
 import base64
@@ -25,16 +28,18 @@ class CoverStore:
     """`ThumbCache` 的插件侧门面（按 item id 取 / 存封面）。"""
 
     def __init__(self, paths: Any, index: Any, generator: Any,
-                 workers: int = 3) -> None:
+                 workers: int = 3, cover_generation: int = 0) -> None:
         self._paths = paths
         self._index = index
         self._generator = generator
         self._workers = workers
+        self._cover_generation = int(cover_generation)
         self.cache = self._open()
 
     def _open(self) -> ThumbCache:
         return ThumbCache(self._paths.thumb_db, size=COVER_SIZE,
-                          generator=self._generator, workers=self._workers)
+                          generator=self._generator, workers=self._workers,
+                          generation=self._cover_generation)
 
     def rebind(self) -> None:
         """换数据根后重开封面库（由入口编排调用）。"""

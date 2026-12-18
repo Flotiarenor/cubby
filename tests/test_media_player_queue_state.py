@@ -38,6 +38,19 @@ _collections = load_sibling(str(PLUGIN_BACKEND / 'collections.py'), 'collections
                             'mp_queue_collections')
 _report = load_sibling(str(PLUGIN_BACKEND / 'report.py'), 'report', 'mp_queue_report')
 
+from tests.harness import kernel_env
+
+_PREVIOUS_KERNEL_ENV = None
+
+
+def setUpModule() -> None:
+    global _PREVIOUS_KERNEL_ENV
+    _PREVIOUS_KERNEL_ENV = kernel_env.set_kernel_off()
+
+
+def tearDownModule() -> None:
+    kernel_env.restore_kernel_env(_PREVIOUS_KERNEL_ENV)
+
 
 class _FakePaths:
     """路径替身：只提供组件实际用到的几个属性。"""

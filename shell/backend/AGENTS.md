@@ -19,7 +19,7 @@
 | `dirs.py` | 目录事实的唯一持有者：核对只 `stat` 目录、展开只扫变化目录并交回文件指纹；跨插件共享，插件不构造它 | `DirIndex` `Snapshot` `VerifyReport` `ExpandReport` `DEFAULT_MAX_STAT` `DIR_INDEX_VERSION` |
 | `ports.py` | 插件组件与宿主的最小能力契约（Protocol，`PluginBase` 结构化满足） | `SettingsPort` `PersistPort` |
 | `freshness.py` | 同步 / 校验引擎：插件声明规格，壳侧驱动；**持有 `DirIndex` 并暴露 `snapshot` / `mark_stale` / `invalidate` 三个委托**，把一趟处理拆成核对 / 展开 / 收集三段；版本章按目录推进，落后目录重算时 `derive` 条目带 `restamp` 标记，校验完成才给出可作破坏性判断的键集合；键格式迁移（`key_layout`）、目录索引 schema 版本、默认前缀去重、不可达根、`track_entries` 各有独立语义；目录集合变化与远端新鲜期各有独立信号；`rebuild` 占单飞且不预写 meta 章 | `FreshnessSpec` `FreshnessStore` `FreshnessEngine` `FsSource` `DirIndex` `engine_for` `verified_keys` `on_dirs_changed` `fresh_until` `start_verify` `rebuild` `track_entries` `restamp` `unreachable_roots` |
-| `thumb_cache.py` | 缩略图缓存与维护 | `ThumbCache` `cache_stats` `clear_all_caches` |
+| `thumb_cache.py` | 缩略图缓存与维护；`generation` 列（默认 0）承接解析来源 / 解码器切换造成的封面字节变化，旧行自动失效 | `ThumbCache` `cache_stats` `clear_all_caches` |
 | `native_platform.py` | 平台键与仓库内内核相对路径的唯一实现（纯标准库） | `PlatformKeyError` `platform_key` `kernel_relative_path` |
 | `native_kernel.py` | 原生内核 sidecar 的进程管理：定位 / 启动 / 协议收发 / 超时取消 / 重启冷却 / 状态 / 关闭；唯一持有内核进程与管道 | `KernelError` `KernelRequestError` `KernelTimeout` `KernelUnavailableError` `KernelProtocolError` `KernelProcess` `get_kernel` `shutdown_kernel` `kernel_status` `reset_kernel_for_tests` |
 | `media_kernel.py` | 插件与壳诊断可见的领域门面：线协议结果映射为 `KernelOutcome` 四态；不含 mutagen/ffmpeg 回退 | `KernelOutcome` `status` `capabilities` `parse_audio` `probe_video` `extract_audio_cover` `extract_frame` |
