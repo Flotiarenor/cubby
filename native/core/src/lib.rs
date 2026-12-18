@@ -3,7 +3,8 @@
 //! 协议 v1 的数据结构、错误码、能力表、路径契约、格式解析（S2b 覆盖全部 10 种音频与
 //! 7 种视频扩展名）、抽帧公共路径与解码器注册表都在这里；`native/cli` 只负责 stdin/stdout
 //! 协议循环与线程调度，后续移动端可把本库编成 cdylib 经 JNI 复用同一套语义。S5 起
-//! Windows 构建在库内注册 Media Foundation 与 Shell 缩略图两个平台解码器。
+//! Windows 构建在库内注册 Media Foundation 与 Shell 缩略图两个平台解码器；S6 起 Linux
+//! 构建在运行时动态加载 GStreamer（`gstreamer` 解码器）。
 //!
 //! 库代码不向 stdout 打印任何内容：人类日志由 sidecar 的协议循环写 stderr。
 
@@ -19,6 +20,8 @@ pub mod parsers;
 pub mod path_guard;
 pub mod protocol;
 
+#[cfg(target_os = "linux")]
+mod linux_decoder;
 #[cfg(target_os = "windows")]
 mod windows_decoder;
 

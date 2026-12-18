@@ -42,8 +42,8 @@ venv/Scripts/python.exe tools/build_native.py --check
 协议会话（真实二进制；`--samples` 缺失或缺少同名样本时生成 17 种合成样本，已有同名文件
 直接使用；`--no-generate` 只用已有样本）。合成 `sample.mp4` 不是真实视频：Windows 上解码器
 可用时它会返回 `frame_unavailable`，验证抽帧改用 `--expect-frame` 并先把 `sample.mp4` 换成
-ffmpeg 生成的真实 H.264 MP4；`--expect-no-decoder` 只适用于没有可用解码器的平台（Linux 在
-S6 之前）或空注册表测试：
+ffmpeg 生成的真实 H.264 MP4；`--expect-no-decoder` 只适用于没有可用解码器的平台（如未安装
+GStreamer 的 Linux 环境）或空注册表测试：
 
 ```powershell
 venv/Scripts/python.exe tools/debug/kernel_session.py --bin native/bin/windows-x86_64/cubby-kernel.exe --samples <真实样本目录> --no-generate --expect-frame
@@ -71,12 +71,13 @@ kernel-e2e 与需要验证 Rust 产物的本地提交前调用（登记见 [tool
 | `native/core/src/cancel.rs` | 共享取消标志与检查点 | `CancelToken` |
 | `native/core/src/parsers/` | 全部格式解析：WAV、MP3（ID3v2 / ID3v1）、FLAC、M4A / MP4 / MOV、AAC（ADTS + ID3v2）、Ogg / Opus、ASF（WMA / WMV）、APE（MAC + APEv2）、WavPack（+ APEv2）、EBML（MKV / WebM）、AVI、FLV、内嵌封面与分派 | `parse_audio`、`probe_video`、`extract_cover`、`CoverState`、`CoverCollector`、`AudioTags`、`parse_comment_block` |
 | `native/core/src/matrix_tests.rs` | 能力矩阵自检：遍历声明的 10 个音频与 7 个视频扩展名，构造 17 种合成容器验证字段形状、`null` 语义、未声明操作的 `unsupported_format` 与损坏文件的 `parse_failed` | — |
-| `native/core/src/decoder.rs` | 视频解码器 trait、解码上下文、注册表（平台注册 / 按容器列出候选 / 能力条目） | `VideoDecoder`、`DecodeContext`、`DecoderRegistry`、`RawFrame`、`register_platform_decoders` |
+| `native/core/src/decoder.rs` | 视频解码器 trait、解码上下文、注册表（平台注册 / 按容器列出候选 / 能力条目 / 平台环境准备与清理） | `VideoDecoder`、`DecodeContext`、`DecoderRegistry`、`RawFrame`、`register_platform_decoders`、`prepare_platform_environment`、`cleanup_platform_environment` |
 | `native/core/src/windows_decoder/` | Windows 平台解码器（S5）：Media Foundation 主、Shell 缩略图次级；按需 COM 初始化、STA 线程、位图读回与 RGB8 转换 | `MediaFoundationDecoder`、`ShellThumbnailDecoder`、`copy_rgb32`、`hbitmap_to_frame`、`register_for_tests` |
+| `native/core/src/linux_decoder/` | Linux 平台解码器（S6）：`gstreamer`，运行时 `dlopen` GStreamer（不形成构建期链接）；`playbin` + `appsink` 按 seek 取 RGB8、探测库 / 核心元素 / 解复用器、每进程临时 registry 与清理 | `GStreamerDecoder`、`Runtime`、`file_uri`、`RgbLayout`、`prepare_environment`、`cleanup_environment` |
 | `native/core/src/frame.rs` | 抽帧公共路径：像素 / 输出上限、等比缩放、JPEG 编码与质量映射 | `finalize_frame`、`resize_bilinear`、`jpeg_quality_for`、`check_frame_size` |
 | `native/core/src/jpeg.rs` | 基线 JPEG 编码（4:4:4、顺序 DCT、标准 Huffman 表） | `encode_rgb` |
-| `native/cli/src/main.rs` | 进程入口：`--version`、参数与退出码 | `main` |
-| `native/cli/src/server.rs` | 协议循环：行上限读取、并发池、取消、单写者 stdout、`shutdown` 与 EOF 退出 | `run`、`Output`、`InFlight`、`Dispatcher`、`read_limited_line`、`spawn_pool` |
+| `native/cli/src/main.rs` | 进程入口：`--version`、参数与退出码、退出前清理平台临时资源 | `main` |
+| `native/cli/src/server.rs` | 协议循环：行上限读取、并发池、取消、单写者 stdout、`shutdown` 与 EOF 退出；启动前做平台环境准备 | `run`、`Output`、`InFlight`、`Dispatcher`、`read_limited_line`、`spawn_pool` |
 | `native/cli/tests/protocol_loop.rs` | 真实二进制上的协议验收（握手、并发、取消、非法行、超长行、退出码） | — |
 
 ## 约定
@@ -118,6 +119,17 @@ kernel-e2e 与需要验证 Rust 产物的本地提交前调用（登记见 [tool
   线程按 MTA，Shell 缩略图在独立 STA 线程；初始化失败只让对应解码器不可用，不影响解析与
   `parse_audio`。容器声明是"交给该解码器尝试"的范围，不保证每个文件都能出帧（缺扩展 /
   缺缩略图处理程序时按 `frame_unavailable` 返回）。
+- **Linux 解码器只在运行时加载 GStreamer**：`native/core/src/linux_decoder/` 用 `dlopen` /
+  `dlsym` 按 soname 加载库，不在 `Cargo.toml` 声明 GStreamer 依赖、不硬链接（产物不得出现
+  GStreamer 的 `DT_NEEDED`）；`linux_decoder` 只用标准库与系统 `libdl`。探测失败（库、符号、
+  `gst_init`、核心元素）只让 `gstreamer` 不可用：`capabilities.decoders.video_frame` 为空，
+  解析仍可用；容器按解复用器工厂是否存在逐个声明，缺解码插件按 `frame_unavailable` 返回。
+  不要改回 `gst-launch-1.0` 子进程方案（没有 seek 能力，且无法走公共 RGB8 路径）；也不要
+  在单个 `gst_parse_launch` 字符串里拼带空格的嵌套视频分支属性（实测静默丢 `appsink`），
+  用 `gst_parse_bin_from_description` + `g_object_set`。CLI 在创建线程前调用
+  `prepare_platform_environment`、退出前调用 `cleanup_platform_environment`；GStreamer registry
+  是临时目录下的每进程独立文件（固定缓存会让新装插件不可见），不要在用户缓存目录生成
+  registry。新增平台解码器时同时更新注册、能力说明与 `native/README.md` 的平台段。
 - **平台键与相对路径不在这里另写一份**：唯一实现是
   [native_platform.py](../shell/backend/native_platform.py)；Rust 侧 `hello.platform`
   输出同一组键（`platform_key`）。
@@ -141,7 +153,7 @@ kernel-e2e 与需要验证 Rust 产物的本地提交前调用（登记见 [tool
 ## 相关文件
 
 - [README.md](README.md)：构建命令、格式覆盖、平台缓存行为、crate 与许可边界、已知缺口
-- [BENCHMARKS.md](BENCHMARKS.md)：资源阈值与依据、S2a / S2b / S4 / S5 / S8 基准段
+- [BENCHMARKS.md](BENCHMARKS.md)：资源阈值与依据、S2a / S2b / S4 / S5 / S6 / S8 基准段
 - [../licenses/rust/README.md](../licenses/rust/README.md)：crate 的许可文本布局与清单
 - [../THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)：第三方作品声明（单一来源）
 - [../shell/backend/native_platform.py](../shell/backend/native_platform.py)：平台键与内核相对路径的唯一实现

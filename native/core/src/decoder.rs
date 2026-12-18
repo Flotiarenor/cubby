@@ -110,8 +110,9 @@ impl DecoderRegistry {
         Self::default()
     }
 
-    /// 平台注册表：Windows 上依次注册 Media Foundation 与 Shell 缩略图；其它平台为空
-    /// （Linux 的 GStreamer 由 S6 追加）。内核进程启动时用它构造唯一的注册表。
+    /// 平台注册表：Windows 上依次注册 Media Foundation 与 Shell 缩略图；Linux 上注册
+    /// 运行时动态加载的 GStreamer 解码器；其它平台为空。内核进程启动时用它构造唯一的
+    /// 注册表。
     pub fn platform() -> Self {
         let mut registry = Self::new();
         register_platform_decoders(&mut registry);
@@ -163,13 +164,31 @@ impl DecoderRegistry {
     }
 }
 
-/// 注册当前平台的解码器实现。Windows 上注册 Media Foundation 与 Shell 缩略图；其它
-/// 平台在 S5 阶段为空操作（Linux 的 GStreamer 由 S6 追加）。
+/// 注册当前平台的解码器实现：Windows 上注册 Media Foundation 与 Shell 缩略图；Linux 上
+/// 注册运行时动态加载的 GStreamer；其它平台为空操作。
 pub fn register_platform_decoders(registry: &mut DecoderRegistry) {
     #[cfg(target_os = "windows")]
     crate::windows_decoder::register(registry);
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    crate::linux_decoder::register(registry);
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     let _ = registry;
+}
+
+/// 平台相关的进程环境准备。Linux 上把 GStreamer registry 指向临时目录并关闭更新；
+/// 必须在创建线程与调用任何 GStreamer API 之前调用（CLI 在协议循环启动前调用一次，
+/// 其它嵌入方在进程早期自行调用）；Windows 与其他平台为空操作。
+pub fn prepare_platform_environment() {
+    #[cfg(target_os = "linux")]
+    crate::linux_decoder::prepare_environment();
+}
+
+/// 清理平台相关的进程级临时资源。Linux 上删除 `prepare_platform_environment` 决定的
+/// GStreamer 临时 registry 文件；由 CLI 在协议循环返回后、进程退出前调用一次。Windows
+/// 与其他平台为空操作。
+pub fn cleanup_platform_environment() {
+    #[cfg(target_os = "linux")]
+    crate::linux_decoder::cleanup_environment();
 }
 
 #[cfg(test)]
@@ -276,9 +295,9 @@ mod tests {
         );
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     #[test]
-    fn platform_registry_is_empty_off_windows() {
+    fn platform_registry_is_empty_on_other_platforms() {
         let registry = DecoderRegistry::platform();
         assert!(!registry.has_available());
         assert!(registry.video_frame_entries().is_empty());

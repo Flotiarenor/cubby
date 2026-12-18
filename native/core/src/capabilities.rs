@@ -3,7 +3,8 @@
 //! `methods`、`features` 与实际实现保持一一对应；`parsers` 按 S2b 的实际覆盖填写完整
 //! 矩阵（10 种音频扩展名、7 种视频扩展名），逐扩展名声明操作所需字段，不预先申报尚未
 //! 实现的格式。`decoders.video_frame` 只列运行期探测为可用的解码器：S5 起 Windows 上
-//! 可能是 Media Foundation 与 Shell 缩略图，其它平台在 S5 阶段仍为空数组。
+//! 可能是 Media Foundation 与 Shell 缩略图；S6 起 Linux 上可能是运行时动态加载的
+//! GStreamer；其它平台为空数组。
 
 use serde::Serialize;
 use serde_json::{Map, Value};

@@ -35,8 +35,11 @@ const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// 进程入口的协议循环；返回退出码。
 pub fn run() -> i32 {
+    // 平台环境准备必须在创建线程与任何 GStreamer 调用之前：Linux 上把 GStreamer 的
+    // registry 指向临时目录并关闭更新；Windows 与其它平台为空操作。
+    cubby_kernel_core::decoder::prepare_platform_environment();
     // 平台解码器按运行期探测注册：Windows 上是 Media Foundation 与 Shell 缩略图，
-    // 其它平台为空（Linux 的 GStreamer 由 S6 追加）。
+    // Linux 上是运行时动态加载的 GStreamer，其它平台为空。
     let registry = Arc::new(DecoderRegistry::platform());
     let output = Arc::new(Output::new(io::stdout()));
     let state = Arc::new(InFlight::new());

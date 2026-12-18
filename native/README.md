@@ -5,11 +5,11 @@
 不持有用户状态与缓存。子系统约定与阅读路径见 [AGENTS.md](AGENTS.md)；基准与资源
 上限的阈值与依据见 [BENCHMARKS.md](BENCHMARKS.md)。
 
-本文件按 S5 原生侧完成时的实际状态编写：完整能力矩阵（10 种音频扩展名 + 7 种视频扩展名、
-5 种内嵌封面）不变；Windows 构建注册 Media Foundation 与 Shell 缩略图两个抽帧解码器
-（`decoders.video_frame` 为运行期探测结果，其它平台仍为空数组，Linux 的 GStreamer 留给 S6）。
-S5 的插件侧接入（`cover_generator` / 后台预热 / 封面世代）与 S4 适配层由并行任务完成，
-不在本节范围。后续步骤在各自段落后追加，不推翻已冻结的协议与 trait。
+本文件按 S6 原生侧完成时的实际状态编写：完整能力矩阵（10 种音频扩展名 + 7 种视频扩展名、
+5 种内嵌封面）不变；Windows 构建注册 Media Foundation 与 Shell 缩略图，Linux 构建在运行时
+动态加载 GStreamer（`gstreamer`，无构建期链接）；`decoders.video_frame` 为运行期探测结果，
+其它平台为空数组。S4 适配层与 S5 插件侧（`cover_generator` / 后台预热 / 封面世代）已合入；
+Android 执行路径未实现（库形态保留）。后续步骤在各自段落后追加，不推翻已冻结的协议与 trait。
 
 ## 目录
 
@@ -22,7 +22,7 @@ native/
 ├── cli/                  # cubby-kernel-cli：二进制 cubby-kernel 的协议循环与进程入口
 ├── bin/                  # 构建产物复制目标（.gitignore；由 tools/build_native.py 写）
 ├── target/               # cargo 输出（.gitignore）
-├── BENCHMARKS.md         # 分段骨架：S2a / S2b / S4 / S5 / S8
+├── BENCHMARKS.md         # 分段骨架：S2a / S2b / S4 / S5 / S6 / S8
 ├── AGENTS.md             # 子系统约定与阅读路径
 └── README.md
 ```
@@ -126,8 +126,8 @@ cargo test --locked
   路径 / 文件类型、容器候选与解码：无可用解码器 → `decoder_unavailable`（不碰路径）；
   有解码器但容器没有候选 → `decoder_unavailable`；候选全部取不到帧 → `frame_unavailable`；
   路径错误（`not_found` / `not_a_file`）只在可用性检查通过后才出现。Windows 的候选与
-  回落顺序见「Windows 平台解码器（S5）」；非 Windows 平台在 S5 阶段没有解码器，行为与
-  S2a/S2b 相同。
+  回落顺序见「Windows 平台解码器（S5）」，Linux 的候选见「Linux 平台解码器（S6）」，
+  其它平台没有解码器，行为与 S2a/S2b 相同。
 
 ## 能力矩阵（S2b）
 
@@ -171,7 +171,7 @@ cargo test --locked
 | 操作 | 覆盖范围 |
 | --- | --- |
 | `extract_cover` | `.mp3`（ID3v2 `APIC`，优先图片类型 3）、`.flac`（`PICTURE`，`-->` URL 不算）、`.m4a`/`.mp4`（`ilst/covr`，类型 13 JPEG / 14 PNG / 其它按魔数）、`.aac`（开头 ID3v2 的 `APIC`） |
-| `extract_frame` | Windows：`media_foundation`（`.mp4`/`.mov`/`.wmv`/`.avi`）→ `shell_thumbnail`（`.mp4`/`.mov`/`.wmv`/`.avi`/`.mkv`/`.webm`）；其它平台在 S5 阶段仍无解码器（`decoder_unavailable`）。详见「Windows 平台解码器（S5）」 |
+| `extract_frame` | Windows：`media_foundation`（`.mp4`/`.mov`/`.wmv`/`.avi`）→ `shell_thumbnail`（`.mp4`/`.mov`/`.wmv`/`.avi`/`.mkv`/`.webm`）；Linux：`gstreamer`（容器按探测到的解复用器动态声明，见「Linux 平台解码器（S6）」）；其它平台无解码器（`decoder_unavailable`） |
 
 字段语义：缺失标签一律 `null`（不填默认值）；`duration` 为浮点秒；`track` 归一化为
 非负整数（`"3/12"` 取 3）或 `null`；`format` 是容器短名，只用于诊断；`has_cover` /
@@ -213,8 +213,8 @@ MAC+APEv2 APE、WavPack+APEv2、MP4、MKV、WebM、AVI、MOV、FLV、ASF WMV）�
 - `.flv`：宽高与时长以 `onMetaData` 为准；缺元数据时宽高为 `null`、时长为最后标签
   时间戳 / 1000 的近似值；不解析 SPS，因此仅靠视频标签时宽高仍为 `null`。
 - 平台解码器：S2b 时 `decoders.video_frame` 为空数组；S5 起 Windows 构建注册 Media
-  Foundation 与 Shell 缩略图（见「Windows 平台解码器（S5）」）；Linux 仍为空，由 S6 运行时
-  按需加载 GStreamer（解码器名 `gstreamer`）。
+  Foundation 与 Shell 缩略图（见「Windows 平台解码器（S5）」）；S6 起 Linux 构建在运行时
+  动态加载 GStreamer（解码器名 `gstreamer`，见「Linux 平台解码器（S6）」）。
 - S2a 起保留的边界：FLAC 的 PICTURE 块长度 24 位使 FLAC 封面 `too_large` 结构性不可达；
   `.wav` 的 `has_cover` 恒为 `false`；MP3 无 Xing 时是 CBR 估计；`extract_frame` 错误
   优先级为参数校验 → 解码器可用性 → 路径 / 容器；响应超 `too_large` 改写在当前方法集上
@@ -248,8 +248,8 @@ MAC+APEv2 APE、WavPack+APEv2、MP4、MKV、WebM、AVI、MOV、FLV、ASF WMV）�
   避免 IJG 系许可进入许可清单。编码结果用 Pillow 解码核对过尺寸与像素梯度（开发期验证，
   验证脚本不入库）。
 - S5 起 Windows 注册两个解码器：`media_foundation` 为主、`shell_thumbnail` 为次级尝试（见
-  下节）；注册表用 `candidates_for` 按容器列出全部可用候选，`extract_frame` 依次尝试。
-  S6 追加 Linux 的 GStreamer（运行时按需加载，解码器名 `gstreamer`）。`capabilities` 每次
+  下节）；S6 起 Linux 注册一个运行时动态加载的 `gstreamer`（见后节）。注册表用
+  `candidates_for` 按容器列出全部可用候选，`extract_frame` 依次尝试。`capabilities` 每次
   重新调用 `is_available` 探测。
 
 ## Windows 平台解码器（S5）
@@ -304,16 +304,117 @@ Windows 构建（`x86_64-pc-windows-msvc`）在 `native/core/src/windows_decoder
   抽帧结果另用 ffmpeg 抽帧与 Pillow 对比过方向与颜色：正常方向的平均绝对差约 16–18，
   上下翻转约 41–42、BGR 交换约 87，说明两个解码器的行序与 RGB 字节序正确。
 
+## Linux 平台解码器（S6）
+
+Linux 构建（`x86_64-unknown-linux-gnu`）在 `native/core/src/linux_decoder/` 注册一个解码器
+`gstreamer`，只在运行时按 soname `dlopen` 系统库（`libgstreamer-1.0.so.0`、`libgstapp-1.0.so.0`、
+`libgobject-2.0.so.0`），编译不要求 GStreamer 开发包，产物没有 GStreamer 的 `DT_NEEDED`
+（`readelf -d` 实测只有 `libgcc_s.so.1` 与 `libc.so.6`）。方案选择**进程内动态加载**而不是
+`gst-launch-1.0` 子进程：`extract_frame` 要按 `seeks` 顺序真正定位，`gst-launch-1.0` 没有 seek
+能力；进程内 `playbin` + `appsink` 可直接用 `gst_element_seek_simple` 定位，帧仍按 RGB8 原始
+像素交给 `finalize_frame`，没有临时文件与子进程清理问题。
+
+- 管线：`gst_element_factory_make("playbin", ...)` 建源；`gst_parse_bin_from_description`
+  建视频分支 `videoconvert ! video/x-raw,format=RGB ! appsink name=cubbysink max-buffers=1
+  drop=true sync=false`；`g_object_set` 设 `uri`（`file://` + 百分号编码的绝对路径）、
+  `video-sink`、`audio-sink`（`fakesink sync=false`，不接声音设备、不按实时时钟节拍）。不用
+  `gst_parse_launch` 拼整条字符串：嵌套 `video-sink` 描述在单字符串里的引号规则与 `gst-launch`
+  的 argv 解析不同，实测会静默得到缺 `appsink` 的部分管线。
+- 取帧：每次 `decode_frame` 新建一条管线 → PAUSED 预滚（按 200 ms 分片等 async-done）→
+  `gst_element_seek_simple(100ns, FLUSH | ACCURATE)` → PLAYING → `gst_app_sink_try_pull_sample`
+  按 100 ms 分片等待（片间检查取消与单 seek 10 秒预算；`gst_app_sink_is_eos` 立即识别 EOS，
+  超出时长的 seek 不空等）→ 从样本 caps 读宽高、从 buffer 提取 RGB 字节 → 丢样本、管线置
+  NULL 并释放（`Pipeline` 的 `Drop` 覆盖提前返回 / 取消 / 超时）。行按 4 字节对齐时去填充
+  （GStreamer 的 RGB 行跨度是 4 的倍数；实测 5×3 帧为 48 字节），紧排也接受；不认识的布局
+  返回 `Ok(None)`。
+- 错误语义：无可用解码器或容器没有候选 → `decoder_unavailable`；候选取不到帧（EOS、打不开、
+  无视频流、编码插件缺失、布局不认识）→ `frame_unavailable`；取消 → `cancelled`；宽高超过
+  8192 像素 → `too_large`；`max_width` / `quality` / JPEG / 2 MiB 上限仍走 `finalize_frame`。
+- 探测与能力：`libgstreamer-1.0.so.0`、`libgstapp-1.0.so.0`、`libgobject-2.0.so.0` 都能
+  `dlopen`（`RTLD_NOW`）、全部符号都能 `dlsym`、`gst_init` 成功、核心元素 `playbin`、
+  `decodebin`、`videoconvert`、`appsink`、`fakesink` 都存在，才可用；容器逐个按解复用器工厂
+  是否存在声明：
+
+  | 容器 | 需要的解复用器 | Ubuntu 22.04 的包 |
+  | --- | --- | --- |
+  | `.mp4`、`.mov` | `qtdemux` | `gstreamer1.0-plugins-good` |
+  | `.mkv`、`.webm` | `matroskademux` | `gstreamer1.0-plugins-good` |
+  | `.avi` | `avidemux` | `gstreamer1.0-plugins-good` |
+  | `.flv` | `flvdemux` | `gstreamer1.0-plugins-good` |
+  | `.wmv` | `asfdemux` | `gstreamer1.0-plugins-ugly` |
+
+  核心元素与 `appsink` 来自 `gstreamer1.0-plugins-base`；解码器插件不在探测阶段判断：
+  H.264 由 `avdec_h264`（`gstreamer1.0-libav`）或系统其它 H.264 解码器提供；AVI / FLV 里的
+  H.264 还需要 `h264parse`（`gstreamer1.0-plugins-bad`）。缺解码器时容器仍可能在能力表里，
+  具体文件按 `frame_unavailable` 返回（与 Windows 缺 HEVC 扩展同语义）。
+- 无 GStreamer / 缺核心元素：`decoders.video_frame` 为空数组，`extract_frame` 返回
+  `decoder_unavailable`；解析、`parse_audio`、`probe_video`、`extract_cover` 不受影响
+  （不链接 GStreamer，内核仍可启动）。部分插件缺失只裁剪能力表（缺解复用器 → 不声明该容器）。
+- 运行时依赖与推荐安装（Ubuntu 22.04 / Debian 12，实测 GStreamer 1.20.3）：
+  最小可用集合 `gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+  gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav`：核心元素 + 六个
+  解复用器（含 `asfdemux`，7 个容器全部声明）；H.264（MP4/MOV/MKV/AVI/FLV/WMV）、VP8/VP9
+  WebM 可解码（`avdec_h264`、`h264parse`、`vp9dec`、`avdec_wmv3`）。只装
+  `base + good + libav` 时能力表有 6 个容器（无 `.wmv`），MP4/MOV/MKV/WebM 的 H.264/VP9
+  可用，但 AVI / FLV 里的 H.264 因缺 `h264parse` 会 `frame_unavailable`。`gstreamer1.0-tools`
+  只用于诊断（内核不调用 `gst-launch-1.0` / `gst-inspect-1.0`）。不静态自带 GStreamer 库或
+  插件；打包产物只带内核二进制，运行环境决定能力。
+- 环境与临时文件：CLI 在创建线程前调用 `decoder::prepare_platform_environment()`：Linux 上
+  设置 `GST_REGISTRY=<临时目录>/cubby-kernel-gst-registry-<uid>-<pid>.bin` 与
+  `GST_REGISTRY_UPDATE=no`（调用方已设置则不覆盖）；`server::run` 返回后
+  `cleanup_platform_environment()` 删除该临时文件。每进程独立路径是为了让能力表反映**当前**
+  安装的 GStreamer 插件：固定缓存会缓存插件清单，安装新插件后旧 registry 仍看不到（实测装
+  `plugins-bad` 后旧文件里没有 `h264parse`，删掉重建才识别）。GStreamer 1.20 在 registry 文件
+  不存在时仍会生成一次（写入该临时文件），之后不再更新；`~/.cache/gstreamer-1.0` 不会被写。
+  启动代价：每进程首次探测重新扫描插件，本机 hello 实测约 0.74 秒（含进程启动与完整插件
+  扫描）。异常退出（被杀）时临时文件可能残留，下次同 pid 启动会先删除同名文件。
+- 验证（WSL Ubuntu 22.04，rustc/cargo 1.100.1，GStreamer 1.20.3，ffmpeg 4.4.2，`DISPLAY=`
+  空值）：
+  - `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --locked`
+    通过（Linux：core 单元 137、cli 单元 4、cli 集成 6）；
+  - `tools/build_native.py` 与 `--check` 通过；`readelf -d native/bin/linux-x86_64/cubby-kernel`
+    的 `NEEDED` 只有 `libgcc_s.so.1`、`libc.so.6`，`ldd` 无 GStreamer；
+  - `kernel_session.py --samples <目录> --no-generate --expect-frame` 通过（真实 H.264
+    `sample.mp4`，`extract_frame: frame 640x360 seek=1.0 decoder=gstreamer`，并发生效、cancel
+    走 `cancelled`、shutdown 退出 0）；`seeks=[10,3,1]` 的 2 秒片段命中 `seek=1.0`；
+    `max_width=320, quality=1` → 320×180，`max_width=0` → 原尺寸 640×360；
+  - 真实容器（ffmpeg 生成的 2 秒 640×360 片段）：H.264 MP4/MOV/AVI/MKV/FLV、VP9 WebM、WMV2
+    WMV 全部经 `gstreamer` 取帧成功；合成（非视频）`sample.mp4` → `frame_unavailable`，
+    `.wav` → `decoder_unavailable`，缺失路径 → `not_found`；
+  - 无 GStreamer 降级：临时移走 `libgstreamer-1.0.so.0` 与 `libgstapp-1.0.so.0` 后
+    `kernel_session.py --no-generate --expect-no-decoder` 退出 0（`video_frame=[]`、抽帧
+    `decoder_unavailable`、解析 / 封面仍通过），恢复后 `gstreamer` 重新列出；这只验证了
+    「库缺失」路径，缺核心元素 / 缺解复用器的路径由单元测试与探测代码覆盖；
+  - 方向与颜色：ffmpeg 参考帧与内核 JPEG 解码成原始 RGB 后，正常方向平均绝对差 5.5（同一
+    seek 的帧选择差异与 JPEG 有损），上下翻转 40.4、BGR 交换 85.4。
+- 已知缺口与限制：
+  - 旋转元数据（MP4/MOV 的 matrix / GStreamer 的 video-orientation）与 HDR 色调映射未处理；
+    输出为解码器给出的存储方向与转换后的 SDR 像素（未用旋转样本验证）。
+  - 不解析 `GstVideoMeta`：只接受紧排或行按 4 字节对齐的 RGB；其它行跨度或非 RGB caps 按
+    `frame_unavailable`。
+  - 解码器插件覆盖取决于系统安装（HEVC / AV1 / MPEG-2 等需对应插件）；`.wmv` 只在
+    `asfdemux` 存在时声明；候选只来自上表 7 个协议视频扩展名。FLV 在 Windows 解码器上
+    仍是缺口，在 Linux 上由 `flvdemux` 决定。
+  - 音频被 `fakesink sync=false` 忽略（不播放、不占用声音设备）；需要显示系统的 sink 一概
+    不用，无头环境可用。
+  - `gst_init` 是进程级且只调用一次；探测失败（例如库缺失）后即使运行中安装 GStreamer，
+    `is_available` 也保持 `false`，需要重启内核进程（S3 的崩溃 / 重置路径会重启）。
+  - 启动插件扫描约 0.74 秒（hello 前）；为换取新插件即时可见而不用持久 registry 缓存。
+  - 真实验证只在 WSL Ubuntu 22.04 + GStreamer 1.20.3 上做过；Debian 12 / GStreamer 1.22 的
+    with-gstreamer CI 未在本机跑过（CI 配置由并行任务维护）；Windows 上做过
+    `cargo check --target x86_64-unknown-linux-gnu`（不链接）。
+
 ## 平台缓存行为与只读边界
 
 - 媒体文件只读：内核不写媒体文件、索引、数据库或用户状态；解析与抽帧不落盘任何派生
   数据（缓存、封面世代与索引由 Python 侧持有）。
 - 平台库会写系统缓存：Windows 的 Shell 缩略图使用系统级缩略图缓存；Media Foundation 可能
-  写其自身缓存，硬件解码路径还会由显卡驱动写缓存。Linux 的 GStreamer registry 指向临时目录
-  并关闭更新（S6 落地）。Windows 二进制经 `windows` crate 链接到系统导入库（Media Foundation、
-  Shell、GDI、COM 的 DLL 仍在运行时加载），不静态接入第三方解码库；本仓库文档不宣称
-  "系统无写入"。
-- 内核不依赖窗口系统；Linux 无头环境以 `DISPLAY=` 空值运行协议会话（S6 验收）。
+  写其自身缓存，硬件解码路径还会由显卡驱动写缓存。Linux 的 GStreamer registry 指向每进程
+  独立的临时文件并在退出前删除（见「Linux 平台解码器（S6）」），不写 `~/.cache/gstreamer-1.0`。
+  Windows 二进制经 `windows` crate 链接到系统导入库（Media Foundation、Shell、GDI、COM 的
+  DLL 仍在运行时加载）；Linux 二进制的动态依赖只有 libc / libgcc（GStreamer 库与插件全部
+  运行时 `dlopen`）；都不静态接入第三方解码库。本仓库文档不宣称"系统无写入"。
+- 内核不依赖窗口系统；Linux 无头环境以 `DISPLAY=` 空值运行协议会话（S6 已按此验证）。
 
 ## 资源与负载上限
 
@@ -332,9 +433,12 @@ EBML 字符串 1 KiB、短请求池 4、抽帧池 2。
   `windows-reference`、`windows-result`、`windows-strings`、`windows-threading`、`windows-time`）；
   `Cargo.lock` 现锁定 23 个第三方 crate（S2b 的 12 个 + Windows 的 11 个）。S2b 补齐 12 种格式
   时未新增 crate（各容器解析器为仓库内自写实现）；S5 只为 Windows 平台解码新增 `windows`
-  及其传递依赖，不引任何自带视频解码器的 crate。
+  及其传递依赖；S6 的 Linux 解码器**未新增任何 crate**（只用 std 与系统 `libdl` 做
+  `dlopen`/`dlsym`，GStreamer 库与插件在运行时按系统安装加载），不引任何自带视频解码器的 crate。
 - Windows 解码只用 `windows` crate 的 Win32 绑定（Media Foundation、`IShellItemImageFactory`、
   GDI、COM），许可文本在 `licenses/rust/windows*/`；非 Windows 目标不编译这些代码与依赖。
+  Linux 解码不引入新许可文本（`libdl` 是 glibc 的一部分，GStreamer 由运行环境提供、不随产物
+  分发）。
 - 不引任何自带视频解码器的 crate、不引编解码 SDK；JPEG 编码自写；不参考 mutagen 源码，
   各格式按容器规范独立实现。
 - 许可清单一律并入仓库根 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)（单一
@@ -362,10 +466,11 @@ EBML 字符串 1 KiB、短请求池 4、抽帧池 2。
 
 ## 步骤取舍与未做事项
 
-- S5 原生侧已完成（Windows Media Foundation + Shell 缩略图、trait / 注册表接入与真实抽帧
-  验证）；S5 插件侧（`cover_generator`、后台预热、封面世代）与 S4 适配层由并行任务接入；
-  Linux 的 GStreamer 解码器留给 S6；性能基准（含与 ffmpeg 每 seek 30 秒口径的差异）由
-  S5 验收与 S8 写入 `native/BENCHMARKS.md` 的对应段落。
+- S6 原生侧已完成（Linux GStreamer 运行时动态加载、能力探测、容器矩阵与真实抽帧验证）；
+  S4 适配层与 S5 插件侧（`cover_generator`、后台预热、封面世代）也已合入。Android 执行路径
+  本轮未实现（库形态与 JNI 接口保留）；性能基准（Linux 冷启动含 GStreamer 插件扫描、各容器
+  抽帧耗时、与 ffmpeg 每 seek 30 秒口径的差异）由 S8 写入 `native/BENCHMARKS.md` 的对应段落，
+  本 README 的 Linux 段只记录本机一次性实测数据。
 - S2b 未做性能基准；冷启动、解析耗时、内存与 ffmpeg 对比由 S8 的基准工具写入
   `native/BENCHMARKS.md`（当前只记录阈值与依据）。
 - S2b 未接入 Python 生产代码（S4 做适配层与能力表采用）；16 MiB 超大封面的

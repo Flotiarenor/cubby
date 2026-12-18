@@ -18,5 +18,8 @@ fn main() {
             std::process::exit(2);
         }
     }
-    std::process::exit(server::run());
+    let code = server::run();
+    // 退出前清理平台临时资源（Linux 的 GStreamer 临时 registry 文件）。
+    cubby_kernel_core::decoder::cleanup_platform_environment();
+    std::process::exit(code);
 }

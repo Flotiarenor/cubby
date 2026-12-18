@@ -321,8 +321,8 @@ fn handle_extract_frame(
         ));
     }
     // 有可用解码器时先核对路径与容器，再由平台解码器自行打开媒体文件。同一容器可以
-    // 有多个候选（Windows 上是 Media Foundation 之后回落 Shell 缩略图）：按注册顺序
-    // 逐个解码器尝试全部 seeks，第一个产出可用帧的候选胜出。
+    // 有多个候选（Windows 上是 Media Foundation 之后回落 Shell 缩略图；Linux 上只有
+    // GStreamer）：按注册顺序逐个解码器尝试全部 seeks，第一个产出可用帧的候选胜出。
     let _file = open_media(path, MAX_VIDEO_FILE_BYTES)?;
     let ext = extension_of(path).unwrap_or_default();
     let candidates = registry.candidates_for(&ext);
@@ -384,6 +384,16 @@ mod tests {
         let mut file = std::fs::File::create(&path).unwrap();
         std::io::Write::write_all(&mut file, bytes).unwrap();
         path
+    }
+
+    /// 一个“形态合法但不一定存在”的绝对媒体路径；测试里用 `D:\...` 之类的 Windows 字面量
+    /// 会在 Linux 上被路径校验判成相对路径，所以统一从临时目录拼绝对路径。
+    fn absolute_media_path(name: &str) -> String {
+        std::env::temp_dir()
+            .join("cubby-kernel-media")
+            .join(name)
+            .to_string_lossy()
+            .into_owned()
     }
 
     fn minimal_wav() -> Vec<u8> {
@@ -457,12 +467,12 @@ mod tests {
         assert_eq!(response_error(&error).code, ErrorCode::BadRequest);
         let error = call(
             "parse_audio",
-            serde_json::json!({"path": "D:\\media\\a.aiff"}),
+            serde_json::json!({"path": absolute_media_path("a.aiff")}),
         );
         assert_eq!(response_error(&error).code, ErrorCode::UnsupportedFormat);
         let error = call(
             "parse_audio",
-            serde_json::json!({"path": "D:\\media\\missing.mp3"}),
+            serde_json::json!({"path": absolute_media_path("missing.mp3")}),
         );
         assert_eq!(response_error(&error).code, ErrorCode::NotFound);
         let error = call("parse_audio", serde_json::json!({}));
@@ -545,7 +555,8 @@ mod tests {
 
     #[test]
     fn extract_frame_validates_params_before_availability() {
-        let base = serde_json::json!({"path": "D:\\media\\a.mp4", "seeks": [1.0]});
+        let media = absolute_media_path("a.mp4");
+        let base = serde_json::json!({"path": &media, "seeks": [1.0]});
         let registry = DecoderRegistry::new();
         let cancel = CancelToken::new();
         let error = response_error(&handle_request(
@@ -556,44 +567,41 @@ mod tests {
         .code;
         assert_eq!(error, ErrorCode::DecoderUnavailable);
         for (params, label) in [
+            (serde_json::json!({"path": &media}), "missing seeks"),
             (
-                serde_json::json!({"path": "D:\\media\\a.mp4"}),
-                "missing seeks",
-            ),
-            (
-                serde_json::json!({"path": "D:\\media\\a.mp4", "seeks": []}),
+                serde_json::json!({"path": &media, "seeks": []}),
                 "empty seeks",
             ),
             (
-                serde_json::json!({"path": "D:\\media\\a.mp4", "seeks": [-1.0]}),
+                serde_json::json!({"path": &media, "seeks": [-1.0]}),
                 "negative seek",
             ),
             (
-                serde_json::json!({"path": "D:\\media\\a.mp4", "seeks": ["1"]}),
+                serde_json::json!({"path": &media, "seeks": ["1"]}),
                 "string seek",
             ),
             (
-                serde_json::json!({"path": "D:\\media\\a.mp4", "seeks": [1,2,3,4,5,6,7,8,9]}),
+                serde_json::json!({"path": &media, "seeks": [1,2,3,4,5,6,7,8,9]}),
                 "too many seeks",
             ),
             (
-                serde_json::json!({"path": "D:\\media\\a.mp4", "seeks": [1.0], "quality": 0}),
+                serde_json::json!({"path": &media, "seeks": [1.0], "quality": 0}),
                 "quality low",
             ),
             (
-                serde_json::json!({"path": "D:\\media\\a.mp4", "seeks": [1.0], "quality": 32}),
+                serde_json::json!({"path": &media, "seeks": [1.0], "quality": 32}),
                 "quality high",
             ),
             (
-                serde_json::json!({"path": "D:\\media\\a.mp4", "seeks": [1.0], "quality": 1.5}),
+                serde_json::json!({"path": &media, "seeks": [1.0], "quality": 1.5}),
                 "quality float",
             ),
             (
-                serde_json::json!({"path": "D:\\media\\a.mp4", "seeks": [1.0], "max_width": 4097}),
+                serde_json::json!({"path": &media, "seeks": [1.0], "max_width": 4097}),
                 "max_width high",
             ),
             (
-                serde_json::json!({"path": "D:\\media\\a.mp4", "seeks": [1.0], "max_width": -1}),
+                serde_json::json!({"path": &media, "seeks": [1.0], "max_width": -1}),
                 "max_width negative",
             ),
             (
@@ -601,7 +609,7 @@ mod tests {
                 "relative path",
             ),
             (
-                serde_json::json!({"path": "D:\\media\\a.mp4", "seeks": [1.0], "quality": true}),
+                serde_json::json!({"path": &media, "seeks": [1.0], "quality": true}),
                 "bool quality",
             ),
         ] {

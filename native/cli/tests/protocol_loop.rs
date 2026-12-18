@@ -296,14 +296,15 @@ fn hello_capabilities_and_shutdown() {
         assert!(video_exts.contains(&ext), "missing video ext {ext}");
     }
     // 平台解码器在运行期探测：Windows 上可能列出 media_foundation / shell_thumbnail，
-    // 其它平台为空。这里只校验契约形状（名字在已知集合内、容器非空且不含已知缺口）。
+    // Linux 上可能列出 gstreamer，其它平台为空。这里只校验契约形状（名字在已知集合内、
+    // 容器非空；FLV 在 Windows 解码器上是已知缺口，Linux 的 GStreamer 由 flvdemux 决定）。
     let decoders = hello["capabilities"]["decoders"]["video_frame"]
         .as_array()
         .expect("decoders.video_frame 应为数组");
     for entry in decoders {
         let name = entry["name"].as_str().expect("decoder name");
         assert!(
-            matches!(name, "media_foundation" | "shell_thumbnail"),
+            matches!(name, "media_foundation" | "shell_thumbnail" | "gstreamer"),
             "unexpected decoder {name}"
         );
         let containers = entry["containers"].as_array().expect("containers");
@@ -311,10 +312,12 @@ fn hello_capabilities_and_shutdown() {
             !containers.is_empty(),
             "decoder {name} must declare containers"
         );
-        assert!(
-            !containers.iter().any(|container| container == ".flv"),
-            "FLV 是能力表声明的已知缺口"
-        );
+        if name != "gstreamer" {
+            assert!(
+                !containers.iter().any(|container| container == ".flv"),
+                "FLV 是 Windows 解码器能力表声明的已知缺口"
+            );
+        }
     }
 
     kernel.send(&json!({"id": 1, "method": "capabilities", "params": {}}));
