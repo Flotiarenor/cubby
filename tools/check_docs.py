@@ -113,8 +113,9 @@ GENERATED_PREFIXES = (
     'native/bin/', 'native/target/',
 )
 # 精确到某一份产物（不按前缀匹配）：`Cubby/` 是 PyInstaller 的输出树，
-# `docs/Releases/AGENTS.md` 的产物表按该目录内的相对路径写它，真跑过构建才有。
-GENERATED_NAMES = frozenset({'__pycache__', 'se-metadata.json', 'Cubby/'})
+# `requirements.lock.txt` 是 `pip freeze` 写到仓库根的本地快照（.gitignore 忽略），
+# 干净检出里都没有；文档按名字引用它们只是在说明产物落在哪。
+GENERATED_NAMES = frozenset({'__pycache__', 'se-metadata.json', 'Cubby/', 'requirements.lock.txt'})
 
 # 插件自己的文档：按 docs/plugin-doc-spec.md 描述界面契约，不做名字/路径检查。
 PLUGIN_INTERFACE_DOC = re.compile(r'^plugins/[^/]+/AGENTS\.md$')

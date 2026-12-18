@@ -176,13 +176,20 @@ class CheckDocsGateTests(unittest.TestCase):
 
         self.assertEqual(self._errors(), [])
 
+    def test_local_requirements_snapshot_is_generated(self):
+        """`requirements.lock.txt`：`pip freeze` 写到仓库根的本地快照，干净检出里没有。"""
+        self._write('docs/Releases/AGENTS.md', '# Releases\n\n本地快照是 `requirements.lock.txt`。\n')
+
+        self.assertEqual(self._errors(), [])
+
     def test_real_repo_artifact_references_stay_generated(self):
         """仓库文档里指向构建产物的引用必须继续落在"生成物"分支。
 
         否则同一条门禁在本机（构建过）通过、在 CI（没构建）红色 —— 它的价值反过来变成噪声。
         """
         for token in ('shell/frontend/dist/index.html', 'Cubby/',
-                      'native/target/release/cubby-kernel', 'native/bin/linux-x86_64/cubby-kernel'):
+                      'native/target/release/cubby-kernel', 'native/bin/linux-x86_64/cubby-kernel',
+                      'requirements.lock.txt'):
             with self.subTest(token=token):
                 self.assertTrue(_is_generated(token), token)
 
