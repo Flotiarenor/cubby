@@ -28,7 +28,6 @@
 | MarkupSafe | 3.0.4 | BSD-3-Clause | `LICENSE.txt` |
 | mdurl | 0.1.2 | License :: OSI Approved :: MIT License | `LICENSE` |
 | multidict | 7.3.0 | Apache-2.0 | `LICENSE` |
-| mutagen | 1.48.1 | GPL-2.0-or-later | `COPYING` |
 | natsort | 8.4.0 | MIT | `LICENSE` |
 | noiseprotocol | 0.3.1 | MIT | `LICENSE` |
 | pillow | 13.0.0 | MIT-CMU | `LICENSE` |

@@ -5,8 +5,8 @@
 - 路径形态检查先于任何内核调用；`off` / `missing` 时能力表不可用、不 spawn、不发线协议；
 - 能力表缺字段回退且不调用对应内核方法；
 - 每条音频只解析一次、`has_cover` 与封面字节同源；
-- 封面来源规则：内核 `ok`+`None` / `failed` / `unsupported` 不回落 mutagen，只有
-  内核不可用或扩展名未列入 `parsers.embedded_cover` 才回退；
+- 封面来源规则：内核 `ok`+`None` / `failed` / `unsupported` 只接目录封面；无内核
+  或扩展名未列入 `parsers.embedded_cover` 时不再有内嵌封面来源；
 - 视频时长三分支与路径规则；`debug_meta` / `media_kernel_status` 诊断字段与 probe 归一化；
 - 封面 generation 切换让旧行失效并由重建覆盖；
 - 用假内核（真实协议）走通解析 / 封面 / 视频字段。
@@ -35,8 +35,6 @@ if str(PROJECT_ROOT) not in sys.path:
 PLUGIN_BACKEND = PROJECT_ROOT / 'plugins' / 'media-player' / 'backend'
 if str(PLUGIN_BACKEND) not in sys.path:
     sys.path.insert(0, str(PLUGIN_BACKEND))
-
-import mutagen
 
 from shell.backend import media_kernel, native_kernel
 from shell.backend.freshness import engine_for
@@ -138,11 +136,6 @@ def build_mp3(title: str = 'Song', artist: str = 'Singer', album: str = 'Disc',
     return tag + audio
 
 
-class _FakeMeta:
-    def __init__(self, length: float) -> None:
-        self.info = type('Info', (), {'length': length})()
-
-
 class _MetadataKernelBase(unittest.TestCase):
     def setUp(self) -> None:
         native_kernel.reset_kernel_for_tests()
@@ -224,17 +217,6 @@ class MappingTests(_MetadataKernelBase):
         audio = self._write_audio('chain.mp3', artist='Singer', album='Disc',
                                   album_artist=None, track='4')
         plugin = self._make_plugin()
-        with mock.patch.object(metadata, '_kernel_adapter', None):
-            legacy_meta = metadata.MetadataReader.read(audio)
-            legacy_item = plugin.scanner.build_item(
-                audio, self.root, 'ns', 'd', audio.stat(), None)
-        legacy_album_key = scanner_module._audio_album_key(
-            'ns', legacy_meta['album'], legacy_meta['album_artist'])
-        legacy_model = models_module.MediaAlbum(
-            key='k', name='n', kind='audio',
-            artist=legacy_meta['album_artist'] or legacy_meta['artist'])
-        self.assertEqual(legacy_album_key, legacy_item.album_key)
-
         raw = {
             'format': 'mp3', 'title': 'Song', 'artist': 'Singer', 'album': 'Disc',
             'album_artist': None, 'track': 4, 'duration': 0, 'has_cover': False,
@@ -245,17 +227,14 @@ class MappingTests(_MetadataKernelBase):
             kernel_item = plugin.scanner.build_item(
                 audio, self.root, 'ns', 'd', audio.stat(), None)
         self.assertEqual(kernel_meta['album_artist'], 'Singer')
-        self.assertEqual(
-            scanner_module._audio_album_key(
-                'ns', kernel_meta['album'], kernel_meta['album_artist']),
-            legacy_album_key,
-        )
+        expected_key = scanner_module._audio_album_key('ns', 'Disc', 'Singer')
+        self.assertEqual(expected_key, 'ns//album::Disc||Singer')
+        self.assertEqual(kernel_item.album_key, expected_key)
         kernel_model = models_module.MediaAlbum(
             key='k', name='n', kind='audio',
             artist=kernel_meta['album_artist'] or kernel_meta['artist'])
-        self.assertEqual(kernel_model.artist, legacy_model.artist)
-        self.assertEqual(kernel_item.album_key, legacy_item.album_key)
-        self.assertEqual(kernel_item.album_artist, legacy_item.album_artist)
+        self.assertEqual(kernel_model.artist, 'Singer')
+        self.assertEqual(kernel_item.album_artist, 'Singer')
 
     def test_single_parse_and_has_cover_same_source(self) -> None:
         audio = self._write_audio('once.mp3', cover=None)
@@ -277,14 +256,14 @@ class MappingTests(_MetadataKernelBase):
         covered = self._write_audio('once-cover.mp3', cover=TINY_PNG)
         with _kernel(capabilities=KernelOutcome('ok', _caps()),
                      parse_audio=KernelOutcome('failed', None, 'parse_failed'),
-                     extract_audio_cover=AssertionError('failed 不回落 mutagen 封面')) as mocks, \
+                     extract_audio_cover=AssertionError('failed 不再回退内嵌封面')) as mocks, \
                 mock.patch.object(metadata.MetadataReader, 'has_embedded_cover',
                                   side_effect=AssertionError('parse 失败时 has_cover 以内核为准')):
             failed_item = plugin.scanner.build_item(
                 covered, self.root, 'ns', 'd', covered.stat(), None)
         self.assertEqual(mocks['parse_audio'].call_count, 1)
         self.assertIs(failed_item.has_cover, False)
-        self.assertEqual(failed_item.title, 'Song', 'tags 仍回退 mutagen 解析')
+        self.assertEqual(failed_item.title, 'once-cover', '失败时降级文件名解析')
 
     def test_trimmed_capability_falls_back_without_parse(self) -> None:
         audio = self._write_audio('trim.mp3')
@@ -317,16 +296,19 @@ class MappingTests(_MetadataKernelBase):
         with _kernel(capabilities=KernelOutcome('ok', _caps()),
                      parse_audio=KernelOutcome('failed', None, 'parse_failed')):
             failed = metadata.MetadataReader.debug_meta(audio)
-        self.assertEqual(failed['parse_source'], 'mutagen')
+        self.assertEqual(failed['parse_source'], 'filename')
         self.assertEqual(failed['kernel_outcome'], 'failed')
         self.assertEqual(failed['kernel_error'], 'parse_failed')
+        self.assertIs(failed['mutagen_available'], False)
         self.assertNotIn('parsed', failed)
+        self.assertNotIn('easy_tags', failed)
 
         off = metadata.MetadataReader.debug_meta(audio)
         self.assertIs(off['kernel_available'], False)
         self.assertEqual(off['kernel_outcome'], 'unavailable')
         self.assertEqual(off['kernel_error'], 'disabled')
-        self.assertEqual(off['parse_source'], 'mutagen')
+        self.assertEqual(off['parse_source'], 'filename')
+        self.assertIs(off['mutagen_available'], False)
         self.assertNotIn('parsed', off)
 
         plugin = self._make_plugin()
@@ -343,54 +325,77 @@ class MappingTests(_MetadataKernelBase):
 
 
 class CoverRuleTests(_MetadataKernelBase):
-    def test_kernel_authoritative_cover_outcomes(self) -> None:
+    def test_extract_cover_bytes_kernel_outcomes(self) -> None:
         audio = self._write_audio('cover.mp3', cover=b'EMBED')
         self._write_cover(audio.parent, b'FOLDER')
         caps = KernelOutcome('ok', _caps())
         cases = [
-            (KernelOutcome('ok', {'data': b'KERNEL', 'mime': 'image/png'}),
-             b'KERNEL', True),
-            (KernelOutcome('ok', None), b'FOLDER', False),
-            (KernelOutcome('failed', None, 'too_large'), b'FOLDER', False),
-            (KernelOutcome('unsupported', None, 'unsupported_format'), b'FOLDER', False),
-            (KernelOutcome('unavailable', None, 'cooldown'), b'EMBED', True),
+            (KernelOutcome('ok', {'data': b'KERNEL', 'mime': 'image/png'}), b'KERNEL'),
+            (KernelOutcome('ok', None), b'FOLDER'),
+            (KernelOutcome('failed', None, 'too_large'), b'FOLDER'),
+            (KernelOutcome('unsupported', None, 'unsupported_format'), b'FOLDER'),
+            (KernelOutcome('unavailable', None, 'cooldown'), b'FOLDER'),
         ]
-        for cover_outcome, expected_data, expected_has in cases:
-            with self.subTest(status=cover_outcome.status, code=cover_outcome.error_code):
-                with _kernel(capabilities=caps, extract_audio_cover=cover_outcome):
-                    data = metadata.MetadataReader.extract_cover_bytes(audio)
-                    has = metadata.MetadataReader.has_embedded_cover(audio)
-                self.assertEqual(data, expected_data)
-                self.assertIs(has, expected_has)
+        for cover_outcome, expected_data in cases:
+            with self.subTest(status=cover_outcome.status, code=cover_outcome.error_code), \
+                    _kernel(capabilities=caps, extract_audio_cover=cover_outcome):
+                self.assertEqual(metadata.MetadataReader.extract_cover_bytes(audio), expected_data)
 
-    def test_failed_cover_without_folder_does_not_fall_back_to_mutagen(self) -> None:
+        with _kernel(capabilities=KernelOutcome('unavailable', None, 'disabled'),
+                     extract_audio_cover=AssertionError('内核不可用时不应调用封面方法')):
+            self.assertEqual(metadata.MetadataReader.extract_cover_bytes(audio), b'FOLDER')
+
+        unlisted = _caps()
+        unlisted['parsers']['embedded_cover'] = ['.flac', '.m4a', '.mp4', '.aac']
+        with _kernel(capabilities=KernelOutcome('ok', unlisted),
+                     extract_audio_cover=AssertionError('扩展名未列入时不应调用封面方法')):
+            self.assertEqual(metadata.MetadataReader.extract_cover_bytes(audio), b'FOLDER')
+
+    def test_extract_cover_without_folder_is_none_when_kernel_cannot_yield(self) -> None:
         audio = self._write_audio('nofolder.mp3', cover=b'EMBED')
+        caps = KernelOutcome('ok', _caps())
         for cover_outcome in (
             KernelOutcome('ok', None),
             KernelOutcome('failed', None, 'too_large'),
             KernelOutcome('unsupported', None, 'unsupported_format'),
+            KernelOutcome('unavailable', None, 'cooldown'),
         ):
             with self.subTest(status=cover_outcome.status, code=cover_outcome.error_code), \
-                    _kernel(capabilities=KernelOutcome('ok', _caps()),
-                            extract_audio_cover=cover_outcome):
+                    _kernel(capabilities=caps, extract_audio_cover=cover_outcome):
                 self.assertIsNone(metadata.MetadataReader.extract_cover_bytes(audio))
-                self.assertFalse(metadata.MetadataReader.has_embedded_cover(audio))
 
-    def test_capabilities_unavailable_falls_back_to_mutagen(self) -> None:
-        audio = self._write_audio('fallback.mp3', cover=b'EMBED')
         with _kernel(capabilities=KernelOutcome('unavailable', None, 'disabled'),
                      extract_audio_cover=AssertionError('内核不可用时不应调用封面方法')):
-            self.assertEqual(metadata.MetadataReader.extract_cover_bytes(audio), b'EMBED')
+            self.assertIsNone(metadata.MetadataReader.extract_cover_bytes(audio))
+
+    def test_has_embedded_cover_uses_kernel_parse_audio_has_cover(self) -> None:
+        audio = self._write_audio('presence.mp3', cover=b'EMBED')
+        raw = {
+            'format': 'mp3', 'title': 'Song', 'artist': 'Singer', 'album': 'Disc',
+            'album_artist': None, 'track': 4, 'duration': 0, 'has_cover': True,
+        }
+        with _kernel(capabilities=KernelOutcome('ok', _caps()),
+                     parse_audio=KernelOutcome('ok', raw)):
             self.assertTrue(metadata.MetadataReader.has_embedded_cover(audio))
 
-    def test_extension_not_listed_falls_back_to_mutagen(self) -> None:
-        audio = self._write_audio('unlisted.mp3', cover=b'EMBED')
-        caps = _caps()
-        caps['parsers']['embedded_cover'] = ['.flac', '.m4a', '.mp4', '.aac']
-        with _kernel(capabilities=KernelOutcome('ok', caps),
-                     extract_audio_cover=AssertionError('扩展名未列入时不应调用封面方法')):
-            self.assertEqual(metadata.MetadataReader.extract_cover_bytes(audio), b'EMBED')
-            self.assertTrue(metadata.MetadataReader.has_embedded_cover(audio))
+        no_cover = dict(raw, has_cover=False)
+        with _kernel(capabilities=KernelOutcome('ok', _caps()),
+                     parse_audio=KernelOutcome('ok', no_cover)):
+            self.assertFalse(metadata.MetadataReader.has_embedded_cover(audio))
+
+        with _kernel(capabilities=KernelOutcome('ok', _caps()),
+                     parse_audio=KernelOutcome('failed', None, 'parse_failed')):
+            self.assertFalse(metadata.MetadataReader.has_embedded_cover(audio))
+
+        with _kernel(capabilities=KernelOutcome('unavailable', None, 'disabled'),
+                     parse_audio=AssertionError('内核不可用时不应调用 parse_audio')):
+            self.assertFalse(metadata.MetadataReader.has_embedded_cover(audio))
+
+        unlisted = _caps()
+        unlisted['parsers']['embedded_cover'] = ['.flac', '.m4a', '.mp4', '.aac']
+        with _kernel(capabilities=KernelOutcome('ok', unlisted),
+                     parse_audio=AssertionError('扩展名未列入 embedded_cover 时不应调用 parse_audio')):
+            self.assertFalse(metadata.MetadataReader.has_embedded_cover(audio))
 
 
 class PathAndOffTests(_MetadataKernelBase):
@@ -416,19 +421,23 @@ class PathAndOffTests(_MetadataKernelBase):
                             mock.patch.object(media_kernel, 'capabilities',
                                               wraps=media_kernel.capabilities) as caps_spy:
                         meta = metadata.MetadataReader.read(audio)
-                        self.assertEqual(meta['title'], 'Song')
+                        self.assertEqual(meta['title'], 'off', '无内核时降级文件名解析')
                         self.assertEqual(caps_spy.call_count, 1)
                         self.assertEqual(media_kernel.capabilities().error_code, expected_error)
                         caps_spy.reset_mock()
                         self.assertIsNone(video_meta.probe_duration(str(video)))
                         self.assertEqual(caps_spy.call_count, 1)
                         caps_spy.reset_mock()
-                        cover = metadata.MetadataReader.extract_cover_bytes(audio)
-                        self.assertEqual(cover, TINY_PNG)
+                        self.assertIsNone(metadata.MetadataReader.extract_cover_bytes(audio))
+                        self.assertEqual(caps_spy.call_count, 1)
+                        caps_spy.reset_mock()
+                        self.assertFalse(metadata.MetadataReader.has_embedded_cover(audio))
                         self.assertEqual(caps_spy.call_count, 1)
                         caps_spy.reset_mock()
                         diag = metadata.MetadataReader.debug_meta(audio)
                         self.assertEqual(diag['kernel_error'], expected_error)
+                        self.assertIs(diag['mutagen_available'], False)
+                        self.assertEqual(diag['parse_source'], 'filename')
                         self.assertEqual(caps_spy.call_count, 1)
                     popen.assert_not_called()
             kernel_env.set_kernel_off()
@@ -441,15 +450,14 @@ class PathAndOffTests(_MetadataKernelBase):
                      parse_audio=AssertionError('不得调用'),
                      probe_video=AssertionError('不得调用')):
             meta = metadata.MetadataReader.read(Path('rel.mp3'))
-            self.assertEqual(meta['title'], 'Song')
+            self.assertEqual(meta['title'], 'rel')
             diag = metadata.MetadataReader.debug_meta(Path('rel.mp3'))
             self.assertEqual(diag['kernel_outcome'], 'failed')
             self.assertEqual(diag['kernel_error'], 'bad_request')
             self.assertIs(diag['kernel_available'], False)
             relative_video = Path('rel.mp4')
             self.assertTrue(relative_video.is_file())
-            with mock.patch.object(mutagen, 'File', side_effect=AssertionError('不得回退 mutagen')):
-                self.assertIsNone(video_meta.probe_duration('rel.mp4'))
+            self.assertIsNone(video_meta.probe_duration('rel.mp4'))
 
         nul_path = Path(str(relative_audio) + '\x00suffix')
         with _kernel(capabilities=AssertionError('NUL 路径不得调用内核'),
@@ -458,8 +466,7 @@ class PathAndOffTests(_MetadataKernelBase):
 
         missing = self.tmp / 'missing.mp4'
         with _kernel(capabilities=AssertionError('不存在的路径不得调用内核'),
-                     probe_video=AssertionError('不得调用')), \
-                mock.patch.object(mutagen, 'File', side_effect=AssertionError('不得回退 mutagen')):
+                     probe_video=AssertionError('不得调用')):
             self.assertIsNone(video_meta.probe_duration(str(missing)))
 
 
@@ -469,14 +476,12 @@ class VideoMetaTests(_MetadataKernelBase):
         caps = KernelOutcome('ok', _caps())
 
         with _kernel(capabilities=caps,
-                     probe_video=KernelOutcome('ok', {'duration': 42.5})) as mocks, \
-                mock.patch.object(mutagen, 'File', side_effect=AssertionError('内核成功不应回退')):
+                     probe_video=KernelOutcome('ok', {'duration': 42.5})) as mocks:
             self.assertEqual(video_meta.probe_duration(str(video)), 42.5)
         self.assertEqual(mocks['probe_video'].call_count, 1)
 
         with _kernel(capabilities=caps,
-                     probe_video=KernelOutcome('ok', {'duration': None})) as mocks, \
-                mock.patch.object(mutagen, 'File', side_effect=AssertionError('null 不回退 mutagen')):
+                     probe_video=KernelOutcome('ok', {'duration': None})) as mocks:
             self.assertIsNone(video_meta.probe_duration(str(video)))
         self.assertEqual(mocks['probe_video'].call_count, 1)
 
@@ -486,24 +491,19 @@ class VideoMetaTests(_MetadataKernelBase):
             KernelOutcome('unavailable', None, 'cooldown'),
         ):
             with self.subTest(status=outcome.status, code=outcome.error_code), \
-                    _kernel(capabilities=caps, probe_video=outcome), \
-                    mock.patch.object(mutagen, 'File', return_value=_FakeMeta(12.5)) as legacy:
-                self.assertEqual(video_meta.probe_duration(str(video)), 12.5)
-                legacy.assert_called_once()
+                    _kernel(capabilities=caps, probe_video=outcome):
+                self.assertIsNone(video_meta.probe_duration(str(video)))
 
         with _kernel(capabilities=KernelOutcome('unavailable', None, 'disabled'),
-                     probe_video=AssertionError('内核不可用时不得调用 probe_video')), \
-                mock.patch.object(mutagen, 'File', return_value=_FakeMeta(12.5)):
-            self.assertEqual(video_meta.probe_duration(str(video)), 12.5)
+                     probe_video=AssertionError('内核不可用时不得调用 probe_video')):
+            self.assertIsNone(video_meta.probe_duration(str(video)))
 
         trimmed = _caps_with_fields('video', '.mp4', ['width', 'height'])
         with _kernel(capabilities=KernelOutcome('ok', trimmed),
-                     probe_video=AssertionError('未声明 duration 时不得调用 probe_video')), \
-                mock.patch.object(mutagen, 'File', return_value=_FakeMeta(12.5)):
-            self.assertEqual(video_meta.probe_duration(str(video)), 12.5)
+                     probe_video=AssertionError('未声明 duration 时不得调用 probe_video')):
+            self.assertIsNone(video_meta.probe_duration(str(video)))
 
-        with _kernel(capabilities=caps, probe_video=KernelOutcome('failed', None, 'parse_failed')), \
-                mock.patch.object(mutagen, 'File', side_effect=OSError('坏文件')):
+        with mock.patch.object(video_meta, '_kernel_adapter', None):
             self.assertIsNone(video_meta.probe_duration(str(video)))
 
 
@@ -565,7 +565,8 @@ class DiagnosticsAndGenerationTests(_MetadataKernelBase):
                 self.assertNotIn('native_kernel', node.module)
 
     def test_cover_generation_invalidates_old_rows(self) -> None:
-        self._write_audio('gen.mp3', cover=b'EMBED-NEW')
+        self._write_audio('gen.mp3')
+        self._write_cover(self.root, b'FOLDER-NEW')
         plugin = self._make_plugin()
         self._sync(plugin)
         [item] = list(plugin.index.items.values())
@@ -580,7 +581,7 @@ class DiagnosticsAndGenerationTests(_MetadataKernelBase):
         refreshed = plugin.covers.get_thumb_data(item.id)
         self.assertIsNotNone(refreshed)
         assert refreshed is not None
-        self.assertEqual(refreshed[0], b'EMBED-NEW', '旧 generation 行应被重算覆盖')
+        self.assertEqual(refreshed[0], b'FOLDER-NEW', '旧 generation 行应被重算覆盖')
         self.assertFalse(old_cache.has(item.id, Path(item.path)))
         conn = sqlite3.connect(str(plugin.paths.thumb_db))
         try:
@@ -620,7 +621,7 @@ class DiagnosticsAndGenerationTests(_MetadataKernelBase):
             self._sync(plugin)
             [item] = list(plugin.index.items.values())
             self.assertIs(item.has_cover, False,
-                          '目录无封面时以内核 has_cover 为准（mutagen 有 APIC 也不采用）')
+                          '目录无封面时以内核 has_cover 为准（不再读取内嵌封面）')
 
             cover = self._write_cover(audio.parent, b'FOLDER')
             os.utime(audio.parent, (1_700_009_100.0, 1_700_009_100.0))
@@ -633,7 +634,7 @@ class DiagnosticsAndGenerationTests(_MetadataKernelBase):
             self._sync(plugin)
             [item] = list(plugin.index.items.values())
             self.assertIs(item.has_cover, False,
-                          '_refresh_covers 与建索引同源：内核 ok+None 不回退 mutagen')
+                          '_refresh_covers 与建索引同源：内核 ok+None 时只接目录封面')
 
     def test_fake_kernel_end_to_end(self) -> None:
         audio = self._write_audio('fake.mp3')

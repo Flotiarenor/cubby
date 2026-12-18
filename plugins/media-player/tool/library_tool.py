@@ -11,6 +11,8 @@
         按插件缓存列出「同名却被拆成多张」的专辑（口径与播放器界面完全一致），
         再按 ALBUM_ARTIST_FIXES / FILE_FIXES 两张表补 ALBUM / ALBUMARTIST / TRACK。
         预演打印将要改写的字段；--apply 写完后回读校验。
+        albums 的读写标签需要可选依赖 mutagen（requirements-dev.txt 声明）；
+        缺失时明确报错，不静默退化成文件名解析。
 
     dups [--apply] [--ignore-content]
         同一目录下「名字只多一对括号后缀」(xxx) 且大小 + MD5 相同的文件视为重复，
@@ -42,7 +44,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib.util
 import json
 import os
 import re
@@ -50,14 +51,10 @@ import shutil
 import sys
 import tempfile
 from collections import defaultdict
-from functools import lru_cache
 from pathlib import Path
 from typing import Any, cast
 
-from mutagen import File as MutagenFile
-
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
-METADATA_PY = PLUGIN_ROOT / 'backend' / 'metadata.py'
 CONFIG_REL = Path('.config') / 'plugins' / 'media-player.json'
 CACHE_REL = Path('.cache') / 'media_index.json'
 
@@ -135,17 +132,55 @@ def _utf8_stdout():
         pass
 
 
-@lru_cache(maxsize=1)
-def metadata_reader():
-    """复用插件的标签读取实现，保证脚本看到的分组与插件一致。"""
-    if not METADATA_PY.is_file():
-        sys.exit(f'找不到插件的标签模块：{METADATA_PY}（插件目录结构变了？）')
-    spec = importlib.util.spec_from_file_location('media_player_tool_metadata', METADATA_PY)
-    if spec is None or spec.loader is None:
-        sys.exit(f'无法为 {METADATA_PY} 创建加载器')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.MetadataReader
+def _mutagen_file() -> Any:
+    """按需导入 mutagen（维护工具的可选依赖）；缺失时给出明确错误。
+
+    Cubby 运行时已不依赖 mutagen；只有 albums 的读标签 / 写标签需要它，
+    声明在 requirements-dev.txt。导入失败不能静默退化成文件名解析。
+    """
+    try:
+        from mutagen import File as MutagenFile
+    except ImportError as exc:
+        raise RuntimeError(
+            '此操作需要 mutagen（读写音频标签）：请安装 requirements-dev.txt 中的 '
+            'mutagen==1.48.1；Cubby 运行时不再依赖 mutagen。') from exc
+    return MutagenFile
+
+
+def _tag_value(tags: Any, key: str) -> str:
+    try:
+        found = tags.get(key) or []
+    except Exception:
+        return ''
+    if isinstance(found, (list, tuple)):
+        return str(found[0]).strip() if found else ''
+    return str(found).strip()
+
+
+def _read_audio_meta(path: Path) -> dict:
+    """维护工具读标签：显式依赖 mutagen，不静默回退文件名解析。"""
+    MutagenFile = _mutagen_file()
+    tags: Any = {}
+    try:
+        audio = MutagenFile(str(path), easy=True)
+        if audio is not None and audio.tags:
+            tags = audio.tags
+    except Exception:
+        tags = {}
+    artist = _tag_value(tags, 'artist')
+    album_artist = _tag_value(tags, 'albumartist') or artist
+    track_text = _tag_value(tags, 'tracknumber').split('/')[0].strip()
+    try:
+        track = int(track_text)
+    except ValueError:
+        track = 0
+    return {
+        'title': _tag_value(tags, 'title') or path.stem,
+        'artist': artist or '未知艺术家',
+        'album': _tag_value(tags, 'album') or path.parent.name,
+        'album_artist': album_artist or '未知艺术家',
+        'track': track,
+    }
 
 
 # ===== 媒体库根目录：读格子铺自己的配置，不靠脚本位置猜 =====
@@ -305,12 +340,12 @@ def walk_files(root: Path) -> list[Path]:
 
 def survey(root: Path) -> dict[str, dict[str, list[Path]]]:
     """按插件规则（专辑 + 专辑艺术家，缺 ALBUMARTIST 回退到 artist）分组。"""
-    reader = metadata_reader()
+    _mutagen_file()
     groups: dict[str, dict[str, list[Path]]] = defaultdict(lambda: defaultdict(list))
     for path in walk_files(root):
         if path.suffix.lower() not in AUDIO_EXTS:
             continue
-        meta = reader.read(path)
+        meta = _read_audio_meta(path)
         album = str(meta.get('album') or '').strip() or path.parent.name
         album_artist = str(meta.get('album_artist') or '').strip() or str(meta.get('artist') or '未知艺术家')
         groups[album][album_artist].append(path)
@@ -319,12 +354,12 @@ def survey(root: Path) -> dict[str, dict[str, list[Path]]]:
 
 def raw_tags(path: Path) -> dict:
     """文件里实际存在的标签值（没有则为空串），用于判断要改哪些字段。"""
+    MutagenFile = _mutagen_file()
     audio = MutagenFile(str(path), easy=True)
     tags = audio.tags if (audio is not None and audio.tags) else {}
     values = {}
     for key in TAG_KEYS:
-        found = tags.get(key) or []
-        values[key] = str(found[0]).strip() if found else ''
+        values[key] = _tag_value(tags, key)
     return values
 
 
@@ -378,6 +413,7 @@ def build_plan(groups: dict[str, dict[str, list[Path]]], root: Path) -> tuple[di
 
 
 def write_tags(path: Path, fields: dict):
+    MutagenFile = _mutagen_file()
     audio = MutagenFile(str(path), easy=True)
     if audio is None:
         raise RuntimeError(f'mutagen 无法解析：{path}')
@@ -388,11 +424,11 @@ def write_tags(path: Path, fields: dict):
 
 def verify(written: dict[Path, dict]) -> list[str]:
     """回读刚写过的文件，确认标签真的落盘、且每张目标专辑只剩一组 album_artist。"""
-    reader = metadata_reader()
+    _mutagen_file()
     bad = []
     by_album: dict[str, set[str]] = defaultdict(set)
     for path, fields in written.items():
-        meta = reader.read(path)
+        meta = _read_audio_meta(path)
         got = {'album': str(meta.get('album') or ''), 'albumartist': str(meta.get('album_artist') or ''),
                'tracknumber': str(meta.get('track') or '')}
         for key, want in fields.items():
@@ -633,11 +669,15 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     root = resolve_library(args.root)
-    if args.command == 'albums':
-        return cmd_albums(root, args.apply, args.list)
-    if args.command == 'dups':
-        return cmd_dups(root['root'], args.apply, args.ignore_content)
-    return cmd_lrc(root['root'], args.apply)
+    try:
+        if args.command == 'albums':
+            return cmd_albums(root, args.apply, args.list)
+        if args.command == 'dups':
+            return cmd_dups(root['root'], args.apply, args.ignore_content)
+        return cmd_lrc(root['root'], args.apply)
+    except RuntimeError as error:
+        print(f'ERROR: {error}', file=sys.stderr)
+        return 1
 
 
 if __name__ == '__main__':

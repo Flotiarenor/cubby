@@ -356,7 +356,9 @@ Linux 在 `python:3.12-slim-bookworm` 容器内装固定 Rust + `tools/build_nat
 - **产物校验**：`tools/check_build_tree.py` 断言必需文件存在、禁止内容不出现
   （含字节码与用户数据目录），并且会**解析产物 exe 里的 PYZ**，确认
   `HIDDEN_IMPORTS` 声明的纯 Python 模块真的打进去了 —— 插件是动态加载的，
-  PyInstaller 找不到时只打一条 warning 就跳过，必须靠这道检查兜住。
+  PyInstaller 找不到时只打一条 warning 就跳过，必须靠这道检查兜住；同时按
+  `PYZ_FORBIDDEN_MODULES` 拒绝禁用模块（S8 移除 mutagen 后清单为 `mutagen`，产物里
+  不允许出现 `mutagen` 及其子模块）。
 - **web-only 启动器也是产物**：`check_build_tree.py` 的 `WEB_ONLY_LAUNCHER` 断言产物根目录里
   有对应平台的启动器（Windows `Cubby-Web.cmd`、Linux `cubby-web.sh`），非 Windows 产物还要求
   `.sh` 带可执行位 —— 打包步骤漏了 `chmod +x` 时用户运行 `./cubby-web.sh` 会报

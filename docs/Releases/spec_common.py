@@ -95,7 +95,6 @@ HIDDEN_IMPORTS = [
     'jinja2.ext',              # Flask 内部依赖
     'markupsafe._native',
     # 插件动态加载的第三方依赖
-    'mutagen',
     'PIL',
     'natsort',
     'chardet',

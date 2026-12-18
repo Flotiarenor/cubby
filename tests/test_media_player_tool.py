@@ -8,8 +8,11 @@
 负载模块用 spec_from_file_location：插件目录名带连字符，不能当包 import。
 """
 
+import contextlib
 import importlib.util
+import io
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -166,6 +169,58 @@ class ResolveLibraryTest(unittest.TestCase):
 class SelfTestFlagTest(unittest.TestCase):
     def test_cli_selftest_passes(self):
         self.assertEqual(0, tool.selftest())
+
+
+@contextlib.contextmanager
+def _without_mutagen():
+    """阻止函数内 `from mutagen import ...`：模拟只装 requirements.txt 的运行时环境。"""
+    saved = {name: module for name, module in list(sys.modules.items())
+             if name == 'mutagen' or name.startswith('mutagen.')}
+    for name in list(saved):
+        del sys.modules[name]
+    sys.modules['mutagen'] = None
+    try:
+        yield
+    finally:
+        sys.modules.pop('mutagen', None)
+        sys.modules.update(saved)
+
+
+class MutagenOptionalTest(_TempTree):
+    def _write_audio(self):
+        path = self.root / 'a.mp3'
+        path.write_bytes(b'not-a-real-mp3')
+        return path
+
+    def test_tool_imports_without_mutagen(self):
+        with _without_mutagen():
+            spec = importlib.util.spec_from_file_location(
+                'media_player_library_tool_no_mutagen', str(TOOL_PATH))
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        self.assertTrue(hasattr(module, 'survey'))
+
+    def test_tag_operations_require_mutagen_with_clear_error(self):
+        audio = self._write_audio()
+        with _without_mutagen():
+            operations = [
+                lambda: tool.survey(self.root),
+                lambda: tool.raw_tags(audio),
+                lambda: tool.write_tags(audio, {'album': 'x'}),
+                lambda: tool.verify({audio: {'album': 'x'}}),
+            ]
+            for operation in operations:
+                with self.assertRaisesRegex(RuntimeError, 'mutagen'):
+                    operation()
+
+    def test_cli_albums_without_mutagen_exits_with_error(self):
+        self._write_audio()
+        out, err = io.StringIO(), io.StringIO()
+        with _without_mutagen(), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = tool.main(['--root', str(self.root), 'albums'])
+        self.assertEqual(code, 1)
+        self.assertIn('mutagen', err.getvalue())
 
 
 if __name__ == '__main__':

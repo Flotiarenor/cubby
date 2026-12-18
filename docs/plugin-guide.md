@@ -569,7 +569,7 @@ video_cache = ThumbCache(root / '.cache' / 'thumbs.db',
 class AudioCoverCache(ThumbCache):
     def _generate(self, src_path):
         try:
-            apic = read_embedded_cover(src_path)   # mutagen APIC 帧 → bytes
+            apic = read_embedded_cover(src_path)   # 读取容器内嵌封面 → bytes（如原生内核 extract_audio_cover）
             return apic, 'image/jpeg'
         except Exception:
             return None

@@ -1,19 +1,16 @@
-"""视频时长探测：原生内核优先，mutagen 回退。
+"""视频时长探测：原生内核优先；无可用内核或无法解析时返回 None。
 
-无法解析的格式（如 mkv）返回 None，索引时长记为 0；播放时前端 <video> 的
-loadedmetadata 提供真实时长（UI 进度条即用），扫描流程不受影响。
-
-路径形态检查先于任何内核调用：非绝对路径、不存在或无法无损编码为 UTF-8 时直接
-返回 None（不触发 mutagen 回退）。内核成功取 `duration`（`null` 记 None）；`unsupported`
-/ `failed` / `unavailable` 或能力表未声明 `duration` 时回退现有 mutagen 实现。
+S8 起不再有 mutagen 回退：内核路径在适配器里先做路径形态检查（非绝对路径、不存在
+或无法无损编码为 UTF-8 时不调用内核），再按能力表声明调用 `probe_video`；内核成功取
+`duration`（`null` 或非数值记 None），其余情况一律返回 None。索引时长记为 0，播放时
+前端 `<video>` 的 loadedmetadata 提供真实时长（UI 进度条即用），扫描流程不受影响。
 """
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any, Optional
 
-#: 内核适配组件：入口 `load_sibling` 注入；未注入时走旧 mutagen 路径。
+#: 内核适配组件：入口 `load_sibling` 注入；未注入时没有内核路径，返回 None。
 _kernel_adapter: Any = None
 
 
@@ -23,49 +20,9 @@ def configure(kernel_adapter: Any) -> None:
     _kernel_adapter = kernel_adapter
 
 
-def _valid_path(file_path: str) -> Optional[Path]:
-    text = str(file_path)
-    if not text or '\x00' in text:
-        return None
-    path = Path(text)
-    if not path.is_absolute():
-        return None
-    try:
-        text.encode('utf-8')
-    except UnicodeEncodeError:
-        return None
-    try:
-        if not path.is_file():
-            return None
-        return path
-    except OSError:
-        return None
-
-
-def _legacy_duration(path: str) -> Optional[float]:
-    try:
-        from mutagen import File as MutagenFile
-        meta = MutagenFile(path)
-        if meta is not None:
-            info = getattr(meta, 'info', None)
-            length = getattr(info, 'length', None) if info else None
-            if length:
-                return float(length)
-    except Exception:
-        pass
-    return None
-
-
 def probe_duration(file_path: str) -> Optional[float]:
-    """返回视频时长（秒）；无法解析时返回 None（播放时前端补真实时长）。"""
+    """返回视频时长（秒）；无法解析或内核不可用时返回 None（播放时前端补真实时长）。"""
     adapter = _kernel_adapter
-    if adapter is not None:
-        result = adapter.video_probe(file_path)
-        if result['mode'] == 'kernel':
-            return result['duration']
-        if result['mode'] == 'reject':
-            return None
-        return _legacy_duration(str(file_path))
-    if _valid_path(file_path) is None:
+    if adapter is None:
         return None
-    return _legacy_duration(str(file_path))
+    return adapter.video_probe(file_path)

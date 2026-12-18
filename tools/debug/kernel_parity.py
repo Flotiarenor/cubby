@@ -1,18 +1,24 @@
-"""媒体解析对拍：原生内核适配路径 vs 旧 mutagen 路径（S4 接入验收 / S8 基线）。
+"""媒体解析对拍：原生内核适配路径 vs 旧 mutagen / 文件名基线（S4 接入验收 / S8 收尾）。
 
 为什么需要它
 ------------
-S4 起 `MetadataReader.read` / `video_meta.probe_duration` 优先走原生内核，失败再回退
-mutagen / 文件名。单测用假内核验证字段形状，但真实媒体上的字段差异只有逐文件对拍
+S4 起 `MetadataReader.read` / `video_meta.probe_duration` 优先走原生内核，失败降级到
+文件名解析 / None。单测用假内核验证字段形状，但真实媒体上的字段差异只有逐文件对拍
 才能看见：内核的能力表声明、默认值映射与封面来源规则是否真的和旧路径一致？本脚本
 只读地遍历样本目录，比较**适配后**的：
 
 - `MetadataReader.read` 字段（title / artist / album / album_artist / track / duration）；
 - 由 `scanner._audio_album_key` 推导的 album_key 与 `MediaAlbum.artist` 的值；
 - `has_cover`（目录封面 + 内嵌封面，来源规则见设计稿 2.5）；
-- 视频时长（`video_meta.probe_duration`，内核 vs mutagen）。
+- 视频时长（`video_meta.probe_duration`，内核 vs 旧基线）。
 
-差异分两类：预期差异（白名单，如视频/音频时长精度、内核按规范读到 mutagen 缺失的标签、
+S8 起运行时不再依赖 mutagen，脚本因此有两种基线：
+- 维护环境装了 mutagen（requirements-dev.txt）时，旧 mutagen 路径作为基线参与对比，
+  用于复跑 S4 基线；
+- 没有 mutagen 时自动降级到文件名基线（音频 `_read_by_filename`、视频无旧时长），
+  脚本仍可运行，`--selfcheck` 也不依赖 mutagen。
+
+差异分两类：预期差异（白名单，如视频/音频时长精度、内核按规范读到旧基线缺失的标签、
 封面选择顺序、`too_large` 超大封面、S5 接入原生帧后的格式级回退）只记录不改变退出码；
 其余为意外差异，退出码 1。
 
@@ -64,9 +70,98 @@ EXPECTED_CATEGORIES = {
 
 _SOURCE_LABELS = {
     'kernel': '内核成功',
-    'mutagen': '回退 mutagen',
-    'filename': '回退文件名',
+    'filename': '降级文件名',
 }
+
+
+def _mutagen_file() -> Any:
+    """维护环境（requirements-dev.txt）可选使用 mutagen 做旧基线；运行时环境没有也能跑。"""
+    try:
+        from mutagen import File as MutagenFile
+    except ImportError:
+        return None
+    return MutagenFile
+
+
+def _first_tag(tags: Any, keys: tuple) -> Optional[str]:
+    try:
+        for key in keys:
+            value = tags.get(key)
+            if value:
+                if isinstance(value, (list, tuple)):
+                    return str(value[0]) if value else None
+                return str(value)
+    except Exception:
+        return None
+    return None
+
+
+def _legacy_read_audio(path: Path, metadata: Any, mutagen_file: Any) -> tuple:
+    """旧基线音频读法：有 mutagen 用 easy 标签 + 时长，没有则降级文件名解析。"""
+    if mutagen_file is None:
+        return metadata.MetadataReader._read_by_filename(path), 'filename'
+    title = artist = album = album_artist = None
+    track = 0
+    length = 0
+    try:
+        audio = mutagen_file(str(path), easy=True)
+        if audio is not None:
+            info = getattr(audio, 'info', None)
+            if info is not None:
+                length = int(getattr(info, 'length', 0) or 0)
+            tags = getattr(audio, 'tags', None)
+            if tags:
+                title = _first_tag(tags, ('title',))
+                artist = _first_tag(tags, ('artist',))
+                album = _first_tag(tags, ('album',))
+                album_artist = _first_tag(tags, ('albumartist',)) or artist
+                track = metadata.MetadataReader._parse_track(
+                    _first_tag(tags, ('tracknumber',)) or '0')
+    except Exception:
+        pass
+    return {
+        'title': str(title) if title else path.stem,
+        'artist': str(artist) if artist else '未知艺术家',
+        'album': str(album) if album else path.parent.name,
+        'album_artist': str(album_artist) if album_artist else (str(artist) if artist else '未知艺术家'),
+        'track': track,
+        'duration': length,
+    }, 'mutagen'
+
+
+def _legacy_has_embedded_cover(path: Path, mutagen_file: Any) -> bool:
+    """旧基线内嵌封面存在性（仅维护环境有 mutagen 时可用）。"""
+    if mutagen_file is None:
+        return False
+    suffix = path.suffix.lower()
+    try:
+        if suffix == '.mp3':
+            from mutagen.id3 import APIC, ID3
+            return any(isinstance(tag, APIC) for tag in ID3(str(path)).values())
+        if suffix == '.flac':
+            from mutagen.flac import FLAC
+            return bool(FLAC(str(path)).pictures)
+        if suffix in ('.m4a', '.mp4', '.aac'):
+            from mutagen.mp4 import MP4
+            tags = MP4(str(path)).tags
+            return bool(tags is not None and tags.get('covr'))
+    except Exception:
+        return False
+    return False
+
+
+def _legacy_video_duration(path: Path, mutagen_file: Any) -> Optional[float]:
+    if mutagen_file is None:
+        return None
+    try:
+        audio = mutagen_file(str(path))
+        info = getattr(audio, 'info', None) if audio is not None else None
+        length = getattr(info, 'length', None) if info is not None else None
+        if length:
+            return float(length)
+    except Exception:
+        pass
+    return None
 
 
 def _load_module(path: Path, name: str) -> ModuleType:
@@ -145,10 +240,11 @@ def _compare_audio(path: Path, modules: Dict[str, Any]) -> Dict[str, Any]:
         else metadata.MetadataReader.has_embedded_cover(path))
 
     metadata.configure(None)
+    mutagen_file = _mutagen_file()
     started = time.perf_counter()
-    legacy = metadata.MetadataReader.read(path)
+    legacy, legacy_mode = _legacy_read_audio(path, metadata, mutagen_file)
     legacy_seconds = time.perf_counter() - started
-    legacy_has = bool(folder_cover) or metadata.MetadataReader.has_embedded_cover(path)
+    legacy_has = bool(folder_cover) or _legacy_has_embedded_cover(path, mutagen_file)
     metadata.configure(adapter)
 
     diffs: List[Dict[str, Any]] = []
@@ -201,6 +297,7 @@ def _compare_audio(path: Path, modules: Dict[str, Any]) -> Dict[str, Any]:
         'kind': 'audio',
         'path': path,
         'parse_source': diagnosis.get('parse_source'),
+        'legacy_mode': legacy_mode,
         'kernel_available': bool(diagnosis.get('kernel_available')),
         'kernel_outcome': diagnosis.get('kernel_outcome'),
         'kernel_error': diagnosis.get('kernel_error'),
@@ -220,8 +317,9 @@ def _compare_video(path: Path, modules: Dict[str, Any]) -> Dict[str, Any]:
     adapted = video_meta.probe_duration(str(path))
     adapted_seconds = time.perf_counter() - started
     video_meta.configure(None)
+    mutagen_file = _mutagen_file()
     started = time.perf_counter()
-    legacy = video_meta.probe_duration(str(path))
+    legacy = _legacy_video_duration(path, mutagen_file)
     legacy_seconds = time.perf_counter() - started
     video_meta.configure(adapter)
     diffs: List[Dict[str, Any]] = []
@@ -235,6 +333,7 @@ def _compare_video(path: Path, modules: Dict[str, Any]) -> Dict[str, Any]:
         'kind': 'video',
         'path': path,
         'parse_source': None,
+        'legacy_mode': 'mutagen' if mutagen_file is not None else 'filename',
         'kernel_available': None,
         'kernel_outcome': None,
         'kernel_error': None,
@@ -262,7 +361,8 @@ def compare_samples(samples_dir: Path, modules: Dict[str, Any], audio_exts: Any,
 def _print_report(reports: List[Dict[str, Any]]) -> Dict[str, int]:
     expected = 0
     unexpected = 0
-    counts = {'kernel': 0, 'mutagen': 0, 'filename': 0}
+    counts = {'kernel': 0, 'filename': 0}
+    legacy_modes = sorted({str(report.get('legacy_mode') or 'filename') for report in reports})
     for report in reports:
         source = report['parse_source'] or 'n/a'
         if source in counts:
@@ -290,7 +390,7 @@ def _print_report(reports: List[Dict[str, Any]]) -> Dict[str, int]:
     total_legacy = sum(report['legacy_seconds'] for report in reports)
     print(
         f'SUMMARY files={len(reports)} sources={{kernel:{counts["kernel"]}, '
-        f'mutagen:{counts["mutagen"]}, filename:{counts["filename"]}}} '
+        f'filename:{counts["filename"]}}} legacy={",".join(legacy_modes)} '
         f'expected_diffs={expected} unexpected_diffs={unexpected} '
         f'adapted_seconds={total_adapted:.4f} legacy_seconds={total_legacy:.4f}')
     return {'expected': expected, 'unexpected': unexpected, 'files': len(reports)}
@@ -328,8 +428,10 @@ def _selfcheck() -> int:
                     failures.append(f'音频字段 {field} 形状不符: {adapted.get(field)!r}')
             if not isinstance(adapted.get('track'), int) or not isinstance(adapted.get('duration'), int):
                 failures.append(f'音频 track/duration 应为整数: {adapted!r}')
-            if audio['parse_source'] not in ('kernel', 'mutagen', 'filename'):
+            if audio['parse_source'] not in ('kernel', 'filename'):
                 failures.append(f'parse_source 非法: {audio["parse_source"]!r}')
+            if audio.get('legacy_mode') not in ('mutagen', 'filename'):
+                failures.append(f'legacy_mode 非法: {audio.get("legacy_mode")!r}')
             if not isinstance(audio['kernel_available'], bool):
                 failures.append('kernel_available 应为布尔')
             if audio['kernel_outcome'] not in (None, 'ok', 'unsupported', 'failed', 'unavailable'):
@@ -357,7 +459,7 @@ def _selfcheck() -> int:
 
 def _parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description='逐文件对拍 media-player 的内核适配路径与旧 mutagen 路径')
+        description='逐文件对拍 media-player 的内核适配路径与旧 mutagen / 文件名基线')
     parser.add_argument('samples', nargs='?', help='样本目录（示例 D:\\媒体库\\样本）')
     parser.add_argument('--selfcheck', action='store_true',
                         help='在临时目录用合成最小容器验证字段形状，无需真实样本')

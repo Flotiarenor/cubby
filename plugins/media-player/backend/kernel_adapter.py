@@ -1,9 +1,10 @@
-"""原生内核适配：路径形态检查、能力表判定、结果映射与回退信号。
+"""原生内核适配：路径形态检查、能力表判定、结果映射与内核结论。
 
 为什么单独一个组件：`metadata.py` 接入内核分支后会越过单文件 400 行上限；按设计把
 「内核结果适配与默认值映射」拆成非入口组件，由入口 `load_sibling` 注入到 `metadata`
-与 `video_meta`（组件之间不互相 import）。未注入时两者按旧路径回退，因此
-`plugins/media-player/tool/library_tool.py` 在不带 `shell/` 的环境里仍能加载 `metadata.py`。
+与 `video_meta`（组件之间不互相 import）。S8 起不再有 mutagen 回退：内核不可用、
+未声明格式或解析失败时，调用方按降级路径处理（音频走文件名解析、内嵌封面只接目录
+封面、视频时长返回 None）。
 
 所有对 `shell.backend.media_kernel` 的 import 都是函数内完整点分路径并包在
 `try/except ImportError` 中；导入失败按内核不可用处理。本模块不写盘，也不缓存解析来源。
@@ -24,7 +25,7 @@ def prepare_path(file_path: Any) -> Optional[Path]:
     """路径形态检查；通过时返回 `resolve()` 后的绝对路径，否则返回 None。
 
     非绝对路径、空、含 NUL、无法无损编码为 UTF-8 或文件不存在都不进入内核（先于任何
-    `media_kernel` 调用），由调用方直接走旧回退。
+    `media_kernel` 调用），由调用方直接走降级路径。
     """
     try:
         text = str(file_path)
@@ -110,11 +111,12 @@ def _map_audio(raw: Dict[str, Any], file_path: Path) -> Dict[str, Any]:
 
 
 def audio_parse(file_path: Any) -> Dict[str, Any]:
-    """尝试内核音频解析；返回结果、原始字段、诊断与回退所需信号。
+    """尝试内核音频解析；返回结果、原始字段、诊断与降级信号。
 
     `result` 非 None 表示内核成功并已补默认值；`raw` 是内核原始结果（诊断用）；
     `outcome` / `error` 是本次内核路径的状态与错误码；`cover_rule` 表示内嵌封面结论
-    以内核为准（parse_audio 已调用但失败，且扩展名在 `parsers.embedded_cover` 中）。
+    以内核为准（parse_audio 已调用但失败，且扩展名在 `parsers.embedded_cover` 中）；
+    `cover_listed` 表示扩展名在 `parsers.embedded_cover` 中。
     """
     info: Dict[str, Any] = {
         'result': None,
@@ -123,6 +125,7 @@ def audio_parse(file_path: Any) -> Dict[str, Any]:
         'outcome': None,
         'error': None,
         'cover_rule': False,
+        'cover_listed': False,
     }
     kernel_path = prepare_path(file_path)
     if kernel_path is None:
@@ -137,6 +140,7 @@ def audio_parse(file_path: Any) -> Dict[str, Any]:
     info['available'] = True
     suffix = kernel_path.suffix.lower()
     listed = _cover_listed(caps, suffix)
+    info['cover_listed'] = listed
     if not _declares(caps, 'audio', suffix, AUDIO_FIELDS):
         info['outcome'] = 'unsupported'
         info['error'] = 'unsupported_format'
@@ -161,63 +165,64 @@ def audio_parse(file_path: Any) -> Dict[str, Any]:
         info['result'] = _map_audio(outcome.value, kernel_path)
         return info
     if listed and outcome.status in ('failed', 'unsupported'):
-        # 内核可用、扩展名在 parsers.embedded_cover：内嵌封面以内核为准，不再回退 mutagen。
+        # 内核可用、扩展名在 parsers.embedded_cover：内嵌封面以内核为准。
         info['cover_rule'] = True
     return info
 
 
-def cover_info(file_path: Any) -> Dict[str, Any]:
-    """内嵌封面来源判定：`mode=kernel` 时 `data` 为字节或 None（无内嵌封面）。"""
-    info: Dict[str, Any] = {'mode': 'fallback', 'data': None}
+def extract_cover(file_path: Any) -> Optional[bytes]:
+    """内核内嵌封面字节；不可用、未列入 `embedded_cover`、失败或无封面返回 None。"""
     kernel_path = prepare_path(file_path)
     if kernel_path is None:
-        return info
+        return None
     caps, _, _ = _capabilities()
     if caps is None or not _cover_listed(caps, kernel_path.suffix.lower()):
-        return info
+        return None
     try:
         from shell.backend.media_kernel import extract_audio_cover
     except ImportError:
-        return info
+        return None
     try:
         outcome = extract_audio_cover(kernel_path)
     except Exception:
-        return info
-    if outcome.status == 'ok':
-        value = outcome.value if isinstance(outcome.value, dict) else None
-        data = value.get('data') if value else None
-        info['mode'] = 'kernel'
-        info['data'] = data if isinstance(data, bytes) else None
-        return info
-    if outcome.status in ('failed', 'unsupported'):
-        info['mode'] = 'kernel'
-    return info
+        return None
+    if outcome.status == 'ok' and isinstance(outcome.value, dict):
+        data = outcome.value.get('data')
+        if isinstance(data, bytes) and data:
+            return data
+    return None
 
 
-def video_probe(file_path: Any) -> Dict[str, Any]:
-    """视频时长探测：`mode=reject` 表示路径不合法（直接 None，不回退 mutagen）。"""
-    info: Dict[str, Any] = {'mode': 'reject', 'duration': None}
+def has_embedded_cover(file_path: Any) -> bool:
+    """内核 `parse_audio.has_cover`；内核不可用、未列入 `embedded_cover` 或解析失败为 False。"""
+    info = audio_parse(file_path)
+    if not info['cover_listed']:
+        return False
+    result = info['result']
+    if isinstance(result, dict):
+        return bool(result.get('has_cover'))
+    return False
+
+
+def video_probe(file_path: Any) -> Optional[float]:
+    """视频时长；路径形态检查先于内核，内核不可用/未声明/失败返回 None。"""
     kernel_path = prepare_path(file_path)
     if kernel_path is None:
-        return info
-    info['mode'] = 'fallback'
+        return None
     caps, _, _ = _capabilities()
     if caps is None or not _declares(
             caps, 'video', kernel_path.suffix.lower(), (VIDEO_DURATION_FIELD,)):
-        return info
+        return None
     try:
         from shell.backend.media_kernel import probe_video
     except ImportError:
-        return info
+        return None
     try:
         outcome = probe_video(kernel_path)
     except Exception:
-        return info
-    if outcome.status == 'ok':
-        value = outcome.value if isinstance(outcome.value, dict) else None
-        duration = value.get('duration') if value else None
-        info['mode'] = 'kernel'
+        return None
+    if outcome.status == 'ok' and isinstance(outcome.value, dict):
+        duration = outcome.value.get('duration')
         if isinstance(duration, (int, float)) and not isinstance(duration, bool):
-            info['duration'] = float(duration)
-        return info
-    return info
+            return float(duration)
+    return None

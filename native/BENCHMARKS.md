@@ -99,10 +99,16 @@
 
 ## S8 对拍、基准与移除 mutagen
 
-待填：由 `tools/debug/kernel_bench.py` 生成、S8 汇总。
+以下为 2026-12-18 在本机 Windows 11（x64 release 构建，ffmpeg N-124111，`--rounds 3`）用
+`tools/debug/kernel_bench.py` 对 6 个 ffmpeg 生成样本的实测；样本放系统临时目录、不入仓库。
+`kernel_bench` 的 Markdown / JSON 输出与每文件明细可复跑产生。Linux 侧数据引用
+[README.md](README.md) 的「Linux 平台解码器（S6）」一次性实测记录，本次未在 WSL 重跑 Linux 基准。
 
-- 样本库规模与格式分布、解析每文件耗时、抽帧成功率与耗时、内核进程基线内存与峰值、
-  首次启动与冷启动耗时、回退链耗时、与 ffmpeg 通道的对比：
-- 负载上限与失败样本结果（含 16 MiB 封面、超大分辨率、损坏文件）：
-- 选定默认路径的依据：
-- 移除 mutagen 后的最终对拍基线与降级模式说明：
+- 样本库规模与格式分布、解析每文件耗时、抽帧成功率与耗时、内核进程基线内存与峰值、首次启动与冷启动耗时、回退链耗时、与 ffmpeg 通道的对比：样本 6 个——`song.mp3` / `song.flac` / `song.m4a`（1.0 秒正弦波 + title/artist/album/track 标签）、`clip.mp4` / `clip.mkv`（1.2 秒 320×240 H.264 + AAC）、`broken.mp4`（损坏文件）。格式分布 `{.mp3:1, .flac:1, .m4a:1, .mp4:2, .mkv:1}`。
+  - 音频解析（内核适配路径，中位数）：`song.mp3` 0.698 ms、`song.flac` 0.683 ms、`song.m4a` 0.630 ms，全部 `kernel/ok`，字段与文件名基线相比读出 title/artist/album/album_artist/duration（mp3 另有 track）；同一批的文件名降级基线为 0.002–0.003 ms（仅按路径与文件名拼默认值，不读标签）。内核冷启动（fresh `KernelProcess.start()` 握手）93.864 ms；插件首次 `media_kernel.capabilities()` 28.869 ms（进程启动有系统缓存差异，两次读数分别来自独立冷探针与插件单例）。内存：启动后 `WorkingSet64` 9.6 MiB / `PeakWorkingSet64` 9.6 MiB；解析与抽帧负载后 45.0 MiB / 峰值 53.9 MiB（Windows `Get-Process`）。内核能力表 `ok`，解码器 `media_foundation`（`.mp4/.mov/.wmv/.avi`）与 `shell_thumbnail`（`.mp4/.mov/.wmv/.avi/.mkv/.webm`）。
+  - 视频抽帧（中位数）：`clip.mp4` 时长 1.2 s，内核 `media_foundation` 成功 28.417 ms；ffmpeg 通道成功 52.710 ms；`scanner.cover_generator` 回退链成功 26.089 ms。`clip.mkv` 时长 1.223 s，内核 `shell_thumbnail` 成功 8.903 ms；ffmpeg 成功 54.068 ms；回退链成功 8.320 ms。`broken.mp4` 时长 None，内核抽帧失败 42.920 ms；ffmpeg 失败 165.994 ms；回退链失败 153.298 ms（失败不写缓存）。真实视频（`clip.*`）成功率 2/2；含损坏样本的整体抽帧成功率 2/3。
+  - 口径差异：与 S5 一致，内核 `extract_frame` 是整次调用 30 秒总预算、单 seek 10 秒上限，ffmpeg 通道 `FRAME_TIMEOUT = 30` 是每个 seek 各 30 秒（时长未知最多 3 个 seek、最坏 90 秒）；本轮小样本未触发超时。Linux 的 GStreamer 解码器（`gstreamer`）每次进程启动首次探测约 0.74 秒（含完整插件扫描，见 [README.md](README.md) 的 S6 段），WSL Ubuntu 22.04 + GStreamer 1.20.3 实测真实 H.264 640×360 `seek=1.0` 可出帧、容器列表按已装解复用器裁剪、无 GStreamer 时 `decoders.video_frame=[]` 且 `decoder_unavailable`；Linux 口径与 Windows 相同，内核库不静态链接 GStreamer（`NEEDED` 只有 `libc` / `libgcc`），本次未单独测 Linux 内存。
+- 负载上限与失败样本结果（含 16 MiB 封面、超大分辨率、损坏文件）：本轮实测了损坏文件 `broken.mp4`（内核抽帧、ffmpeg 与回退链均失败且不写缓存，解析时均以失败结果记录）；16 MiB 超大封面与超 8192 像素分辨率样本本轮未重新构造，沿用 S4/S5 的白名单与单元测试口径（`too_large_cover` 与内核 8192 像素限制），不将未测项记为通过。
+- 选定默认路径的依据：音频标签/内嵌封面/视频时长以内核成功结果为准，内核不可用或解析失败时音频降级文件名、内嵌封面只接目录封面、视频时长返回 None；视频封面顺序为目录封面 → 平台解码器（Windows Media Foundation / Shell 缩略图，Linux GStreamer）→ ffmpeg 可选通道 → 前端 canvas 兜底。运行时已无 mutagen 回退；它只在维护工具（`plugins/media-player/tool/library_tool.py` 的 `albums` 读写标签）里作为 `requirements-dev.txt` 的可选依赖按需导入。
+- 移除 mutagen 后的最终对拍基线与降级模式说明：`tools/debug/kernel_parity.py` 在维护环境（有 mutagen）用旧 mutagen 路径作基线、无 mutagen 时自动降级为文件名基线。对上述 6 个样本（有 mutagen）运行：`files=6, sources={kernel:3, filename:0}, legacy=mutagen, expected_diffs=2, unexpected_diffs=0`（两条均为视频时长精度：`clip.mp4` 1.2 vs 1.2232、`clip.mkv` 1.223 vs None；音频字段零差异），退出码 0；在 `mutagen` 导入被阻止的环境下 `--selfcheck` 仍通过（`sources={kernel:0, filename:1}, legacy=filename`，字段形状与差异分类无意外），`tools/plugin_ci.py --plugin media-player` 运行 154 条测试全部通过。S8 的最终验证以无 mutagen 的运行时测试、产物 PYZ 禁用模块断言与真实产物直跑为准（见下条）。
+- S8 去除 mutagen 的验证记录：`requirements.txt` 与 `HIDDEN_IMPORTS` 已删除 `mutagen`，`requirements-dev.txt` 声明 `mutagen==1.48.1` 供维护工具使用；`licenses/python` 已移除 mutagen 许可文本；`tools/check_build_tree.py` 的 `PYZ_FORBIDDEN_MODULES = ('mutagen',)` 在真实构建产物上通过（产物 PYZ 不含 `mutagen`）。真实 PyInstaller 产物（`docs/Releases/Cubby`）共 683 个文件、65.5 MB、93 个许可文件，经 `check_build_tree.py --expect-exe Cubby.exe` 校验通过；产物内 `native/bin/windows-x86_64/cubby-kernel.exe` 经 `kernel_session.py --bin ... --samples <临时目录>` 直跑通过（退出码 0，合成样本抽帧为 `frame_unavailable`、解析/封面/并发/cancel/shutdown 全通过）。无 mutagen 环境验证用 `PYTHONPATH` 指向临时 `mutagen.py`（导入即抛 `ImportError`）并把 `CUBBY_NATIVE_KERNEL=off`：media-player 的 metadata_kernel / tool / frame_kernel 测试退出码 0，`tools/plugin_ci.py --plugin media-player` 运行 154 条全部通过，`kernel_parity.py --selfcheck` 以 `legacy=filename` 通过。

@@ -10,6 +10,11 @@
 
 -r requirements.txt
 
+# --- media-player 维护工具（albums 读写标签）---
+# 运行时（Cubby 本体与插件）不依赖 mutagen；只有
+# plugins/media-player/tool/library_tool.py 的 albums 在函数内按需导入它。
+mutagen==1.48.1
+
 # --- 静态检查 ---
 ruff==0.17.7
 pyright==1.1.414
