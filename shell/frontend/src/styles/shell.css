@@ -125,6 +125,59 @@ html, body {
   position: relative;
 }
 
+/* ===== Android 原生壳模式（仅手机 WebView 注入标记后启用） =====
+   Kotlin 绘制一级导航、插件标题/工具动作和插件内导航；Vue 只把内容区交给
+   现有 iframe / NativePanel。路由、keepAlive、消息与状态仍全部在这里。 */
+.app-shell.native-shell {
+  display: block;
+  width: 100%;
+  /* 与桌面壳同样锚定真实视口；父级 #app 没有显式高度，写 100% 会缩成内容高度。 */
+  height: 100vh;
+  height: 100dvh;
+  /* 原生壳调整网页缩放时，内容布局视口会变矮，按倒数补回物理可用高度。 */
+  height: calc(100dvh * var(--native-content-inverse, 1));
+}
+.native-shell > .nav-sidebar { display: none; }
+.native-shell > .main-view {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.native-shell .plugin-page { display: block; }
+.native-shell .plugin-chrome-sidebar,
+.native-shell .plugin-toolbar,
+.native-shell .plugin-actions-measure { display: none !important; }
+.native-shell .plugin-main { width: 100%; height: 100%; }
+.native-shell .plugin-content { width: 100%; height: 100%; }
+.native-shell .loading { height: 100%; }
+
+/* 设置页在原生壳内仍是 Web 内容，但手机宽度下分类改为顶部横向滑动栏。 */
+.native-shell .settings-page { flex-direction: column; }
+.native-shell .settings-nav {
+  width: 100%;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-right: 0;
+  border-bottom: 1px solid var(--border);
+  box-sizing: border-box;
+}
+.native-shell .settings-nav-title { display: none; }
+.native-shell .settings-nav-item {
+  width: auto;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  margin: 0;
+}
+.native-shell .settings-main {
+  padding: 16px;
+}
+.native-shell .settings-panel { max-width: none; }
+
 /* ===== 设置页：背景图库 =====
    图片列表用缩略网格而不是文件名下拉：背景图是"看图选"的，
    文件名（IMG_20240103.jpg）在这里提供不了任何判断依据。

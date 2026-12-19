@@ -1,0 +1,147 @@
+"""First embedded-Python probe for the Android host.
+
+The real entrypoint will load the writable workspace. This module only proves
+the interpreter, native wheels and a loopback Flask server run inside the app.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import platform
+import runpy
+import sys
+import threading
+import time
+import traceback
+import urllib.request
+from pathlib import Path
+
+_server = None
+_backend_lock = threading.Lock()
+_backend: dict[str, str] = {"state": "idle", "url": "", "error": ""}
+
+
+def environment() -> str:
+    return json.dumps(
+        {
+            "python": sys.version,
+            "implementation": platform.python_implementation(),
+            "machine": platform.machine(),
+            "prefix": sys.prefix,
+            "executable": sys.executable,
+            "home": os.environ.get("HOME", ""),
+            "cwd": os.getcwd(),
+        },
+        ensure_ascii=False,
+    )
+
+
+def start_hello(port: int = 18082) -> str:
+    global _server
+    if _server is not None:
+        return "already-started"
+
+    from flask import Flask
+    from werkzeug.serving import make_server
+
+    app = Flask("cubby_android_probe")
+
+    @app.get("/")
+    def index() -> str:
+        return (
+            "<!doctype html><meta charset='utf-8'>"
+            "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+            "<body style='font-family:sans-serif;padding:24px'>"
+            "<h1>Embedded Python is running</h1>"
+            f"<pre>{sys.version}</pre>"
+            "</body>"
+        )
+
+    @app.get("/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok", "python": platform.python_version()}
+
+    _server = make_server("127.0.0.1", port, app, threaded=True)
+    thread = threading.Thread(target=_server.serve_forever, name="cubby-embedded", daemon=True)
+    thread.start()
+    return f"http://127.0.0.1:{port}/"
+
+
+def _write_initial_config(home: Path, port: int) -> None:
+    config_dir = home / ".config"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    target = config_dir / "app.json"
+    if target.exists():
+        return
+    payload = {
+        "server": {"host": "127.0.0.1", "port": port, "trusted_hosts": []},
+        "directories": {"data_root": str((home / "data").resolve())},
+    }
+    target.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _run_external_backend(workspace: Path, entry: Path) -> None:
+    try:
+        runpy.run_path(str(entry), run_name="__main__")
+        with _backend_lock:
+            if _backend["state"] == "starting":
+                _backend.update(state="stopped", error="main.py 已退出")
+    except BaseException:
+        detail = traceback.format_exc()
+        with _backend_lock:
+            _backend.update(state="failed", error=detail)
+        sys.stderr.write(detail)
+
+
+def start_backend(workspace: str, home: str, port: int, timeout: float = 45.0) -> str:
+    """从手机可写目录加载现有 main.py；返回可诊断的 JSON 状态。"""
+    workspace_path = Path(workspace).resolve()
+    home_path = Path(home).resolve()
+    entry = workspace_path / "main.py"
+    if not workspace_path.is_dir():
+        return json.dumps({"state": "failed", "url": "", "error": f"工作区不存在: {workspace}"}, ensure_ascii=False)
+    if not entry.is_file():
+        return json.dumps({"state": "failed", "url": "", "error": f"缺少入口: {entry}"}, ensure_ascii=False)
+
+    with _backend_lock:
+        if _backend["state"] == "starting":
+            return json.dumps(_backend, ensure_ascii=False)
+        home_path.mkdir(parents=True, exist_ok=True)
+        _write_initial_config(home_path, port)
+        os.environ["CUBBY_HOME"] = str(home_path)
+        os.environ["CUBBY_NATIVE_KERNEL"] = "off"
+        os.environ["PYTHONUNBUFFERED"] = "1"
+        sys.dont_write_bytecode = True
+        if str(workspace_path) not in sys.path:
+            sys.path.insert(0, str(workspace_path))
+        os.chdir(workspace_path)
+        sys.argv = [str(entry), "--web-only"]
+        url = f"http://127.0.0.1:{port}/"
+        _backend.update(state="starting", url=url, error="")
+        threading.Thread(
+            target=_run_external_backend,
+            args=(workspace_path, entry),
+            name="cubby-backend",
+            daemon=True,
+        ).start()
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        with _backend_lock:
+            snapshot = dict(_backend)
+        if snapshot["state"] == "failed":
+            return json.dumps(snapshot, ensure_ascii=False)
+        try:
+            with urllib.request.urlopen(url + "health", timeout=1) as response:
+                if response.status == 200:
+                    snapshot.update(state="ready")
+                    with _backend_lock:
+                        _backend.update(state="ready")
+                    return json.dumps(snapshot, ensure_ascii=False)
+        except Exception:
+            pass
+        time.sleep(0.25)
+    snapshot = dict(_backend)
+    snapshot.update(state="timeout", error=snapshot["error"] or f"等待 {url}health 超过 {timeout:g} 秒")
+    return json.dumps(snapshot, ensure_ascii=False)

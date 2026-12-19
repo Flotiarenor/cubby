@@ -33,6 +33,14 @@ import { isPluginPageUrl } from './core/plugin-url'
 import { isValidVarName, isValidVarValue, setAppearanceVar } from './core/appearance'
 import { flushShellPrefs, onShellPrefsChanged, pluginAlpha, setPluginAlpha, setShellPrefsNotifier, shellPrefs } from './core/shell-prefs'
 import { getGlass } from './core/background'
+import {
+  applyNativeContentZoom,
+  createNativeShellState,
+  isNativeShell,
+  onNativeShellIntent,
+  postNativeShell,
+  type NativeShellIntent,
+} from './core/native-shell'
 
 const router = useRouter()
 const route = useRoute()
@@ -40,6 +48,7 @@ const bridge = useBridge()
 const isReady = ref(false)
 const error = ref('')
 const navHidden = ref(false)
+const nativeShell = isNativeShell()
 
 const visitedPlugins = reactive<Record<string, boolean>>({})
 const activePlugin = ref<string | null>(null)
@@ -103,7 +112,88 @@ const currentPlugin = computed(() => route.meta.pluginName as string || '')
 const isSettings = computed(() => route.path === '/settings')
 const isStatus = computed(() => route.path === '/status')
 
+const nativeState = computed(() => createNativeShellState({
+  ready: isReady.value,
+  error: error.value,
+  path: route.path,
+  plugins: plugins.value,
+  activePlugin: activePlugin.value,
+  views: chromeViews,
+  states: chromeStates,
+  openDrawerOnLaunch: shellPrefs().startup.openDrawerOnLaunch === true,
+}))
+
+function handleNativeIntent(intent: NativeShellIntent): void {
+  if (!nativeShell) return
+  if (intent.intent === 'back') {
+    postNativeShell({ type: 'backResult', handled: handleNativeBack() })
+    return
+  }
+  if (intent.intent === 'selectRoute' && typeof intent.route === 'string'
+      && intent.route.startsWith('/')) {
+    router.push(intent.route).catch(() => {})
+    return
+  }
+  const plugin = typeof intent.plugin === 'string' ? intent.plugin : activePlugin.value
+  if (!plugin) return
+  if (intent.intent === 'selectView' && typeof intent.view === 'string') {
+    if (plugin === activePlugin.value) onChromeView(plugin, intent.view)
+    return
+  }
+  if (intent.intent === 'runAction' && typeof intent.action === 'string') {
+    if (plugin === activePlugin.value) onChromeAction(plugin, intent.action, intent.payload)
+  }
+}
+
+/** 系统返回优先收起原生之上的网页状态，再把历史返回交还给 Vue Router。 */
+function handleNativeBack(): boolean {
+  if (settingsPanel.value) {
+    settingsPanel.value = null
+    return true
+  }
+  if (nativePanel.value) {
+    nativePanel.value = null
+    return true
+  }
+  const name = activePlugin.value
+  if (name) {
+    const spec = plugins.value.find(plugin => plugin.name === name)?.chrome
+    const patch = chromeStates[name]?.actions?.back
+    const hasBackAction = !!spec?.toolbar?.some(action => action.id === 'back')
+    if (hasBackAction && patch?.visible !== false && patch?.disabled !== true) {
+      onChromeAction(name, 'back')
+      return true
+    }
+    try {
+      const doc = frameRefs.get(name)?.contentDocument
+      if (doc) {
+        const event = new KeyboardEvent('keydown', {
+          key: 'Escape', code: 'Escape', bubbles: true, cancelable: true,
+        })
+        // 现有共享弹窗、灯箱和漫画阅读器都在 Esc 上 preventDefault；
+        // 返回值表示事件是否仍未被处理。后续插件可用同一约定接入返回。
+        if (!doc.dispatchEvent(event)) return true
+      }
+    } catch {
+      // 无法访问内容文档时继续按路由历史处理。
+    }
+  }
+  const back = (window.history.state as { back?: unknown } | null)?.back
+  if (typeof back === 'string' && back.length > 0) {
+    router.back()
+    return true
+  }
+  return false
+}
+
+watch(nativeState, (state) => {
+  if (nativeShell) postNativeShell({ type: 'state', state })
+}, { immediate: true })
+
+let disposeNativeIntent: () => void = () => {}
+
 function onFrameLoad(e: Event, name: string) {
+  applyNativeContentZoom(e.target as HTMLIFrameElement)
   try {
     const doc = (e.target as HTMLIFrameElement).contentDocument
     const code = doc?.documentElement.getAttribute('data-status-page')
@@ -551,6 +641,10 @@ onMounted(async () => {
   window.addEventListener('cubby:api-error', onApiError)
   window.addEventListener('message', onSetVarMessage)
   window.addEventListener('message', onPluginChromeMessage)
+  if (nativeShell) {
+    disposeNativeIntent = onNativeShellIntent(handleNativeIntent)
+    postNativeShell({ type: 'state', state: nativeState.value })
+  }
   window.addEventListener('message', onNativeMessage)
   window.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('beforeunload', onPageHide)
@@ -563,6 +657,8 @@ onUnmounted(() => {
   window.removeEventListener('cubby:api-error', onApiError)
   window.removeEventListener('message', onSetVarMessage)
   window.removeEventListener('message', onPluginChromeMessage)
+  disposeNativeIntent()
+  disposeNativeIntent = () => {}
   window.removeEventListener('message', onNativeMessage)
   window.removeEventListener('visibilitychange', onVisibilityChange)
   window.removeEventListener('beforeunload', onPageHide)
@@ -617,7 +713,7 @@ watch(
 </script>
 
 <template>
-  <div class="app-shell">
+  <div class="app-shell" :class="{ 'native-shell': nativeShell }">
     <!-- 拖动分隔条：目标变量与设置页「导航栏宽度」是同一支 token，两者天然同源。
          min/max 与设置页滑块的 160-320 保持一致。 -->
     <aside

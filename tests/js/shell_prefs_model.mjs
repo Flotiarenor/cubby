@@ -43,6 +43,7 @@ check('默认值是深色 + 上次离开的页面', () => {
   assert.equal(prefs.theme, 'dark');
   assert.equal(prefs.startup.page, 'last');
   assert.equal(prefs.startup.fullscreen, false);
+  assert.equal(prefs.startup.openDrawerOnLaunch, false);
   assert.equal(prefs.last_route, '');
   assert.deepEqual(prefs.colors, {});
 });
@@ -59,6 +60,7 @@ check('注入状态缺字段时逐项回退，不让整份作废', () => {
   assert.equal(prefs.startup.page, 'plugin');
   assert.equal(prefs.startup.route, '/media-player');
   assert.equal(prefs.startup.fullscreen, false, '非布尔不按真值处理');
+  assert.equal(prefs.startup.openDrawerOnLaunch, false, '缺省时关闭手机启动抽屉');
   assert.equal(prefs.background.fit, 'cover', '非法显示方式回退默认');
   assert.equal(prefs.background.zoom, 200, '字符串数字收敛成数字');
 });

@@ -22,6 +22,8 @@ export interface StartupPrefs {
   route: string
   /** 桌面窗口启动后进入全屏（浏览器访问时后端会明确拒绝，不产生副作用） */
   fullscreen: boolean
+  /** Android 原生壳启动后是否直接展开一级插件抽屉；仅手机壳读取 */
+  openDrawerOnLaunch: boolean
 }
 
 export interface BackgroundPrefs {
@@ -58,7 +60,7 @@ export const DEFAULT_PREFS: ShellPrefs = {
   colors: {},
   background: { path: '', version: 0, fit: 'cover', posX: 50, posY: 50, zoom: 100,
                 flipX: false, flipY: false },
-  startup: { page: 'last', route: '', fullscreen: false },
+  startup: { page: 'last', route: '', fullscreen: false, openDrawerOnLaunch: false },
   last_route: '',
 }
 
@@ -117,6 +119,7 @@ function pickStartup(value: unknown, base: StartupPrefs): StartupPrefs {
       ? source.page as StartPage : base.page,
     route: typeof source.route === 'string' ? source.route : base.route,
     fullscreen: source.fullscreen === true,
+    openDrawerOnLaunch: source.openDrawerOnLaunch === true,
   }
 }
 

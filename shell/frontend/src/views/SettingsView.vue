@@ -18,6 +18,7 @@ import {
 } from '../core/background'
 import { getStartupPrefs, setStartupPrefs, type StartPage, type StartupPrefs } from '../core/preferences'
 import { clearShellVar, shellPrefs, SIDEBAR_WIDTH } from '../core/shell-prefs'
+import { isNativeShell } from '../core/native-shell'
 
 interface PluginInfo {
   name: string; displayName: string; icon: string
@@ -32,6 +33,7 @@ interface ShellInfo {
 const bridge = useBridge()
 const route = useRoute()
 const router = useRouter()
+const nativeShell = isNativeShell()
 
 const SECTIONS = [
   { id: 'appearance', icon: 'palette', label: '外观' },
@@ -1620,6 +1622,14 @@ watch(active, (section) => {
               <span class="field-label">启动后进入全屏</span>
             </div>
             <p class="field-help">仅桌面窗口有效；浏览器访问时忽略。全屏状态下随时可以用下面的按钮切回来。</p>
+          </div>
+
+          <div v-if="nativeShell" class="field">
+            <div class="field-checkbox-row">
+              <input type="checkbox" id="startup-open-drawer" v-model="startup.openDrawerOnLaunch" />
+              <span class="field-label">启动时展开插件抽屉</span>
+            </div>
+            <p class="field-help">仅 Android 客户端有效。首次进入会展示一次插件入口；打开后每次启动都直接展开，关闭时默认收起。</p>
           </div>
 
           <div class="field">

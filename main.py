@@ -14,6 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 '''
 
+from __future__ import annotations
+
 import atexit
 import importlib.util
 import json
@@ -30,7 +32,24 @@ from pathlib import Path
 from typing import Any, cast
 
 import requests
-import webview
+
+
+class _LazyWebView:
+    """按需导入桌面窗口库；Android 的 --web-only 入口不能加载 pywebview。"""
+    def __init__(self) -> None:
+        self._module: Any = None
+
+    def _load(self) -> Any:
+        if self._module is None:
+            import webview as module
+            self._module = module
+        return self._module
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._load(), name)
+
+
+webview: Any = _LazyWebView()
 
 from shell.backend import update_check
 from shell.backend.app_logging import setup_logging
