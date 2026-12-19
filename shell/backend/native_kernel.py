@@ -62,6 +62,10 @@ MAX_REQUEST_LINE_BYTES = 1 * 1024 * 1024
 MAX_PAYLOAD_INFLIGHT = 2
 #: 带二进制负载响应的方法（``extract_cover`` / ``extract_frame``）。
 BIG_PAYLOAD_METHODS = frozenset({'extract_cover', 'extract_frame'})
+#: 后台批量方法：只占用通用并发槽的一部分，给抽帧/解析等交互请求预留容量。
+BACKGROUND_METHODS = frozenset({'image_thumbnail'})
+#: 为交互请求预留的通用并发槽数量（``max_inflight`` 较小时按至少 1 个后台槽收紧）。
+RESERVED_INFLIGHT_SLOTS = 2
 
 #: 环境变量名：完整可执行文件路径，或 ``off``（3.4）。
 ENV_VAR = 'CUBBY_NATIVE_KERNEL'
@@ -480,6 +484,8 @@ class KernelProcess:
         self._close_lock = threading.Lock()
         self._write_lock = threading.Lock()
         self._inflight = threading.BoundedSemaphore(max_inflight)
+        self._background_inflight = threading.BoundedSemaphore(
+            max(1, max_inflight - RESERVED_INFLIGHT_SLOTS))
         self._payload_inflight = threading.BoundedSemaphore(MAX_PAYLOAD_INFLIGHT)
 
     # ------------------------------------------------------------------ 公共接口
@@ -520,21 +526,29 @@ class KernelProcess:
             raise KernelRequestError('bad_request', 'params 必须是 JSON 对象')
         self.start()
         deadline = self._clock() + max(0.0, float(timeout))
-        if not self._acquire_deadline(self._inflight, deadline):
+        background = method in BACKGROUND_METHODS
+        if background and not self._acquire_deadline(self._background_inflight, deadline):
             self._note_request_timeout(method)
             raise KernelTimeout('timeout', f'请求 {method} 等待并发槽超时')
-        big = method in BIG_PAYLOAD_METHODS
         try:
-            if big and not self._acquire_deadline(self._payload_inflight, deadline):
+            if not self._acquire_deadline(self._inflight, deadline):
                 self._note_request_timeout(method)
-                raise KernelTimeout('timeout', f'请求 {method} 等待大负载并发槽超时')
+                raise KernelTimeout('timeout', f'请求 {method} 等待并发槽超时')
+            big = method in BIG_PAYLOAD_METHODS
             try:
-                return self._request_inflight(method, params, deadline, big)
+                if big and not self._acquire_deadline(self._payload_inflight, deadline):
+                    self._note_request_timeout(method)
+                    raise KernelTimeout('timeout', f'请求 {method} 等待大负载并发槽超时')
+                try:
+                    return self._request_inflight(method, params, deadline, big)
+                finally:
+                    if big:
+                        self._payload_inflight.release()
             finally:
-                if big:
-                    self._payload_inflight.release()
+                self._inflight.release()
         finally:
-            self._inflight.release()
+            if background:
+                self._background_inflight.release()
 
     def close(self) -> None:
         """优雅关闭内核并强制回收；幂等、线程安全，``closing`` 后不再 spawn。"""
@@ -1382,12 +1396,14 @@ def _closed_status() -> dict[str, Any]:
 
 
 __all__ = [
+    'BACKGROUND_METHODS',
     'CANCEL_GRACE',
     'CANCEL_TIMEOUT',
     'ENV_VAR',
     'MAX_LINE_BYTES',
     'MAX_REQUEST_LINE_BYTES',
     'PROTOCOL_MAJOR',
+    'RESERVED_INFLIGHT_SLOTS',
     'KernelError',
     'KernelProcess',
     'KernelProtocolError',

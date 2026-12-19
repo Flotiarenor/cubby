@@ -38,7 +38,12 @@
 | FLV `onMetaData` 脚本标签 | 4 MiB | 元数据读取上限；超过时忽略元数据（时长退回按标签时间戳估算，宽高为 `null`） |
 | EBML 字符串元素（如 `CodecID`） | 1 KiB | 编码标识是短字符串；超过按无法判定处理（`video_codec=null`） |
 | 短请求池 worker 数 | 4 | 内核侧并发处理 `capabilities` / `parse_audio` / `probe_video` / `extract_cover` |
-| 抽帧池 worker 数 | 2 | 设计稿 v1 的抽帧池 1–2；S2a 尚无解码器，池已建立并独立于短请求池 |
+| 抽帧池 worker 数 | 2 | 设计稿 v1 的抽帧池 1–2；只执行 `extract_frame`，不承载 `image_thumbnail` |
+| 图像缩略图池 worker 数 | 上限 6，运行时不超过可用并行度 | 独立执行 `image_thumbnail`，避免缩略图并发把 `extract_frame` 堵在队列里；本机 100 图 8 并发实测 4 worker 约 148 张/s、6 worker 约 218 张/s（Pillow 约 238 张/s），见下方「缩略图速度优先」段。6 是 32 线程开发机调参上限，低核设备自动收紧；单 worker 最坏可解码 1 亿像素，6 并发最坏瞬时内存可达数 GiB，内存受限设备应下调常量或收紧 `MAX_DECODE_PIXELS` |
+| 图像缩略图单文件 | 512 MiB | `image_thumbnail` 的只读文件上限；解码像素与输出由 `cubby-image` 的 `MAX_IMAGE_SIDE` / `MAX_DECODE_PIXELS` / `MAX_THUMBNAIL_BYTES` 再约束 |
+| 图像缩略图 `max_size` | 1–4096，默认 600 | 旧参数兼容：等比缩到方形包围盒内、不放大 |
+| 图像缩略图 `max_width`/`max_height` | 各 1–4096，必须成对，默认不发送 | 协议 1.2 非方形包围盒；提供时覆盖 `max_size`；取整与 Pillow `thumbnail((w, h))` 一致 |
+| 图像缩略图 `quality` | 1–100，默认 85 | 与 `ThumbCache` 既有 JPEG 质量一致；来自 `native/core/src/limits.rs` |
 
 ## S2a 骨架
 
@@ -113,3 +118,101 @@
 - 选定默认路径的依据：音频标签/内嵌封面/视频时长以内核成功结果为准，内核不可用或解析失败时音频降级文件名、内嵌封面只接目录封面、视频时长返回 None；视频封面顺序为目录封面 → 平台解码器（Windows Media Foundation / Shell 缩略图，Linux GStreamer）→ None（前端 canvas 兜底）。没有第三方标签库回退，也没有外部解码器通道：ffmpeg 只在外部生成测试样本时使用，不在插件设置、API 或封面生成链中。
 - 最终对拍基线与降级模式说明：`tools/debug/kernel_parity.py` 的旧基线统一为文件名基线（音频 `_read_by_filename`、视频无旧时长、内嵌封面只看目录封面）。对上述 6 个样本运行：`files=6, sources={kernel:3, filename:0}, legacy=filename, expected_diffs=24, unexpected_diffs=0`（`kernel_tag_coverage` / `audio_duration_precision` / `derived_from_expected_field_diff` / `video_duration_precision` 白名单），退出码 0；`--selfcheck` 通过（`sources={kernel:1, filename:0}, legacy=filename`，字段形状与差异分类无意外）。
 - S8 收口验证记录：`tools/debug/kernel_bench.py` 用真实样本实跑（Markdown / `--json` 均可输出），空样本目录退出码 2；media-player 的 frame_kernel / metadata_kernel / api_table / tool 等测试与 `tools/plugin_ci.py --plugin media-player`、`--plugin image-viewer` 全部通过；`check_docs`、`check_tests`、`check_packaging`、`check_plugin_layering`、`check_plugins`、ruff、pyright 全部通过；全仓 tracked 文件不再含已移除的旧标签库与相关表述。
+
+## 缩略图速度优先优化（2026-12-20 一次性本机实测）
+
+以下数据是 2026-12-20 在 Windows 11 开发机（i9-13900KF，x64 release 构建，系统文件缓存预热）用开发期临时基准脚本的一次性测量，脚本与语料不入库；同一轮里并列跑 Pillow 默认路径作对照，数值会随机器负载波动。改动内容：JPEG 缩略图优先走 `zune-jpeg` reduced-IDCT 缩放解码（最终只保留 2 的幂档位 1/8、1/4、1/2，分数档位因质量取舍移除），解码按源格式直接产出 RGB8/RGBA8（不透明图不再走 RGBA 往返），`fast_image_resize` 用 `ImageRef` 借用源缓冲，GIF 单帧编码改 speed 30，`image_thumbnail` 使用独立图像缩略图池（上限 6 个 worker）。
+
+- 原 12 图混合语料（2000×1500 / 1600×1200 的 JPEG/PNG/WebP，300px，4 轮 48 次）：Pillow 均值 / 中位 10.19 / 6.76 ms，内核改动前 15.98 / 15.57 ms，改动后 7.90 / 5.98 ms（同轮 Pillow 9.40 / 6.40 ms）。
+- 33 图混合语料（照片 / 图形 / 透明图，含 4000×3000 的 JPEG/PNG/WebP，5 轮）：
+
+  | 尺寸 | 路径 | 改动前均值 / 中位 | 改动后均值 / 中位 |
+  | --- | --- | --- | --- |
+  | 300px | 内核 | 37.21 / 17.77 ms | 27.49 / 9.91 ms |
+  | 300px | Pillow | 29.97 / 13.32 ms | 28.32 / 12.54 ms |
+  | 600px | 内核 | 48.49 / 20.96 ms | 33.85 / 14.20 ms |
+  | 600px | Pillow | 44.46 / 24.42 ms | 43.01 / 22.94 ms |
+
+- 4000×3000 照片 JPEG 缩到 300px（每文件 5 轮中位）：内核 90.81 ms → 41.53 ms；缩到 600px：98.70 ms → 52.07 ms。单独测该文件的 `zune-jpeg` 解码：1/8 档 39.67 ms、1/4 档 45.92 ms、全尺寸 46.34 ms（密集 JPEG 的 Huffman 解码占主要部分，reduced-IDCT 主要省在后续缩放与输出转换）。
+- 100 图 8 并发（`image_thumbnail` 300px，3 轮中位）：改动前内核 62.6 张/s（墙钟 1598 ms），改动后 194.4 张/s（墙钟 514 ms；同轮 Pillow 225.6 张/s）。调参时同一 100 图负载：4 worker 149.3 张/s（`ThumbCache.generate_bulk` 660 ms），6 worker 218.0 张/s（460 ms），故取 6。
+- `extract_frame` 与缩略图并发：6 个重缩略图在途时，`extract_frame` 延迟由 341.41 ms 降到 0.48 ms；8 个在途时由 456.25 ms 降到 76.62 ms。8 个场景剩余延迟来自 Python 客户端 `KernelProcess` 默认 `max_inflight=8` 信号量排队（8 个缩略图已占满），不是内核抽帧池；绕过该信号量直接向内核 stdin 连发 8 个重缩略图 + `extract_frame`，应答在 0.38 ms 到达（6 个在途时为 0.21 ms，空载基线 0.20–0.39 ms），首张重缩略图约 86–89 ms 到达。
+- GIF 单帧编码（600×450 RGBA，取自语料图形 GIF，7 次中位）：speed 1 为 135.30 ms / 48948 B，speed 10 为 17.16 ms / 50050 B，speed 20 为 11.13 ms / 50326 B，speed 25 为 9.48 ms / 49277 B，speed 30 为 8.99 ms / 49402 B；固定取 speed 30。语料中 `13_graphic_2000x1500.gif` 缩到 600px 的内核耗时 150.64 ms → 24.93 ms，`23_graphic_800x600.gif` 131.99 ms → 12.56 ms（300px 分别为 53.84 → 17.33 ms、36.21 → 6.07 ms），输出字节数因量化档位略有差异。
+- 质量对照（33 图对 Pillow 全量解码 + LANCZOS 参考，最终 2 的幂档位）：内核平均 PSNR 在 300px 为 36.35 → 35.69 dB、600px 为 36.75 → 36.26 dB，平均 SSIM 0.931 → 0.926、0.932 → 0.929；仍高于同参考下 Pillow 旧默认（33.72 / 34.67 dB）。高频图形 JPEG 的降低更明显（reduced-IDCT 再缩放的柔化代价），照片类基本持平；取整规则改为与 Pillow `thumbnail` 一致后，1080×1920 在 600px 的既有 338×600 / 337×600 差异已消除，本轮 33 图尺寸对照无差异。
+
+### 缩略图正确性与取消边界（第二批，一次性本机实测）
+
+- 非方形包围盒（协议 1.2）：真实内核与 Pillow 对 2000×1500 源图在 `max_width=300, max_height=200` 下均输出 267×200，在 `max_size=300` 下均输出 300×225；单边缺省、0、超 4096、非整数与 `max_size` 越界均返回 `bad_request`。
+- 收紧为 2 的幂档位后的 33 图复测（5 轮）：300px 内核均值 / 中位 28.14 / 9.73 ms（同轮 Pillow 28.83 / 12.58 ms），600px 33.49 / 15.41 ms（Pillow 42.36 / 22.61 ms）；4000×3000 JPEG 缩到 300px 为 41.14 ms、600px 为 51.34 ms。相对首轮七档实测耗时基本持平（均值 +0.65 ms / -0.36 ms，在负载波动范围内），600px 质量明显回收（平均 PSNR 35.91 → 36.26 dB、SSIM 0.928 → 0.929）。
+- 资源上限：32769×100 的 PNG 经内核返回 `too_large`；`ThumbCache(size=(300,200))` 对该文件返回 `None`、不写缓存，`fallback_stats()` 记录 `fallback_blocked={'failed:too_large': 1}`；普通不支持格式（如 `.ico`）经 `unsupported_format` 回退 Pillow 并计数。Pillow 回退自身对单边、像素、文件字节与输出字节超限分别拒绝。
+- 取消检查点（真实内核，发请求后延时 `cancel`，量 cancel→cancelled 应答）：4000×3000 JPEG 在 20/40 ms 取消后 0.7/1.0 ms 收到 `cancelled`（zune-jpeg 协作取消）；同尺寸 PNG 在 20/40 ms 取消后 51.0/29.3 ms 返回（PNG 单次解码约 60 ms 不可抢占，解码后检查点生效）；同尺寸 WebP 为 303.5/280.4 ms（libwebp 单次解码不可抢占）；GIF 约 4.3 ms。客户端 50 ms 超时实测 68.7 ms 返回（改动前 76.2 ms），剩余时间主要是不可抢占的 PNG 解码。
+- Python 客户端后台并发限额（`image_thumbnail` 默认最多占 6/8 个通用槽）：`extract_frame` 在 8 个重缩略图在途时延迟 0.56 ms（改动前 76.62 ms，6 个在途时 0.37 ms）；100 图 8 并发吞吐实测约 243–262 张/s（同轮 Pillow 281–290 张/s），`ThumbCache.generate_bulk` 422 ms（Pillow 432 ms）。
+
+## 缩略图编码/输出字节优化（第三批，2026-12-20 一次性本机实测；调色板与 16-bit 彩色路径已被第四批修正）
+
+改动内容：JPEG 缩略图编码由 `image` 自带的 4:4:4/标准 Huffman 实现换成纯 Rust `jpeg-encoder` 0.7.1（baseline、4:2:0、平均色度下采样、optimized Huffman、启用 `simd` 运行期 AVX2）；PNG 缩略图改用 `png` 0.18.1 直通（第三批当时保留灰度/16-bit/调色板，调色板先缩放到 RGBA 再按最近色映射；第四批已将调色板改为索引原生最近邻、RGB/RGBA 16-bit 降为 8-bit，仅灰度保留 16-bit，见下节），压缩采用 Level 1 快速编码、仅对快速结果小于原始像素字节 1/8 的图形/调色板/alpha 图再以 Level 6 精编；静态单帧 WebP 改为直接调用 `libwebp-sys2` 0.2.0 的 `WebPEncodeRGBA`（质量 82、保留 alpha），动画路径仍走 `webp-animation`；GIF/BMP 编码不变。验证脚本仍是开发期 `.dsh/image-review/bench_e2e.py` 与 `quality_edge.py`（脚本与语料不入库）；改动前基线为上一轮最终数据，改动后为本轮 `batch3/e2e_final.json`、`quality_final.json`、`edge_final.json`。
+
+### 33 图混合语料（5 轮；内核耗时取每文件中位数再按格式平均）
+
+| 格式 | 数量 | 300px 字节 改动前 → 改动后（变化；改动后/Pillow） | 600px 字节 改动前 → 改动后（变化；改动后/Pillow） | 300px 内核 ms 前 → 后 | 600px 内核 ms 前 → 后 |
+| --- | --- | --- | --- | --- | --- |
+| JPEG | 11 | 228,666 → 149,092（-34.8%；0.99×） | 874,602 → 536,112（-38.7%；0.99×） | 10.88 → 13.15 | 15.97 → 18.25 |
+| PNG | 11 | 577,108 → 518,036（-10.2%；1.04×） | 2,116,543 → 1,863,545（-12.0%；1.03×） | 13.71 → 18.58 | 14.59 → 22.34 |
+| WebP | 7 | 59,658 → 54,444（-8.7%；1.02×） | 200,238 → 181,950（-9.1%；1.01×） | 86.69 → 105.13 | 99.53 → 124.54 |
+| GIF | 2 | 34,396 → 34,396（0%；2.40×） | 92,206 → 92,206（0%；1.89×） | 11.87 → 16.45 | 17.77 → 22.69 |
+| BMP | 2 | 405,108 → 405,108（0%；1.00×） | 1,620,108 → 1,620,108（0%；1.00×） | 10.47 → 12.67 | 14.50 → 19.78 |
+
+- 全格式合计：300px 1,304,936 → 1,161,076 B（-11.0%），相对 Pillow 总字节 1.162× → 1.034×（Pillow 1,123,391 B）；600px 4,903,697 → 4,293,921 B（-12.4%），相对 Pillow 1.165× → 1.020×（Pillow 4,210,160 B）。
+- 同轮整体耗时：300px 内核均值/中位 28.14/9.73 → 34.95/11.21 ms（同轮 Pillow 35.77/14.95 ms）；600px 33.49/15.41 → 42.76/17.62 ms（同轮 Pillow 54.99/30.04 ms）。本轮机器负载偏高，未改动的 GIF/BMP 也慢了约 25%–35%，PNG/JPEG/WebP 的毫秒差不可全归因编码改动；同轮 Pillow 仍慢于内核，整体字节已接近 Pillow。
+- PNG 独立编码档位复测（11 个 PNG 语料缩到 600 方框后仅计 `png` 编码，3 轮中位之和；同机一次复测）：旧 Fast（fdeflate）2,117,143 B / 10.92 ms；Level 1 1,870,084 B / 32.00 ms；Level 3 1,866,654 B / 101.05 ms；Level 4 1,863,310 B / 99.16 ms；Level 6 1,859,994 B / 115.59 ms。Level 1 已拿到 Level 6 约 99% 的节省且快 3–4 倍，但照片上 L1 比 L3+ 更快且更小（如 4000×3000 照片缩到 600 方框：L1 569,345 B / 6.5 ms，L6 587,852 B / 28.1 ms），而图形 PNG 在 L6 上从 L1 的 13–14 KB 降到 8–9 KB（L1 0.3–0.7 ms、L6 1.8–4.4 ms）。因此采用上述两档自适应，不直接把全部 PNG 切到 Level 6；旧版日志里 Level 6 全量让 600px 照片 PNG 内核耗时从约 79 ms 涨到约 150 ms，未采用。
+
+### 质量对照（33 图对 Pillow 全量解码 + LANCZOS 参考）
+
+- 全体平均：300px PSNR 35.69 → 34.90 dB、SSIM 0.926 → 0.927；600px PSNR 36.26 → 35.37 dB、SSIM 0.929 → 0.930；对同参考 Pillow fair 旧路径 PSNR 34.39/34.73 dB、SSIM 0.918/0.922，内核仍高于 Pillow。内核输出对 Pillow fair 输出的 PSNR/SSIM 44.20/0.969、44.25/0.972 → 47.75/0.973、48.91/0.977（更接近）。33 图尺寸对照无差异。
+- JPEG（4:2:0 的预期代价）：300px PSNR 32.45 → 30.22 dB（Pillow fair 30.63）、SSIM 0.9333 → 0.9355（Pillow 0.9468）；600px PSNR 33.17 → 30.64 dB（Pillow 30.89）、SSIM 0.9421 → 0.9441（Pillow 0.9529）。亮度 PSNR 因色度子采样下降，SSIM 略升，结构指标仍高于旧 4:4:4；若要维持旧 PSNR 需回退 4:4:4，会损失约三成字节节省。
+- PNG：PSNR 43.90/43.83 dB、SSIM 0.9388/0.9340 前后不变（Pillow 43.92/43.84 dB、0.9389/0.9341），编码级变化为无损字节优化。
+- WebP：300px PSNR 25.78 → 25.58 dB、SSIM 0.8622 → 0.8638（Pillow 25.591 dB / 0.8642）；600px PSNR 26.46 → 26.28 dB、SSIM 0.8644 → 0.8669（Pillow 26.266 dB / 0.8669）；与 Pillow 已基本同一水平。
+- GIF（保留现状）：PSNR/SSIM 33.843 dB / 0.9753（300px）、37.338 dB / 0.9865（600px）不变；同参考 Pillow fair 仅 22.948 dB / 0.7623 与 25.361 dB / 0.8024。保留原因是实测现有内核输出使用了 256 项调色板中的 201–224 项、Pillow 只用 117–119 色；仅裁剪未用项无法把 GIF 的 LZW 最小码宽从 8 位降到 7 位（必须压到 ≤128 色），属于明显降色/降质，且要替换 `gif` crate 的 NeuQuant 路径，不在低风险范围内；故 `encode_gif` 保持 speed 30 与 256 色量化。
+
+### 边界样本、编码器选项与正确性实测
+
+- 边界样本（`.dsh/image-review/data/edge`，300px 方框，内核 → Pillow；调色板数值已更新为第四批最终值）：`palette.png` 17,051 B（RGB）→ 1,543 B（P；Pillow 950 B）；`palette_trns.png` 19,763 B（RGBA）→ 1,556 B（P；Pillow 963 B）；`gray16.png` 1,896 B（被旧路径转 RGB）→ 512 B（L，-73.0%；Pillow 386 B；该样本 IHDR 实为 8-bit 灰度而非 16-bit）；`opaque_rgba.png` 17,239 → 14,412 B（输出 RGB，Pillow 15,214 B 仍是 RGBA）；`tiny.png` 72 → 69 B（Pillow 69 B）；`gray.jpg` 4,686 → 1,858 B（Pillow 1,426 B）；`cmyk.jpg` 18,191 → 12,363 B（Pillow 32,634 B）；`exif_rot6.jpg` 18,467 → 12,418 B（Pillow 12,661 B）；`anim.webp` 4,986 → 4,720 B（单帧静态，Pillow 4,752 B）。`wide_over_side_limit.png` 仍按像素上限返回 `too_large`；非方形 `max_width=300, max_height=200` 输出 267×200 与 Pillow 一致；`alpha_bleed` 探测 `frac_red_dominant` 全为 0、透明区 RGB 均值与 Pillow 同量级。
+- 调色板质量：第三批的 RGBA 最近色映射结果已弃用；第四批索引最近邻与 Pillow P 缩略图同档，详见下节第四批数据。
+- JPEG 选项：四图 600 方框、质量 85、4:2:0 + 平均色度采样。baseline 标准 Huffman 73,023/75,869/41,486/60,405 B，baseline 优化 Huffman 68,692/72,402/33,193/57,557 B（四种样本全部变小，编码约 3.2–4.1 → 4.4–5.7 ms）；progressive 优化 Huffman 71,415/75,181/35,576/59,540 B，反而比 baseline 优化大，因此保持 baseline，不启用 progressive。
+- WebP 输出经 RIFF 解析：不透明源为单个 `VP8 ` 块，透明源为 `VP8X` + `ALPH` + `VP8 `，均无 `VP8L`/`ANIM`/`ANMF`；alpha 透明区保留。JPEG 输出经 SOF 解析为 `SOF0`、三通道采样 `0x22,0x11,0x11`（4:2:0）；灰度源仍按既有约定输出 RGB JPEG。
+- 正确性（含第四批更新）：`cubby-image` 合成测试覆盖 JPEG SOF0 采样/优化 Huffman/质量敏感性、WebP 单帧结构/alpha、PNG 灰度/L8、LA8 透明与不透明、1-bit 灰度、调色板 tRNS/裁剪/不透明、低 bit-depth 调色板 1/2/4-bit 与奇数尺寸、取消、真实 16-bit RGB16/RGBA16 降 8-bit、L16/LA16 保留及不透明 alpha 丢弃规则；条带重排回归见第四批。原有 10 项集成测试全部保留通过。
+- 许可：本批新增 `jpeg-encoder` 0.7.1（`(MIT OR Apache-2.0) AND IJG`，启用 `simd`），第三方 crate 64 → 65；许可原文在 `licenses/rust/jpeg-encoder-0.7.1/`（含 `LICENSE-IJG`），并同步 `licenses/rust/README.md`、`THIRD_PARTY_NOTICES.md` 与 `native/README.md`。IJG 条款经用户明确确认，仅用于 JPEG 缩略图编码；`native/core/src/jpeg.rs` 的自写 4:4:4 编码器未改。
+
+## 缩略图编码修正（第四批，2026-12-20 一次性本机实测）
+
+本批修正：(1) 调色板 PNG 去掉逐像素 HashMap + 线性最近色扫描，按原始 1/2/4/8-bit 索引解码后用 `fast_image_resize` 库内 `ResizeAlg::Nearest` 缩放 `PixelType::U8` 索引，再按实际使用的源调色板项线性压缩 PLTE/tRNS 并按最小可容纳位深（1/2/4/8）重打包；不透明源不写 tRNS。(2) RGB16/RGBA16 PNG 在缩放前按满量程四舍五入降到 8-bit，输出 RGB8/RGBA8；L16/LA16 继续走 16-bit 路径。(3) `reorder_strips_jpeg` 恢复 `image` crate 的 `JpegEncoder`（4:4:4 baseline、标准 Huffman），`jpeg-encoder` 只用于 JPEG 缩略图。(4) `WebPEncodeRGBA` 返回非空指针但长度为 0 时先 `WebPFree` 再报错。数据文件在 `.dsh/image-speed/batch5/`（`palette16_bench.json`、`ab4_compare_final.json`、`e2e_final.json`、`quality_final.json`、`edge_final.json`、`review_batch4_after.json`）。
+
+### 调色板 PNG（600×450；同轮 5 次中位；内核请求含文件解码，Pillow 计时与评审脚本一致：打开/解码在计时外，`thumbnail`+`save(optimize=True)` 在计时内）
+
+| 样本 | HEAD 018a47d | 第三批坏路径 | 本批 fixed | Pillow P |
+| --- | --- | --- | --- | --- |
+| `palette_photo256`（256 色照片型） | 12.11 ms / 593,076 B RGB / PSNR 46.85 SSIM 0.9961 | 100.31 ms / 219,397 B P / 32.63 / 0.9303 | 8.58 ms / 246,455 B P / 26.33 / 0.7756 | 5.77 ms / 238,267 B P / 26.32 / 0.7752 |
+| `palette_graphic32`（32 色图形） | 4.72 ms / 26,743 B RGB / 46.85 / 0.9965 | 14.82 ms / 4,243 B P / 32.81 / 0.8906 | 3.10 ms / 2,593 B P / 25.67 / 0.7882 | 1.06 ms / 2,150 B P / 25.66 / 0.7888 |
+| `palette_trns_photo256`（256 色+tRNS） | 17.01 ms / 668,883 B RGBA / 44.26 / 0.9930 | 106.41 ms / 219,315 B P / 32.57 / 0.9281 | 8.88 ms / 246,468 B P / 26.33 / 0.7756 | 6.22 ms / 238,280 B P / 26.32 / 0.7752 |
+| `palette_16_bits4`（16 色 4-bit） | 9.52 ms / 467,932 B RGB / 47.93 / 0.9963 | 21.53 ms / 109,292 B P(8-bit) / 31.15 / 0.8959 | 7.00 ms / 107,834 B P(4-bit) / 26.85 / 0.7523 | 9.71 ms / 104,679 B P(4-bit) / 26.85 / 0.7518 |
+
+- 质量对照中 PSNR/SSIM 为各输出对 Pillow 全量解码 + LANCZOS 参考；fixed 与 Pillow P 几乎相同（256 色照片 26.33 vs 26.32 dB、SSIM 0.7756 vs 0.7752；32 色图形 25.67 vs 25.66 dB、0.7882 vs 0.7888；4-bit 16 色 26.85 vs 26.85 dB、0.7523 vs 0.7518）。fixed 输出与 Pillow P 输出的互比：256 色照片 PSNR 28.48 dB / SSIM 0.8914、32 色图形 28.17 / 0.9226、低色数 28.98 / 0.8866，像素有最近邻采样网格差异但同档；因此未引入 `color_quant`/`imagequant` 重新量化。字节上 fixed 比 Pillow P 多约 3.4%（256 色照片）、3.0%（4-bit 16 色）与 20.6%（小体积 32 色图形，2,593 vs 2,150 B）。
+- tRNS：`palette_trns_photo256` 的 fixed 与 Pillow P 输出均解为带 transparency 的 P 图；不透明样本无 tRNS。4-bit 16 色样本输出 IHDR `bit_depth=4,color_type=3`，1/2/4/8-bit 输入与奇数尺寸/越界由 Rust 单测覆盖。
+- 评审脚本 `.dsh/image-review/batch4_checks.py` 复跑（另存 `batch5/review_batch4_after.json`）：`palette_photo256` fixed 8.28 ms / Pillow 6.12 ms（前者 246,455 B、后者 238,267 B），`palette_graphic32` fixed 2.96 ms / Pillow 0.99 ms，`palette_16_bits4` fixed 6.73 ms / Pillow 9.44 ms；同一坏路径在评审原结果里曾为 147.89 ms / 23.62 ms。
+
+### 16-bit PNG（600×450；同为同轮 5 次中位）
+
+| 样本 | HEAD 018a47d（旧） | 第三批坏路径（16-bit 输出） | 本批 fixed | Pillow |
+| --- | --- | --- | --- | --- |
+| `rgb16`（1200×900 RGB16 源） | 22.82 ms / 608,194 B RGB8 | 39.67 ms / 1,476,849 B RGB16 | 28.21 ms / 548,574 B RGB8（相对坏路径 -62.9% 字节、-28.9% 耗时；相对 HEAD -9.8% 字节） | 30.57 ms / 536,244 B RGB8 |
+| `rgba16`（1200×900 RGBA16，含透明区） | 28.33 ms / 567,658 B RGBA8 | 49.78 ms / 1,471,811 B RGBA16 | 34.65 ms / 570,743 B RGBA8（相对坏路径 -61.2% 字节、-30.4% 耗时；相对 HEAD +0.5% 字节） | 64.33 ms / 525,379 B RGBA8 |
+| `l16`（1200×900 L16） | 15.58 ms / 526,091 B RGB8（旧错误降为彩色，PSNR 5.69 / SSIM 0.3891） | 11.87 ms / 479,683 B L16 | 12.04 ms / 479,683 B L16（PSNR 99.0 / SSIM 1.0） | 19.57 ms / 479,448 B I;16 |
+| `la16`（1200×900 LA16） | 23.00 ms / 594,311 B RGBA8（旧丢灰度位深；PSNR 47.93 / SSIM 0.9950） | 23.99 ms / 637,137 B LA16 | 24.30 ms / 637,137 B LA16（PSNR 49.20 / SSIM 0.9964） | 49.04 ms / 250,962 B RGBA8 |
+
+- RGB16/RGBA16 fixed 质量对参考与 HEAD 旧输出一致（`review_batch4_after.json`：rgb16 46.06 dB / SSIM 0.9959，rgba16 14.03 dB / 0.8231，后者为忽略 alpha 的 RGB 指标；alpha 透明区与不透明 RGBA 丢 alpha 规则由单测验证）；L16/LA16 保留 16-bit 且修复旧错误；三组字节/耗时数据同为一次性负载下测量，坏路径对比同轮完成。
+
+### 条带重排、WebP FFI 与回归
+
+- 条带重排恢复旧编码行为：`native/image/src/strips.rs` 改用 `image::codecs::jpeg::JpegEncoder::new_with_quality`（4:4:4、baseline、标准 Huffman）；回归测试解析输出 SOF0 采样为 `(1,1),(1,1),(1,1)` 并与直接使用该编码器的重排结果逐字节相等；缩略图仍为 `(2,2),(1,1),(1,1)`，两者路径分离。`native/core/src/jpeg.rs` 未改。
+- WebP：`encode_webp` 在 `WebPEncodeRGBA` 返回后若 `output` 非空但 `len==0`，先复制空结果标记并调用 `WebPFree`，再返回 `Encode` 错误；不透明/透明 RIFF 结构断言与单帧测试继续通过。
+- 33 图混合语料同轮 A/B（`ab4_compare.py`，HEAD 旧内核 vs 本批 final，每尺寸 3 轮）：300px 均值/中位 27.31/9.75 → 26.88/9.61 ms，字节 1,304,936 → 1,161,076 B（-11.0%）；600px 32.93/15.46 → 32.46/13.68 ms，字节 4,903,697 → 4,293,921 B（-12.4%）。按格式字节变化与第三批表一致：JPEG -34.8%/-38.7%、PNG -10.2%/-12.0%、WebP -8.7%/-9.1%、GIF/BMP 0%；PNG 同轮耗时 13.00→14.25 ms（300px）、14.42→16.95 ms（600px）。同轮 `bench_e2e.py` 对 Pillow：300px 内核 27.06/9.52 ms vs Pillow 27.79/12.26 ms；600px 32.36/13.48 ms vs Pillow 42.34/21.97 ms；总字节 Pillow 1,123,391/4,210,160 B，内核为 1.034×/1.020×。质量总体仍为 PSNR 34.904/35.372 dB、SSIM 0.927/0.930（33 图参考），尺寸差异 0；边界样本 `palette.png` 1,543 B P、`palette_trns.png` 1,556 B P、`gray16.png` 512 B L、`opaque_rgba.png` 14,412 B RGB，`wide_over_side_limit.png` 仍 `too_large`，非方形 267×200 与 Pillow 一致。
+- 原 12 图（`.dsh/bench_thumbnail.py`，300px，4 轮 48 次）：冷启动首张 179.8 ms、`rust_failures=0`；Pillow 均值/中位 9.31/6.19 ms、4 轮累计 432,924 B；内核 7.85/5.75 ms、4 轮累计 427,264 B。33 图与 12 图字节总计/质量数据只反映对应语料；调色板与 16-bit 彩色样本的专项见上表。

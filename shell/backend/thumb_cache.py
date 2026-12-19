@@ -23,11 +23,15 @@ limitations under the License.
 - 键为相对路径，`source_mtime`（0.5s 容差）+ `source_size` 双条件失效校验，
   源文件替换后自动重生成；`generation` 列（默认 0）承接"解析来源或解码器切换"
   造成的封面字节变化，旧 generation 行自动失效并由重建覆盖（既有 DB 自动补列，
-  缺列按 0 处理）；
+  缺列按 0 处理）；`render_version` 列记录默认生成器的渲染版本，升级后旧生成器
+  产生的缩略图行自动失效重建，与调用方控制的 `generation` 相互独立；
 - 单图按需生成（/thumbs 路由），批量并行生成（全量重建/同步任务）；
 - `clear()` 先 `wal_checkpoint(TRUNCATE)` 再 `VACUUM`，并加进程级锁，
   避免与按需生成的连接交错导致收缩静默失败；
-- 生成失败返回 None 且不写缓存（不缓存假缩略图）；
+- 生成失败返回 None 且不写缓存（不缓存假缩略图）；默认生成器只在内核不可用 /
+  unsupported_format / unknown_method 等允许的失败下回退 Pillow，too_large /
+  parse_failed / internal / timeout 等不回退；Pillow 回退遵守与内核一致的文件大小、
+  单边、像素与输出字节上限；回退原因与次数写入日志与 `fallback_stats()`；
 - 实例登记在模块级弱引用表里，`cache_stats()` / `clear_all_caches()` 供壳回答
   "缩略图缓存占了多少、能不能一次清掉"（不需要插件配合，也不去猜插件的属性名）。
 
@@ -40,6 +44,7 @@ limitations under the License.
     cache.clear()                                            # 全量清空 + 收缩'''
 
 import io
+import logging
 import os
 import sqlite3
 import threading
@@ -48,6 +53,26 @@ import weakref
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
+
+log = logging.getLogger(__name__)
+
+#: 默认生成器的渲染版本：默认缩略图的输出格式/尺寸/编码语义变化时递增。
+#: 与调用方控制的 `generation`（解析来源或解码器切换）相互独立；旧行
+#: （迁移前无此列，按 0 处理）不匹配当前版本时自动失效并重建。
+THUMBNAIL_RENDER_VERSION = 1
+
+#: Pillow 回退路径遵守与原生内核一致的资源上限（见 native/image/src/limits.rs
+#: 与 native/core/src/limits.rs）；超限不生成缩略图，避免绕过内核的 too_large。
+MAX_IMAGE_FILE_BYTES = 512 * 1024 * 1024
+MAX_IMAGE_SIDE = 32_768
+MAX_DECODE_PIXELS = 100_000_000
+MAX_THUMBNAIL_BYTES = 8 * 1024 * 1024
+
+#: 允许回退 Pillow 的内核错误码；内核不可用（status=unavailable）与 unsupported 状态
+#: 总可回退。too_large / parse_failed / internal / timeout 等不回退，避免绕过上限或双倍耗时。
+_FALLBACK_KERNEL_CODES = frozenset({
+    'unsupported_format', 'unknown_method', 'decoder_unavailable', 'crashed',
+})
 
 DEFAULT_MIME_MAP = {
     '.png': 'image/png',
@@ -73,7 +98,7 @@ class ThumbCache:
     """SQLite 缩略图缓存（WAL + mtime/size 失效校验 + 并行批量生成）。
 
     缩略图**生成**策略可扩展，三种方式任选：
-    - 默认：Pillow 图片缩放（`size` 可配）；
+    - 默认：原生内核 `image_thumbnail`（不可用或失败时回退 Pillow 图片缩放）；
     - 构造注入 `generator` 可调用对象（组合）：`generator(src_path) -> (bytes, mime) | None`，
       适合视频抽帧、音频内嵌封面等非图片源（media-player 等插件用）；
     - 子类覆写 `_generate()`（继承）：完全接管生成逻辑；
@@ -97,6 +122,15 @@ class ThumbCache:
         self.generation = int(generation)
         # 自定义生成器（可选）：优先于默认 Pillow 实现；子类也可直接覆写 _generate()
         self._generator = generator
+        self._stats_lock = threading.Lock()
+        self._fallback_stats: Dict[str, Any] = {
+            'kernel_ok': 0,
+            'kernel_failed': 0,
+            'fallback_attempted': {},
+            'fallback_succeeded': 0,
+            'fallback_failed': {},
+            'fallback_blocked': {},
+        }
         with _INSTANCES_LOCK:
             _INSTANCES.add(self)
 
@@ -115,7 +149,8 @@ class ThumbCache:
                 mime         TEXT NOT NULL DEFAULT 'image/jpeg',
                 data         BLOB NOT NULL,
                 created_at   REAL NOT NULL DEFAULT 0,
-                generation   INTEGER NOT NULL DEFAULT 0
+                generation   INTEGER NOT NULL DEFAULT 0,
+                render_version INTEGER NOT NULL DEFAULT 0
             )
         ''')
         columns = {row[1] for row in conn.execute('PRAGMA table_info(thumbs)').fetchall()}
@@ -125,7 +160,36 @@ class ThumbCache:
                 conn.execute('ALTER TABLE thumbs ADD COLUMN generation INTEGER NOT NULL DEFAULT 0')
             except sqlite3.OperationalError:
                 pass
+        if 'render_version' not in columns:
+            # 旧 DB 补列：旧行默认 render_version=0，低于当前渲染版本时自动失效重建。
+            try:
+                conn.execute(
+                    'ALTER TABLE thumbs ADD COLUMN render_version INTEGER NOT NULL DEFAULT 0')
+            except sqlite3.OperationalError:
+                pass
         return conn
+
+    # ===== 默认生成器的计数（回退原因与次数） =====
+
+    def _record_stat(self, key: str, reason: Optional[str] = None) -> None:
+        with self._stats_lock:
+            if reason is None:
+                self._fallback_stats[key] = int(self._fallback_stats.get(key, 0)) + 1
+            else:
+                bucket = self._fallback_stats[key]
+                bucket[reason] = int(bucket.get(reason, 0)) + 1
+
+    def fallback_stats(self) -> Dict[str, Any]:
+        """默认生成器的内核成功/失败、回退尝试/成功/失败/被阻止的累计计数快照。"""
+        with self._stats_lock:
+            return {
+                'kernel_ok': self._fallback_stats['kernel_ok'],
+                'kernel_failed': self._fallback_stats['kernel_failed'],
+                'fallback_attempted': dict(self._fallback_stats['fallback_attempted']),
+                'fallback_succeeded': self._fallback_stats['fallback_succeeded'],
+                'fallback_failed': dict(self._fallback_stats['fallback_failed']),
+                'fallback_blocked': dict(self._fallback_stats['fallback_blocked']),
+            }
 
     def _mime_for(self, rel_path: str) -> str:
         return self.mime_map.get(Path(rel_path).suffix.lower(), 'application/octet-stream')
@@ -140,10 +204,109 @@ class ThumbCache:
         return self._default_generate(src_path)
 
     def _default_generate(self, src_path: Path) -> Optional[Tuple[bytes, str]]:
-        """默认实现：Pillow 缩放到 size；失败返回 None（不复制原图当假缩略图）。"""
+        """默认实现：优先走原生内核缩略图；仅对允许的内核失败回退 Pillow。
+
+        回退原因与次数写入结构化日志和 `fallback_stats()`；too_large / parse_failed /
+        internal / timeout 等不回退（返回 None，不写缓存），避免绕过资源上限或重复重活。
+        """
+        kernel_result, reason, fallback_allowed = self._kernel_thumbnail_attempt(src_path)
+        if kernel_result is not None:
+            self._record_stat('kernel_ok')
+            return kernel_result
+        self._record_stat('kernel_failed')
+        reason = reason or 'unknown'
+        if not fallback_allowed:
+            self._record_stat('fallback_blocked', reason)
+            log.warning('[thumb-cache] fallback event=blocked reason=%s', reason)
+            return None
+        self._record_stat('fallback_attempted', reason)
+        log.info('[thumb-cache] fallback event=attempt reason=%s', reason)
+        pillow_result, pillow_reason = self._pillow_generate_attempt(src_path)
+        if pillow_result is not None:
+            self._record_stat('fallback_succeeded')
+            log.info('[thumb-cache] fallback event=success reason=%s', reason)
+            return pillow_result
+        pillow_reason = pillow_reason or 'unknown'
+        self._record_stat('fallback_failed', pillow_reason)
+        log.warning(
+            '[thumb-cache] fallback event=failed reason=%s pillow_reason=%s',
+            reason, pillow_reason,
+        )
+        return None
+
+    def _kernel_thumbnail(self, src_path: Path) -> Optional[Tuple[bytes, str]]:
+        """调用原生内核的 `image_thumbnail`；成功返回 (bytes, mime)，否则 None。"""
+        result, _reason, _fallback_allowed = self._kernel_thumbnail_attempt(src_path)
+        return result
+
+    def _kernel_thumbnail_attempt(
+        self, src_path: Path,
+    ) -> Tuple[Optional[Tuple[bytes, str]], Optional[str], bool]:
+        """返回 `(结果, 失败原因, 是否允许回退 Pillow)`；原因编码用于日志与计数。"""
+        try:
+            from shell.backend.media_kernel import image_thumbnail
+        except ImportError:
+            return None, 'import_error', True
+        try:
+            outcome = image_thumbnail(
+                src_path,
+                quality=85,
+                max_width=self.size[0],
+                max_height=self.size[1],
+            )
+        except Exception as exc:
+            return None, f'exception:{type(exc).__name__}', False
+        status = getattr(outcome, 'status', None)
+        error_code = getattr(outcome, 'error_code', None)
+        if status == 'ok':
+            value = getattr(outcome, 'value', None)
+            if not isinstance(value, dict):
+                return None, 'invalid_payload', False
+            data = value.get('data')
+            mime = value.get('mime')
+            if not isinstance(data, bytes) or not isinstance(mime, str) or not mime:
+                return None, 'invalid_payload', False
+            return (data, mime), None, False
+        if not isinstance(status, str) or not status:
+            return None, 'invalid_outcome', False
+        code = error_code if isinstance(error_code, str) and error_code else status
+        if status == 'unavailable':
+            return None, f'unavailable:{code}', True
+        if status == 'unsupported':
+            return None, f'unsupported:{code}', True
+        if status == 'failed':
+            reason = f'failed:{code}'
+            return None, reason, code in _FALLBACK_KERNEL_CODES
+        return None, f'{status}:{code}', False
+
+    def _pillow_generate(self, src_path: Path) -> Optional[Tuple[bytes, str]]:
+        """Pillow 缩放到 size；失败或超限返回 None（不复制原图当假缩略图）。"""
+        result, _reason = self._pillow_generate_attempt(src_path)
+        return result
+
+    def _pillow_generate_attempt(
+        self, src_path: Path,
+    ) -> Tuple[Optional[Tuple[bytes, str]], Optional[str]]:
+        """Pillow 回退实现：先按与内核对齐的资源上限检查，再缩放编码。"""
         try:
             from PIL import Image
+        except ImportError:
+            return None, 'pillow_import_error'
+        try:
+            st = Path(src_path).stat()
+        except OSError as exc:
+            return None, f'pillow_io:{type(exc).__name__}'
+        if st.st_size > MAX_IMAGE_FILE_BYTES:
+            return None, 'pillow_file_too_large'
+        try:
             with Image.open(src_path) as img:
+                width, height = img.size
+                if width <= 0 or height <= 0:
+                    return None, 'pillow_invalid_dimensions'
+                if width > MAX_IMAGE_SIDE or height > MAX_IMAGE_SIDE:
+                    return None, 'pillow_side_too_large'
+                if width * height > MAX_DECODE_PIXELS:
+                    return None, 'pillow_pixels_too_large'
                 img.thumbnail(self.size)
                 fmt = (img.format or 'JPEG').upper()
                 if fmt == 'JPG':
@@ -160,54 +323,39 @@ class ThumbCache:
                 else:
                     img.save(out, format=fmt, optimize=True)
                 data = out.getvalue()
+                if len(data) > MAX_THUMBNAIL_BYTES:
+                    return None, 'pillow_output_too_large'
                 mime = self.mime_map.get('.' + fmt.lower(), 'image/jpeg')
-                return data, mime
-        except Exception:
-            return None
+                return (data, mime), None
+        except Exception as exc:
+            return None, f'pillow_error:{type(exc).__name__}'
 
     def _read_valid(self, conn: sqlite3.Connection, rel_path: str,
                     source_mtime: float, source_size: int) -> Optional[Tuple[bytes, str]]:
         try:
             row = conn.execute(
-                'SELECT data, mime, source_mtime, source_size, generation '
+                'SELECT data, mime, source_mtime, source_size, generation, render_version '
                 'FROM thumbs WHERE path = ?',
                 (rel_path,),
             ).fetchone()
         except sqlite3.OperationalError:
-            # 缺 generation 列的旧库（补列失败或只读打开）：旧行按 generation 0 处理。
-            if self.generation != 0:
-                return None
-            row = conn.execute(
-                'SELECT data, mime, source_mtime, source_size FROM thumbs WHERE path = ?',
-                (rel_path,),
-            ).fetchone()
-            if row and abs(float(row[2]) - float(source_mtime)) < self._mtime_tolerance \
-                    and int(row[3]) == int(source_size):
-                return row[0], row[1]
+            # 缺 generation / render_version 列的旧库（补列失败或只读打开）：旧行不可信。
             return None
         if row and abs(float(row[2]) - float(source_mtime)) < self._mtime_tolerance \
                 and int(row[3]) == int(source_size) \
-                and int(row[4]) == self.generation:
+                and int(row[4]) == self.generation \
+                and int(row[5]) == THUMBNAIL_RENDER_VERSION:
             return row[0], row[1]
         return None
 
     def _write(self, conn: sqlite3.Connection, rel_path: str,
                data: bytes, mime: str, source_mtime: float, source_size: int) -> None:
-        try:
-            conn.execute(
-                'INSERT OR REPLACE INTO thumbs(path, source_mtime, source_size, mime, data, '
-                'created_at, generation) VALUES (?, ?, ?, ?, ?, ?, ?)',
-                (rel_path, source_mtime, source_size, mime, data, time.time(), self.generation),
-            )
-        except sqlite3.OperationalError:
-            # 缺列旧库：写入时省略 generation（读取侧按 0 处理，等价于 generation==0 的写入）。
-            if self.generation != 0:
-                raise
-            conn.execute(
-                'INSERT OR REPLACE INTO thumbs(path, source_mtime, source_size, mime, data, '
-                'created_at) VALUES (?, ?, ?, ?, ?, ?)',
-                (rel_path, source_mtime, source_size, mime, data, time.time()),
-            )
+        conn.execute(
+            'INSERT OR REPLACE INTO thumbs(path, source_mtime, source_size, mime, data, '
+            'created_at, generation, render_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            (rel_path, source_mtime, source_size, mime, data, time.time(), self.generation,
+             THUMBNAIL_RENDER_VERSION),
+        )
 
     # ===== 单图：按需生成（/thumbs 路由用） =====
 

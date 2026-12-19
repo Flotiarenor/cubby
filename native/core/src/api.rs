@@ -1,5 +1,5 @@
 //! 协议方法的业务处理（`capabilities` / `parse_audio` / `probe_video` / `extract_cover` /
-//! `extract_frame`）。
+//! `extract_frame` / `image_thumbnail`）。
 //!
 //! `cancel` 与 `shutdown` 是进程级方法，由 `native/cli` 的协议循环拦截处理；若走到这里
 //! 返回 `internal`（说明传输层漏了路由）。`unknown_method` 只表示方法不在 `methods` 列表。
@@ -7,6 +7,7 @@
 //! `not_a_file` / `too_large`）→ 解析或解码。
 
 use std::path::Path;
+use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -18,8 +19,11 @@ use crate::decoder::{DecodeContext, DecoderRegistry, EncodedFrame};
 use crate::error::{ErrorCode, KernelError, KernelResult};
 use crate::frame::finalize_frame;
 use crate::limits::{
-    DEFAULT_FRAME_QUALITY, DEFAULT_FRAME_WIDTH, MAX_AUDIO_FILE_BYTES, MAX_COVER_BYTES,
-    MAX_FRAME_QUALITY, MAX_FRAME_WIDTH, MAX_SEEKS, MAX_VIDEO_FILE_BYTES, MIN_FRAME_QUALITY,
+    DEFAULT_FRAME_QUALITY, DEFAULT_FRAME_WIDTH, DEFAULT_IMAGE_THUMBNAIL_MAX_SIZE,
+    DEFAULT_IMAGE_THUMBNAIL_QUALITY, MAX_AUDIO_FILE_BYTES, MAX_COVER_BYTES, MAX_FRAME_QUALITY,
+    MAX_FRAME_WIDTH, MAX_IMAGE_FILE_BYTES, MAX_IMAGE_THUMBNAIL_MAX_SIZE,
+    MAX_IMAGE_THUMBNAIL_QUALITY, MAX_SEEKS, MAX_VIDEO_FILE_BYTES, MIN_FRAME_QUALITY,
+    MIN_IMAGE_THUMBNAIL_QUALITY,
 };
 use crate::parsers::{self, AudioProbe, VideoProbe, extension_of};
 use crate::path_guard::{OpenedFile, open_media};
@@ -51,6 +55,7 @@ fn handle_method(
         "probe_video" => handle_probe_video(&request.params, cancel),
         "extract_cover" => handle_extract_cover(&request.params, cancel),
         "extract_frame" => handle_extract_frame(&request.params, registry, cancel),
+        "image_thumbnail" => handle_image_thumbnail(&request.params, cancel),
         "cancel" | "shutdown" => Err(KernelError::internal(
             "process-level method must be routed by the protocol loop",
         )),
@@ -227,6 +232,125 @@ fn handle_extract_cover(params: &Value, cancel: &CancelToken) -> KernelResult<Va
         Value::String(STANDARD.encode(&cover.data)),
     );
     map.insert("mime".to_string(), Value::String(cover.mime));
+    Ok(Value::Object(map))
+}
+
+fn parse_image_thumbnail_max_size(params: &Value) -> KernelResult<u32> {
+    let object = params_object(params)?;
+    let Some(value) = object.get("max_size") else {
+        return Ok(DEFAULT_IMAGE_THUMBNAIL_MAX_SIZE);
+    };
+    let Some(number) = value.as_u64() else {
+        return Err(KernelError::bad_request(
+            "params.max_size must be a positive integer",
+        ));
+    };
+    if number == 0 || number > u64::from(MAX_IMAGE_THUMBNAIL_MAX_SIZE) {
+        return Err(KernelError::bad_request(format!(
+            "params.max_size {number} is outside 1..={MAX_IMAGE_THUMBNAIL_MAX_SIZE}"
+        )));
+    }
+    Ok(number as u32)
+}
+
+fn parse_image_thumbnail_side(name: &str, value: &Value) -> KernelResult<u32> {
+    let Some(number) = value.as_u64() else {
+        return Err(KernelError::bad_request(format!(
+            "params.{name} must be a positive integer"
+        )));
+    };
+    if number == 0 || number > u64::from(MAX_IMAGE_THUMBNAIL_MAX_SIZE) {
+        return Err(KernelError::bad_request(format!(
+            "params.{name} {number} is outside 1..={MAX_IMAGE_THUMBNAIL_MAX_SIZE}"
+        )));
+    }
+    Ok(number as u32)
+}
+
+/// `image_thumbnail` 的目标包围盒：优先 `max_width`/`max_height`（必须成对），否则用方形
+/// `max_size`。
+fn parse_image_thumbnail_box(params: &Value) -> KernelResult<(u32, u32)> {
+    let object = params_object(params)?;
+    let max_size = parse_image_thumbnail_max_size(params)?;
+    match (object.get("max_width"), object.get("max_height")) {
+        (None, None) => Ok((max_size, max_size)),
+        (Some(width), Some(height)) => Ok((
+            parse_image_thumbnail_side("max_width", width)?,
+            parse_image_thumbnail_side("max_height", height)?,
+        )),
+        _ => Err(KernelError::bad_request(
+            "params.max_width and params.max_height must be provided together",
+        )),
+    }
+}
+
+fn parse_image_thumbnail_quality(params: &Value) -> KernelResult<u8> {
+    let object = params_object(params)?;
+    let Some(value) = object.get("quality") else {
+        return Ok(DEFAULT_IMAGE_THUMBNAIL_QUALITY);
+    };
+    let Some(number) = value.as_u64() else {
+        return Err(KernelError::bad_request(
+            "params.quality must be an integer",
+        ));
+    };
+    if number < u64::from(MIN_IMAGE_THUMBNAIL_QUALITY)
+        || number > u64::from(MAX_IMAGE_THUMBNAIL_QUALITY)
+    {
+        return Err(KernelError::bad_request(format!(
+            "params.quality {number} is outside \
+             {MIN_IMAGE_THUMBNAIL_QUALITY}..={MAX_IMAGE_THUMBNAIL_QUALITY}"
+        )));
+    }
+    Ok(number as u8)
+}
+
+fn map_image_error(error: cubby_image::ImageError) -> KernelError {
+    match error {
+        cubby_image::ImageError::Io(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            KernelError::new(ErrorCode::NotFound, error.to_string())
+        }
+        cubby_image::ImageError::Io(error) => KernelError::io(error.to_string()),
+        cubby_image::ImageError::Decode(message) => KernelError::parse_failed(message),
+        cubby_image::ImageError::TooLarge(message) => KernelError::too_large(message),
+        cubby_image::ImageError::Encode(message) => KernelError::internal(message),
+        cubby_image::ImageError::Cancelled => KernelError::cancelled(),
+    }
+}
+
+fn handle_image_thumbnail(params: &Value, cancel: &CancelToken) -> KernelResult<Value> {
+    cancel.check()?;
+    let path = param_path(params)?;
+    OpenedFile::validate_path(path)?;
+    let Some(ext) = extension_of(path) else {
+        return Err(unsupported("image_thumbnail", ""));
+    };
+    if !capabilities::IMAGE_EXTS.contains(&ext.as_str()) {
+        return Err(unsupported("image_thumbnail", &ext));
+    }
+    let (max_width, max_height) = parse_image_thumbnail_box(params)?;
+    let quality = parse_image_thumbnail_quality(params)?;
+    let _opened = open_media(path, MAX_IMAGE_FILE_BYTES)?;
+    let cancel_callback: cubby_image::CancelCallback = {
+        let cancel = cancel.clone();
+        Arc::new(move || cancel.is_cancelled())
+    };
+    let (data, mime, width, height) = cubby_image::thumbnail_with_dimensions_in_box_cancellable(
+        Path::new(path),
+        max_width,
+        max_height,
+        quality,
+        Some(cancel_callback),
+    )
+    .map_err(map_image_error)?;
+    let mut map = Map::new();
+    map.insert(
+        "data_b64".to_string(),
+        Value::String(STANDARD.encode(&data)),
+    );
+    map.insert("mime".to_string(), Value::String(mime.to_string()));
+    map.insert("width".to_string(), Value::from(width));
+    map.insert("height".to_string(), Value::from(height));
     Ok(Value::Object(map))
 }
 
@@ -893,5 +1017,164 @@ mod tests {
         let context = DecodeContext::new(Path::new("D:\\media\\a.mp4"), 640, 3, &token);
         assert!(context.deadline > Instant::now());
         assert!(context.remaining() <= crate::limits::PER_SEEK_TIMEOUT);
+    }
+
+    fn tiny_png() -> Vec<u8> {
+        STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAGCAIAAABxZ0isAAAAFElEQVR4nGM8YSPHgA0wYRWlkwQArGwBLnr398IAAAAASUVORK5CYII=")
+            .unwrap()
+    }
+
+    #[test]
+    fn image_thumbnail_returns_jpeg_and_dimensions() {
+        let path = write_temp("image.png", &tiny_png());
+        let response = call(
+            "image_thumbnail",
+            serde_json::json!({"path": path.to_string_lossy(), "max_size": 4, "quality": 80}),
+        );
+        let result = response_ok(&response);
+        assert_eq!(result["mime"], "image/png");
+        assert_eq!(result["width"], 4);
+        assert_eq!(result["height"], 3);
+        let data = STANDARD
+            .decode(result["data_b64"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(&data[..8], b"\x89PNG\r\n\x1a\n", "PNG signature");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn image_thumbnail_validates_params_and_paths() {
+        let path = write_temp("image-params.png", &tiny_png());
+        let text = path.to_string_lossy().into_owned();
+        let cases = [
+            (
+                serde_json::json!({"path": &text, "max_size": 0}),
+                ErrorCode::BadRequest,
+            ),
+            (
+                serde_json::json!({"path": &text, "max_size": 4097}),
+                ErrorCode::BadRequest,
+            ),
+            (
+                serde_json::json!({"path": &text, "quality": 0}),
+                ErrorCode::BadRequest,
+            ),
+            (
+                serde_json::json!({"path": &text, "quality": 101}),
+                ErrorCode::BadRequest,
+            ),
+            (
+                serde_json::json!({"path": &text, "max_width": 0, "max_height": 4}),
+                ErrorCode::BadRequest,
+            ),
+            (
+                serde_json::json!({"path": &text, "max_width": 4, "max_height": 0}),
+                ErrorCode::BadRequest,
+            ),
+            (
+                serde_json::json!({"path": &text, "max_width": 4097, "max_height": 4}),
+                ErrorCode::BadRequest,
+            ),
+            (
+                serde_json::json!({"path": &text, "max_width": 4, "max_height": 4097}),
+                ErrorCode::BadRequest,
+            ),
+            (
+                serde_json::json!({"path": &text, "max_width": 4}),
+                ErrorCode::BadRequest,
+            ),
+            (
+                serde_json::json!({"path": &text, "max_height": 4}),
+                ErrorCode::BadRequest,
+            ),
+            (
+                serde_json::json!({"path": &text, "max_width": true, "max_height": 4}),
+                ErrorCode::BadRequest,
+            ),
+            (
+                serde_json::json!({"path": &text, "max_width": 4.5, "max_height": 4}),
+                ErrorCode::BadRequest,
+            ),
+            (
+                serde_json::json!({"path": &text, "max_width": "4", "max_height": 4}),
+                ErrorCode::BadRequest,
+            ),
+            (
+                serde_json::json!({
+                    "path": &text, "max_size": 0, "max_width": 4, "max_height": 4
+                }),
+                ErrorCode::BadRequest,
+            ),
+        ];
+        for (params, expected) in cases {
+            assert_eq!(
+                response_error(&call("image_thumbnail", params)).code,
+                expected
+            );
+        }
+        let wav = write_temp("image-unsupported.wav", &minimal_wav());
+        let response = call(
+            "image_thumbnail",
+            serde_json::json!({"path": wav.to_string_lossy()}),
+        );
+        assert_eq!(response_error(&response).code, ErrorCode::UnsupportedFormat);
+        let missing =
+            std::env::temp_dir().join(format!("cubby-kernel-missing-{}.png", std::process::id()));
+        let _ = std::fs::remove_file(&missing);
+        let response = call(
+            "image_thumbnail",
+            serde_json::json!({"path": missing.to_string_lossy()}),
+        );
+        assert_eq!(response_error(&response).code, ErrorCode::NotFound);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&wav);
+    }
+
+    #[test]
+    fn image_thumbnail_supports_rectangular_box_and_cancellation() {
+        let path = write_temp("image-box.png", &tiny_png());
+        let text = path.to_string_lossy().into_owned();
+        // 8x6 源图放进 4x2 包围盒：Pillow 取整得 3x2，而不是旧 max_size 的 4x3。
+        let response = call(
+            "image_thumbnail",
+            serde_json::json!({
+                "path": &text, "max_width": 4, "max_height": 2, "quality": 80
+            }),
+        );
+        let result = response_ok(&response);
+        assert_eq!(result["width"], 3);
+        assert_eq!(result["height"], 2);
+        let data = STANDARD
+            .decode(result["data_b64"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(&data[..8], b"\x89PNG\r\n\x1a\n", "PNG signature");
+
+        // 同时提供 max_size 时 max_width/max_height 生效。
+        let response = call(
+            "image_thumbnail",
+            serde_json::json!({
+                "path": &text, "max_size": 4, "max_width": 4, "max_height": 2
+            }),
+        );
+        let result = response_ok(&response);
+        assert_eq!(
+            (result["width"].as_u64(), result["height"].as_u64()),
+            (Some(3), Some(2))
+        );
+
+        let registry = DecoderRegistry::new();
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let response = handle_request(
+            &request(
+                "image_thumbnail",
+                serde_json::json!({"path": &text, "max_width": 4, "max_height": 4}),
+            ),
+            &registry,
+            &cancel,
+        );
+        assert_eq!(response_error(&response).code, ErrorCode::Cancelled);
+        let _ = std::fs::remove_file(&path);
     }
 }

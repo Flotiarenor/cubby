@@ -43,7 +43,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const PROTOCOL_MAJOR: u32 = 1;
 
 /// 协议次版本。只在新增方法、字段或能力枚举时递增。
-pub const PROTOCOL_MINOR: u32 = 0;
+pub const PROTOCOL_MINOR: u32 = 2;
 
 /// 当前构建的平台键，与 `shell/backend/native_platform.py` 的映射一致。
 pub fn platform_key() -> &'static str {
@@ -68,7 +68,7 @@ mod tests {
     #[test]
     fn version_line_matches_the_frozen_format() {
         let line = version_line();
-        assert_eq!(line, format!("{VERSION} (protocol 1.0)"));
+        assert_eq!(line, format!("{VERSION} (protocol 1.2)"));
         let mut parts = line.split(' ');
         assert!(
             parts
@@ -76,7 +76,7 @@ mod tests {
                 .is_some_and(|version| version.split('.').count() == 3)
         );
         assert_eq!(parts.next(), Some("(protocol"));
-        assert_eq!(parts.next(), Some("1.0)"));
+        assert_eq!(parts.next(), Some("1.2)"));
     }
 
     #[test]

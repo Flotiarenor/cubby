@@ -94,6 +94,21 @@ pub const SHORT_POOL_WORKERS: usize = 4;
 /// 抽帧池的 worker 数（`extract_frame`）。
 pub const FRAME_POOL_WORKERS: usize = 2;
 
+/// 图像缩略图池的 worker 数上限（`image_thumbnail`，独立于抽帧池与短请求池）。
+/// 运行时还会被可用并行度收紧；低内存设备应下调该值或收紧 `cubby-image` 的
+/// `MAX_DECODE_PIXELS`：单 worker 最坏可解 1 亿像素，6 并发瞬时内存可达数 GiB。
+pub const IMAGE_POOL_WORKERS: usize = 6;
+
+/// 图像缩略图（`image_thumbnail`）的单文件字节上限。
+pub const MAX_IMAGE_FILE_BYTES: u64 = 512 * 1024 * 1024;
+
+/// `image_thumbnail` 的尺寸与 JPEG 质量默认值和范围。
+pub const DEFAULT_IMAGE_THUMBNAIL_MAX_SIZE: u32 = 600;
+pub const MAX_IMAGE_THUMBNAIL_MAX_SIZE: u32 = 4096;
+pub const MIN_IMAGE_THUMBNAIL_QUALITY: u8 = 1;
+pub const MAX_IMAGE_THUMBNAIL_QUALITY: u8 = 100;
+pub const DEFAULT_IMAGE_THUMBNAIL_QUALITY: u8 = 85;
+
 /// 校验解码器输出的帧尺寸与像素缓冲长度；解码器实现必须在返回前调用。
 pub fn validate_raw_frame(
     width: u32,

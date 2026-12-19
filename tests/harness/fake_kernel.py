@@ -13,13 +13,15 @@ S3 的进程管理与 S4/S5 的解析、抽帧接入都要在不依赖真实内�
 - stdout 只写协议行：UTF-8 JSON、`\\n` 定界、二进制写、逐行 flush；人类日志走 stderr。
 - 启动第一行是 `hello` 事件（不带 `id`）；`hello` 不进入 `methods`。
 - 请求方法是 `capabilities`、`parse_audio`、`probe_video`、`extract_cover`、
-  `extract_frame`、`cancel`、`shutdown`；其他方法一律回 `unknown_method`。
+`extract_frame`、`image_thumbnail`、`cancel`、`shutdown`；其他方法一律回 `unknown_method`。
 - 假内核不读真实媒体内容：只校验参数形态、路径形态、文件类型与扩展名，然后返回
   固定的合成结果（取值见各 `_parse_audio` / `_probe_video` / `_extract_frame`）。
 - `extract_cover` 在 `normal` 下回 `ok:true` 且 `result:null`；加 `--cover-data` 时回
   `{"data_b64", "mime"}`（短假 PNG），给 base64 解码与字段校验留可测路径。
 - `extract_frame` 回完整结果信封（短假 JPEG 的 `data_b64`、`mime`、`width`、`height`、
   `seek`、`decoder`）；`max_width` 为 0 时用原始尺寸 1280×720，否则按它等比缩小。
+- `image_thumbnail` 支持旧 `max_size` 方形包围盒与协议 1.2 的 `max_width`/`max_height`
+  非方形包围盒（成对提供，覆盖 `max_size`），尺寸取整与 Pillow `thumbnail` 一致。
 - `cancel` 与 `shutdown` 是控制方法，`bad_json` / `oversize` / `unknown_id` 只作用于
   工作方法，自检与测试可以干净收尾；`hang`（任何请求都不回）与 `crash`（收到任何
   请求就退出）是例外。
@@ -31,7 +33,7 @@ S3 的进程管理与 S4/S5 的解析、抽帧接入都要在不依赖真实内�
 
 用法：
     python -u tests/harness/fake_kernel.py [--mode <mode>] [--fail-method <method> <code>] ...
-    python -u tests/harness/fake_kernel.py --version        # 输出 `<semver> (protocol 1.0)`
+python -u tests/harness/fake_kernel.py --version        # 输出 `<semver> (protocol 1.2)`
     python -u tests/harness/fake_kernel.py --selfcheck      # 自检，退出码 0/1
     python -u tests/harness/fake_kernel.py --script <文件>  # 回放 JSON 行请求脚本
 """
@@ -56,7 +58,7 @@ from functools import partial
 from pathlib import Path
 
 PROTOCOL = 1
-PROTOCOL_MINOR = 0
+PROTOCOL_MINOR = 2
 VERSION = '0.1.0'
 
 #: 单行协议行的字节上限（2.4：单行 ≤ 24 MiB）。
@@ -83,6 +85,7 @@ METHODS = [
     'probe_video',
     'extract_cover',
     'extract_frame',
+    'image_thumbnail',
     'cancel',
     'shutdown',
 ]
@@ -121,6 +124,7 @@ AUDIO_FIELDS = ['title', 'artist', 'album', 'album_artist', 'track', 'duration',
 VIDEO_FIELDS = ['duration', 'width', 'height', 'container', 'video_codec', 'has_embedded_cover']
 AUDIO_EXTS = ['.mp3', '.flac', '.wav', '.aac', '.ogg', '.wma', '.m4a', '.opus', '.ape', '.wv']
 VIDEO_EXTS = ['.mp4', '.mkv', '.webm', '.avi', '.mov', '.flv', '.wmv']
+IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp']
 EMBEDDED_COVER_EXTS = ['.mp3', '.flac', '.m4a', '.mp4', '.aac']
 
 #: 3.1 的格式短名（只用于诊断与差异记录）。
@@ -160,10 +164,30 @@ FAKE_COVER_MIME = 'image/png'
 FAKE_FRAME_MIME = 'image/jpeg'
 FAKE_DECODER = 'fake_frame'
 
-#: `--version` 的输出格式（S1 冻结：`<semver> (protocol 1.0)`）。
+#: `--version` 的输出格式（`<semver> (protocol 1.2)`）。
 _VERSION_TEXT = re.compile(r'\d+\.\d+\.\d+ \(protocol \d+\.\d+\)')
 
 _SELF_PATH = Path(__file__).resolve()
+
+
+def _round_aspect(number: float, key: Callable[[float], float]) -> int:
+    return max(min(math.floor(number), math.ceil(number), key=key), 1)
+
+
+def fit_thumbnail_box(width: int, height: int,
+                      max_width: int, max_height: int) -> tuple[int, int]:
+    """与 Pillow `thumbnail((max_width, max_height))` 一致的等比缩放取整。"""
+    if width <= max_width and height <= max_height:
+        return width, height
+    aspect = width / height
+    if max_width / max_height >= aspect:
+        def key_x(number: float) -> float:
+            return abs(aspect - number / max_height)
+        return _round_aspect(max_height * aspect, key_x), max_height
+
+    def key_y(number: float) -> float:
+        return 0.0 if number == 0 else abs(aspect - max_width / number)
+    return max_width, _round_aspect(max_width / aspect, key_y)
 
 
 def platform_key() -> str:
@@ -376,6 +400,7 @@ class FakeKernel:
             'probe_video': self._probe_video,
             'extract_cover': self._extract_cover,
             'extract_frame': self._extract_frame,
+            'image_thumbnail': self._image_thumbnail,
         }
         builder = builders.get(method)
         if builder is None:
@@ -480,6 +505,49 @@ class FakeKernel:
             'height': height,
             'seek': float(seeks[0]),
             'decoder': FAKE_DECODER,
+        }, None
+
+    def _image_thumbnail(self, params: dict) -> tuple[dict | None, tuple[str, str] | None]:
+        path, error = self._check_path(params)
+        if error is not None:
+            return None, error
+        max_size = params.get('max_size', 600)
+        if isinstance(max_size, bool) or not isinstance(max_size, int) or not 1 <= max_size <= 4096:
+            return None, ('bad_request', 'params.max_size must be an integer in 1..4096')
+        max_width = params.get('max_width')
+        max_height = params.get('max_height')
+        if max_width is None and max_height is None:
+            box_width, box_height = max_size, max_size
+        elif max_width is None or max_height is None:
+            return None, (
+                'bad_request',
+                'params.max_width and params.max_height must be provided together',
+            )
+        else:
+            for name, value in (('max_width', max_width), ('max_height', max_height)):
+                if isinstance(value, bool) or not isinstance(value, int) \
+                        or not 1 <= value <= 4096:
+                    return None, (
+                        'bad_request',
+                        f'params.{name} must be an integer in 1..4096',
+                    )
+            box_width, box_height = max_width, max_height
+        quality = params.get('quality', 85)
+        if isinstance(quality, bool) or not isinstance(quality, int) or not 1 <= quality <= 100:
+            return None, ('bad_request', 'params.quality must be an integer in 1..100')
+        error = self._check_file(path)
+        if error is not None:
+            return None, error
+        error = self._unsupported(path, IMAGE_EXTS, 'image_thumbnail')
+        if error is not None:
+            return None, error
+        width, height = fit_thumbnail_box(
+            ORIGINAL_FRAME_WIDTH, ORIGINAL_FRAME_HEIGHT, box_width, box_height)
+        return {
+            'data_b64': base64.b64encode(FAKE_FRAME_BYTES).decode('ascii'),
+            'mime': FAKE_FRAME_MIME,
+            'width': width,
+            'height': height,
         }, None
 
     # ------------------------------------------------------------------ 参数与文件校验
@@ -797,7 +865,7 @@ def _check_version_flag(samples: dict[str, Path]) -> None:
     _expect(_VERSION_TEXT.fullmatch(text) is not None, f'--version format mismatch: {text!r}')
     _expect(text == f'{VERSION} (protocol {PROTOCOL}.{PROTOCOL_MINOR})',
             f'--version output {text!r} does not match frozen constants')
-    _expect(text.endswith('(protocol 1.0)'), f'--version does not report protocol 1.0: {text!r}')
+    _expect(text.endswith('(protocol 1.2)'), f'--version does not report protocol 1.2: {text!r}')
     _expect(completed.stderr == '', f'--version must not write stderr: {completed.stderr!r}')
 
 
@@ -946,6 +1014,51 @@ def _check_extract_frame(samples: dict[str, Path]) -> None:
                 f"extract_frame max_width=0 size={original['width']}x{original['height']}")
         _expect(original['seek'] == 0.0, f"extract_frame first seek={original['seek']!r}")
         _shutdown_and_expect_exit(child, 4)
+
+
+def _check_image_thumbnail(samples: dict[str, Path]) -> None:
+    image = str(samples['image'])
+    with _ChildSession() as child:
+        _read_hello(child)
+        result = _expect_ok(
+            child.request(1, 'image_thumbnail',
+                          {'path': image, 'max_size': 320, 'quality': 85}), 1)
+        _expect(isinstance(result, dict), 'image_thumbnail result is not an object')
+        _expect(set(result) == {'data_b64', 'mime', 'width', 'height'},
+                f'image_thumbnail fields={sorted(result)!r}')
+        _expect(result['mime'] == FAKE_FRAME_MIME, f"image_thumbnail mime={result['mime']!r}")
+        _expect((result['width'], result['height']) == (320, 180),
+                f"image_thumbnail max_size=320 size={result['width']}x{result['height']}")
+        boxed = _expect_ok(
+            child.request(2, 'image_thumbnail',
+                          {'path': image, 'max_width': 300, 'max_height': 200, 'quality': 85}), 2)
+        _expect((boxed['width'], boxed['height']) == (300, 169),
+                f"image_thumbnail box=300x200 size={boxed['width']}x{boxed['height']}")
+        _shutdown_and_expect_exit(child, 3)
+
+
+def _check_reject_image_params(samples: dict[str, Path]) -> None:
+    image = str(samples['image'])
+    cases = [
+        ('max_size 0', {'path': image, 'max_size': 0}),
+        ('max_size 4097', {'path': image, 'max_size': 4097}),
+        ('only max_width', {'path': image, 'max_width': 300}),
+        ('only max_height', {'path': image, 'max_height': 200}),
+        ('max_width 0', {'path': image, 'max_width': 0, 'max_height': 200}),
+        ('max_height 4097', {'path': image, 'max_width': 300, 'max_height': 4097}),
+        ('max_width bool', {'path': image, 'max_width': True, 'max_height': 200}),
+        ('quality 0', {'path': image, 'quality': 0}),
+    ]
+    with _ChildSession() as child:
+        _read_hello(child)
+        req_id = 0
+        for label, params in cases:
+            req_id += 1
+            try:
+                _expect_error(child.request(req_id, 'image_thumbnail', params), req_id, 'bad_request')
+            except AssertionError as exc:
+                raise AssertionError(f'{label}: {exc}') from exc
+        _shutdown_and_expect_exit(child, req_id + 1)
 
 
 def _check_cancel_unknown_target(samples: dict[str, Path]) -> None:
@@ -1343,6 +1456,7 @@ def _selfcheck_checks(samples: dict[str, Path],
     add('extract_cover_none', _check_extract_cover_none)
     add('extract_cover_data', _check_extract_cover_data)
     add('extract_frame_roundtrip', _check_extract_frame)
+    add('image_thumbnail_roundtrip', _check_image_thumbnail)
     add('cancel_unknown_target', _check_cancel_unknown_target)
     add('shutdown_and_eof', _check_shutdown_and_eof)
     add('script_replay', _check_script_replay)
@@ -1352,6 +1466,7 @@ def _selfcheck_checks(samples: dict[str, Path],
     add('reject_relative_path', _check_reject_relative_path)
     add('reject_nul_path', _check_reject_nul_path)
     add('reject_frame_params', _check_reject_frame_params)
+    add('reject_image_params', _check_reject_image_params)
     add('reject_non_finite_seek', _check_reject_non_finite_seek)
     add('reject_malformed_json', _check_reject_malformed_json)
     add('error_not_found', _check_error_not_found)
@@ -1384,6 +1499,8 @@ def run_selfcheck(mode_filter: str | None) -> int:
         wav.write_bytes(b'fake wav')
         video = root / 'sample.mp4'
         video.write_bytes(b'fake video')
+        image = root / 'sample.png'
+        image.write_bytes(b'fake image')
         text = root / 'notes.txt'
         text.write_text('not media', encoding='utf-8')
         folder = root / 'folder.mp3'
@@ -1400,6 +1517,7 @@ def run_selfcheck(mode_filter: str | None) -> int:
             'audio': audio,
             'wav': wav,
             'video': video,
+            'image': image,
             'text': text,
             'folder': folder,
             'missing': root / 'missing.mp3',
@@ -1439,7 +1557,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--script', type=Path, default=None,
                         help='回放一份 JSON 行请求脚本，再继续读 stdin')
     parser.add_argument('--version', action='store_true',
-                        help='输出 `<semver> (protocol 1.0)` 后退出')
+                        help='输出 `<semver> (protocol 1.2)` 后退出')
     parser.add_argument('--selfcheck', action='store_true',
                         help='拉起子进程跑固定会话，逐条 PASS/FAIL，退出码 0/1')
     return parser

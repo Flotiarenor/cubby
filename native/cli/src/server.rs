@@ -5,9 +5,11 @@
 //! - `stdin-reader` 线程独立读 stdin 并按行上限切分，行长超限时丢弃该行剩余部分；
 //!   它只管读，因此 worker 阻塞在解码上时 EOF 仍能被观察到。
 //! - 分发线程（主线程）处理事件：`cancel` 立即查在途表并点亮目标取消标志；`shutdown`
-//!   先写应答再取消在途请求；其余请求登记到在途表后投入短请求池或抽帧池。
+//!   先写应答再取消在途请求；其余请求登记到在途表后投入对应池。
 //! - 短请求池（`SHORT_POOL_WORKERS`）执行 `capabilities`/`parse_audio`/`probe_video`/
-//!   `extract_cover`；抽帧池（`FRAME_POOL_WORKERS`）执行 `extract_frame`。
+//!   `extract_cover`；抽帧池（`FRAME_POOL_WORKERS`）执行 `extract_frame`；图像缩略图池
+//!   （`IMAGE_POOL_WORKERS` 为上限，运行时不超过可用并行度）单独执行 `image_thumbnail`，
+//!   避免缩略图把抽帧请求堵在队列里，也不把高核开发机的 worker 数外推到低核设备。
 //! - 响应由 worker 直接写 stdout（互斥锁保证一次只写一行并 flush）；写出前过
 //!   `encode_response_line`，超过单行上限改写为 `too_large`。
 
@@ -19,7 +21,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cubby_kernel_core::decoder::DecoderRegistry;
-use cubby_kernel_core::limits::{FRAME_POOL_WORKERS, MAX_CONTROL_LINE_BYTES, SHORT_POOL_WORKERS};
+use cubby_kernel_core::limits::{
+    FRAME_POOL_WORKERS, IMAGE_POOL_WORKERS, MAX_CONTROL_LINE_BYTES, SHORT_POOL_WORKERS,
+};
 use cubby_kernel_core::protocol::best_effort_id;
 use cubby_kernel_core::{
     CancelToken, KernelError, Request, Response, capabilities, encode_response_line,
@@ -53,6 +57,7 @@ pub fn run() -> i32 {
     let (event_tx, event_rx) = mpsc::channel::<ReaderEvent>();
     let (short_tx, short_rx) = mpsc::channel::<Job>();
     let (frame_tx, frame_rx) = mpsc::channel::<Job>();
+    let (image_tx, image_rx) = mpsc::channel::<Job>();
 
     let mut threads = Vec::new();
     match spawn_reader(event_tx) {
@@ -90,12 +95,30 @@ pub fn run() -> i32 {
             return 1;
         }
     }
+    let available_parallelism = thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(1);
+    match spawn_pool(
+        "image",
+        image_pool_worker_count(available_parallelism),
+        image_rx,
+        &registry,
+        &state,
+        &output,
+    ) {
+        Ok(handles) => threads.extend(handles),
+        Err(error) => {
+            eprintln!("[cubby-kernel] failed to start image pool: {error}");
+            return 1;
+        }
+    }
 
     let dispatcher = Dispatcher {
         output,
         state,
         short: short_tx,
         frame: frame_tx,
+        image: image_tx,
     };
     let code = dispatcher.run(&event_rx);
     // 分发线程结束时投递通道随 dispatcher 关闭；worker 在收尾后退出。进程退出由
@@ -215,6 +238,25 @@ struct Dispatcher {
     state: Arc<InFlight>,
     short: Sender<Job>,
     frame: Sender<Job>,
+    image: Sender<Job>,
+}
+
+/// 业务方法对应的 worker 池。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PoolKind {
+    Short,
+    Frame,
+    Image,
+}
+
+impl PoolKind {
+    fn for_method(method: &str) -> Self {
+        match method {
+            "extract_frame" => Self::Frame,
+            "image_thumbnail" => Self::Image,
+            _ => Self::Short,
+        }
+    }
 }
 
 impl Dispatcher {
@@ -343,12 +385,15 @@ impl Dispatcher {
             eprintln!("[cubby-kernel] dropped duplicate in-flight request id {id}");
             return;
         }
-        let is_frame = request.method == "extract_frame";
+        let sender = match PoolKind::for_method(&request.method) {
+            PoolKind::Short => &self.short,
+            PoolKind::Frame => &self.frame,
+            PoolKind::Image => &self.image,
+        };
         let job = Job {
             request,
             cancel: token,
         };
-        let sender = if is_frame { &self.frame } else { &self.short };
         if sender.send(job).is_err() {
             self.state.finish(id);
             self.write_error(id, KernelError::internal("worker pool is not available"));
@@ -475,6 +520,11 @@ fn spawn_pool(
     Ok(handles)
 }
 
+/// 图像缩略图池实际 worker 数：常量是上限，同时不超过可用并行度。
+fn image_pool_worker_count(available_parallelism: usize) -> usize {
+    IMAGE_POOL_WORKERS.min(available_parallelism.max(1))
+}
+
 fn worker_loop(
     receiver: &Mutex<Receiver<Job>>,
     registry: &DecoderRegistry,
@@ -583,5 +633,26 @@ mod tests {
         state.cancel_all();
         assert!(token.is_cancelled());
         state.finish(2);
+    }
+
+    #[test]
+    fn image_thumbnail_uses_its_own_pool() {
+        assert_eq!(PoolKind::for_method("extract_frame"), PoolKind::Frame);
+        assert_eq!(PoolKind::for_method("image_thumbnail"), PoolKind::Image);
+        assert_eq!(PoolKind::for_method("parse_audio"), PoolKind::Short);
+        assert_eq!(PoolKind::for_method("capabilities"), PoolKind::Short);
+        assert_ne!(
+            PoolKind::for_method("image_thumbnail"),
+            PoolKind::for_method("extract_frame")
+        );
+    }
+
+    #[test]
+    fn image_pool_workers_do_not_exceed_available_parallelism() {
+        assert_eq!(image_pool_worker_count(0), 1);
+        assert_eq!(image_pool_worker_count(1), 1);
+        assert_eq!(image_pool_worker_count(4), 4);
+        assert_eq!(image_pool_worker_count(6), 6);
+        assert_eq!(image_pool_worker_count(32), IMAGE_POOL_WORKERS);
     }
 }

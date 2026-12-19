@@ -1,0 +1,19 @@
+[package]
+name = "cubby-image"
+description = "Cubby 原生后端的图像能力库：解码、缩略图、dHash、动画 WebP 与条带重排"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+image.workspace = true
+fast_image_resize.workspace = true
+jpeg-encoder.workspace = true
+png.workspace = true
+libwebp-sys2.workspace = true
+bytemuck.workspace = true
+zune-jpeg.workspace = true
+imagesize.workspace = true
+webp-animation.workspace = true

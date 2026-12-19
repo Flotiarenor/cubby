@@ -1,9 +1,11 @@
 # 原生内核（Rust sidecar）
 
-`cubby-kernel` 是壳自有的共享 sidecar：解析音频标签 / 时长、内嵌封面、视频信息与
-（S5 起的）平台抽帧。它只读媒体文件、只经 stdin/stdout 说 JSON 行协议（v1），
-不持有用户状态与缓存。子系统约定与阅读路径见 [AGENTS.md](AGENTS.md)；基准与资源
-上限的阈值与依据见 [BENCHMARKS.md](BENCHMARKS.md)。
+`cubby-kernel` 是壳自有的共享 sidecar，也是与 Python 后端并列的 Rust 原生后端的当前
+实现：v1 负责解析音频标签 / 时长、内嵌封面、视频信息与（S5 起的）平台抽帧。它只读
+媒体文件、只经 stdin/stdout 说 JSON 行协议（v1）、不持有用户状态与缓存——这是协议 v1
+的服务边界，不是 Rust 后端的职责上限；原生后端的定位、状态与缓存归属、图像能力方向见
+下文「原生后端定位与图像能力方向」。子系统约定与阅读路径见
+[AGENTS.md](AGENTS.md)；基准与资源上限的阈值与依据见 [BENCHMARKS.md](BENCHMARKS.md)。
 
 本文件按 S6 原生侧完成时的实际状态编写：完整能力矩阵（10 种音频扩展名 + 7 种视频扩展名、
 5 种内嵌封面）不变；Windows 构建注册 Media Foundation 与 Shell 缩略图，Linux 构建在运行时
@@ -15,7 +17,7 @@ Android 执行路径未实现（库形态保留）。后续步骤在各自段落
 
 ```
 native/
-├── Cargo.toml            # workspace：成员 core 与 cli
+├── Cargo.toml            # workspace：成员 core、image 与 cli
 ├── Cargo.lock            # 入库；构建与发布统一 --locked
 ├── rust-toolchain.toml   # 只固定 channel 与 components（rustfmt、clippy）
 ├── core/                 # cubby-kernel-core：库（协议、解析、抽帧公共路径、解码器 trait）
@@ -82,7 +84,7 @@ cargo test --locked
   固定工具链；脚本用 `cargo build --release --locked`，再用 `shutil.copy2` 把
   `native/target/release/cubby-kernel(.exe)` 复制到 `native/bin/<platform-key>/`
   （保留 Linux 可执行位）。平台键与目标路径来自 `shell/backend/native_platform.py`。
-- `--version` 固定输出 `<semver> (protocol <major>.<minor>)`，例如 `0.1.0 (protocol 1.0)`；
+- `--version` 固定输出 `<semver> (protocol <major>.<minor>)`，例如 `0.1.0 (protocol 1.2)`；
   `build_native.py --check` 校验产物存在、版本行格式与协议主版本为 1。
 - 首次构建需要从 crates.io 取依赖并生成 / 核对 `native/Cargo.lock`；`--locked` 保证
   CI 与发布用同一份锁定版本。离线环境需要预先有对应的 registry 缓存；不使用 vendoring。
@@ -107,18 +109,46 @@ cargo test --locked
 
 - 线路：stdin/stdout 每行一个 UTF-8 JSON 对象；stdout 只由单写者逐行写出并 flush；
   人类日志只写 stderr（库代码不向 stdout 打印）。启动第一行是 `hello` 事件。
-- 方法集与错误码按设计稿 v1 冻结：`capabilities`、`parse_audio`、`probe_video`、
-  `extract_cover`、`extract_frame`、`cancel`、`shutdown` + `hello` 事件；错误码
+- 方法集在协议 v1 基础上按次版本递增扩展：v1.1 新增 `image_thumbnail`，v1.2 为其增加
+  可选 `max_width`/`max_height` 非方形包围盒参数。当前方法为
+  `capabilities`、`parse_audio`、`probe_video`、`extract_cover`、`extract_frame`、
+  `image_thumbnail`、`cancel`、`shutdown` + `hello` 事件；错误码
   `bad_request`、`not_found`、`not_a_file`、`io`、`unsupported_format`、`parse_failed`、
   `decoder_unavailable`、`frame_unavailable`、`too_large`、`unknown_method`、`cancelled`、
   `internal`。
 - 线程模型：独立 stdin 读线程按 1 MiB 行上限切分（行长超限时丢弃到换行，只保留前缀
   里的 id 回 `too_large`）；分发线程即时处理 `cancel`（查在途表点亮取消标志）；短请求池
   （4 个 worker）执行 `capabilities`/`parse_audio`/`probe_video`/`extract_cover`，抽帧池
-  （2 个 worker）执行 `extract_frame`；响应由 worker 在互斥锁内整行写 stdout。
+  （2 个 worker）执行 `extract_frame`，图像缩略图池（`IMAGE_POOL_WORKERS` 为上限 6，
+  运行时不超过可用并行度）单独执行 `image_thumbnail`；响应由 worker 在互斥锁内整行写 stdout。
+- `image_thumbnail`（协议 1.2）：参数 `path`（绝对路径）、`max_size`（1–4096，默认 600，
+  等比缩小到方形包围盒内、不放大）、可选 `max_width`/`max_height`（各 1–4096，必须成对
+  提供；提供时覆盖 `max_size`，按非方形包围盒等比缩小、不放大）、`quality`（1–100，默认
+  85）；目标尺寸取整与 Pillow `thumbnail((w, h))` 一致；成功返回
+  `{data_b64, mime, width, height}`，单张输出上限 8 MiB。`mime` 按源格式保持：JPEG 用
+  传入质量经 `jpeg-encoder` 编成 baseline 4:2:0（平均色度下采样、优化 Huffman），PNG 保留
+  灰度（含 LA/GA）的 8/16-bit 与调色板/alpha 语义：RGB/RGBA 8-bit 直通，真 16-bit RGB/RGBA
+  先按满量程四舍五入降到 8-bit 再缩放输出 RGB8/RGBA8；不透明 RGBA 仍输出无 alpha 的
+  灰度/RGB；调色板走索引原生路径（保留 1/2/4/8-bit 输入索引，用 `fast_image_resize` 的
+  `Nearest` 直接缩放索引，按使用到的源调色板项线性压缩 PLTE 与 tRNS，并按最小可容纳位深
+  重打包输出 Indexed；不透明调色板不写 tRNS）。GIF 保留 alpha（单帧编码 speed 30 不变）、
+  BMP 输出 RGB、WebP 直接调用静态 libwebp 的单图有损入口 `WebPEncodeRGBA`（质量 82，保留
+  alpha）；不把 PNG/WebP 统一转成 JPEG。解码走 `cubby-image`：JPEG 优先用 `zune-jpeg` 的
+  reduced-IDCT 缩放解码（只用 2 的幂档位 1/8、1/4、1/2，按目标尺寸选缩小最强且两边仍不小于
+  目标的一档，不够时回退全尺寸，再交给 `fast_image_resize` 精确缩放；分数档位因速度收益
+  有限且柔化画面而不用），PNG 直接用 `png` 解码/编码，其余格式走 `image`；解码按
+  源格式直接产出 RGB8 或 RGBA8（不透明 PNG/BMP/JPEG 不经过 RGBA 往返），缩放通过
+  `ImageRef` 借用源缓冲。PNG 压缩先用 Level 1，高度可压缩的图形/调色板/alpha 图再用
+  Level 6 重编码；结构、alpha 与尺寸规则不变，见 [BENCHMARKS.md](BENCHMARKS.md)。支持
+  `.png/.jpg/.jpeg/.gif/.bmp/.webp`，错误映射为 `bad_request` / `not_found` /
+  `not_a_file` / `too_large` / `unsupported_format` / `parse_failed` / `io` / `internal`；
+  `image_thumbnail` 使用独立图像缩略图池，不与 `extract_frame` 争用抽帧池。
 - 取消：目标请求以 `cancelled` 结束；目标已完成或 id 不存在时 `cancel` 仍返回
   `ok:true`。`shutdown` 先写应答，再取消在途请求，最多等 0.5 秒后以退出码 0 退出；stdin
   EOF 时取消在途请求，最多等 2 秒收尾后以退出码 0 退出。
+  `image_thumbnail` 的取消回调在解码头/解码后、缩放前后、编码前后检查；JPEG 缩放解码还交给
+  `zune-jpeg` 按 MCU 轮询协作取消。单次底层 PNG/WebP 解码或各编码器单次调用内部不可抢占，
+  PNG 快速/精编两遍之间也检查取消；取消会等当前不可抢占调用返回后在下一个检查点生效。
 - 响应写出前检查编码后长度，超过 24 MiB 单行上限时改写为同 id 的 `too_large` 错误行。
   16 MiB 封面的 base64 约 22.4 MiB，落在单行上限内。
 - `extract_frame` 的参数校验（`seeks` 非空、有限、非负、最多 8 项；`quality` 1–31、
@@ -438,24 +468,41 @@ Linux 构建（`x86_64-unknown-linux-gnu`）在 `native/core/src/linux_decoder/`
 音频文件 256 MiB、视频文件 8 GiB、ID3v2 标签 64 MiB、FLAC 单块 32 MiB、WAV `LIST` 4 MiB、
 MP4 `moov` 64 MiB、顶层盒 4096、盒嵌套 12 层、解析循环 10 万次、Ogg 单包 16 MiB、
 APEv2 标签 32 MiB、ASF 描述对象 16 MiB、ASF 对象嵌套 4 层、FLV 脚本标签 4 MiB、
-EBML 字符串 1 KiB、短请求池 4、抽帧池 2。
+EBML 字符串 1 KiB、短请求池 4、抽帧池 2、图像缩略图池 6。
+图像缩略图池的 6 是上限，运行时取 `min(6, 可用并行度)`；每个 worker 最坏可解码 1 亿像素
+（原始 RGBA 约 400 MiB，叠加解码/转换临时缓冲可达 GiB 级），6 并发最坏瞬时内存可达数 GiB。
+该值来自 32 线程开发机基准，不是低配设备承诺；内存受限设备应下调 `IMAGE_POOL_WORKERS`
+或收紧 `MAX_DECODE_PIXELS`。
 
 ## crate 选型与许可
 
-- 直接依赖：`serde`（`derive`）、`serde_json`、`base64`，以及仅在 Windows 目标启用的
-  `windows`（0.101，Microsoft，MIT OR Apache-2.0）。`windows` 拉入 10 个同许可的传递 crate
-  （`windows-core`、`windows-collections`、`windows-future`、`windows-link`、`windows-numerics`、
-  `windows-reference`、`windows-result`、`windows-strings`、`windows-threading`、`windows-time`）；
-  `Cargo.lock` 现锁定 23 个第三方 crate（S2b 的 12 个 + Windows 的 11 个）。S2b 补齐 12 种格式
-  时未新增 crate（各容器解析器为仓库内自写实现）；S5 只为 Windows 平台解码新增 `windows`
-  及其传递依赖；S6 的 Linux 解码器**未新增任何 crate**（只用 std 与系统 `libdl` 做
-  `dlopen`/`dlsym`，GStreamer 库与插件在运行时按系统安装加载），不引任何自带视频解码器的 crate。
+- 直接依赖：
+  - `cubby-kernel-core`：`serde`（`derive`）、`serde_json`、`base64`，以及仅在 Windows 目标启用的
+    `windows`（0.101，Microsoft，MIT OR Apache-2.0）。`windows` 拉入 10 个同许可的传递 crate
+    （`windows-core`、`windows-collections`、`windows-future`、`windows-link`、`windows-numerics`、
+    `windows-reference`、`windows-result`、`windows-strings`、`windows-threading`、`windows-time`）。
+  - `cubby-image`：`image` 0.25.10（MIT OR Apache-2.0，仅开 `jpeg`、`png`、`gif`、`bmp`、`webp`、
+    `ico`）、`zune-jpeg` 0.5.17（MIT OR Apache-2.0，与 `image` 已锁定的版本相同，用于 JPEG
+    缩略图 reduced-IDCT 缩放解码）、`fast_image_resize` 6.2.0（MIT OR Apache-2.0）、
+    `imagesize` 0.15.0（MIT，仅开 `jpeg`、`png`、`gif`、`bmp`、`webp`）、`webp-animation`
+    0.10.0（MIT OR Apache-2.0，启用 `static`，经 `libwebp-sys2` 0.2.0 / 0.1.11 静态编入
+    libwebp C 源码，BSD-3-Clause）、`jpeg-encoder` 0.7.1（`(MIT OR Apache-2.0) AND IJG`，
+    启用 `simd`，用于 JPEG 缩略图编码）、`png` 0.18.1（MIT OR Apache-2.0，与 `image`
+    锁定的同版本，直接用于 PNG 缩略图解码/编码）、`libwebp-sys2` 0.2.0（BSD-3-Clause，
+    启用 `static` 与 `0_5`，直接调用静态 libwebp 的单帧有损编码）与 `bytemuck` 1.25.2
+    （Zlib OR Apache-2.0 OR MIT，用于灰度 16-bit 缓冲的切片转换）；后三个及其许可原本已在依赖树
+    与清单中，只有 `jpeg-encoder` 是新增第三方 crate。
+  - `Cargo.lock` 现锁定 65 个第三方 crate（原有 23 个 + 图像能力 42 个；其中 M0 为 41 个，
+    缩略图编码优化新增 `jpeg-encoder` 1 个）。S2b 补齐 12 种格式
+    时未新增 crate（各容器解析器为仓库内自写实现）；S5 只为 Windows 平台解码新增 `windows`
+    及其传递依赖；S6 的 Linux 解码器未新增 crate（只用 std 与系统 `libdl` 做
+    `dlopen`/`dlsym`，GStreamer 库与插件在运行时按系统安装加载），不引任何自带视频解码器的 crate。
 - Windows 解码只用 `windows` crate 的 Win32 绑定（Media Foundation、`IShellItemImageFactory`、
   GDI、COM），许可文本在 `licenses/rust/windows*/`；非 Windows 目标不编译这些代码与依赖。
   Linux 解码不引入新许可文本（`libdl` 是 glibc 的一部分，GStreamer 由运行环境提供、不随产物
   分发）。
-- 不引任何自带视频解码器的 crate、不引编解码 SDK；JPEG 编码自写；各格式按容器规范
-  独立实现。
+- 不引任何自带视频解码器的 crate、不引视频编解码 SDK；平台视频抽帧仍走系统解码器；
+  图像库只处理静态图与动画图像。各媒体容器格式按规范自写解析。
 - 许可清单一律并入仓库根 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)（单一
   来源，不在此维护第二份）；每个 crate 的许可全文放在 `licenses/rust/<crate>-<version>/`，
   说明见 [licenses/rust/README.md](../licenses/rust/README.md)。新增 crate 前先过许可与体积
@@ -478,6 +525,106 @@ EBML 字符串 1 KiB、短请求池 4、抽帧池 2。
   用 `CREATE_NO_WINDOW` 隐藏控制台；`CREATE_NEW_PROCESS_GROUP` 只作附加标志，`cwd` 由
   壳侧固定为系统临时目录、`stdin`/`stdout`/`stderr` 为二进制管道（S3 落地，本仓库不
   在 Rust 侧设置这些进程属性）。
+
+## 原生后端定位与图像能力方向（设计稿，尚未实装）
+
+Cubby 的后端由 Python 与 Rust 两个并列的后端构成，不是“Python 主后端 + 若干原生解析
+小部件”。Python 后端负责插件宿主与业务编排：Flask 路由、插件加载、设置与用户配置、
+目录与数据生命周期、跨插件契约。Rust 原生后端负责偏向内核的工作：格式解析、媒体解码
+与编码、图像处理、批量计算，以及这些计算产生的派生数据与大块内存的持有。
+
+前文描述的 `cubby-kernel` v1——只读媒体文件、只经 stdin/stdout 说 JSON 行协议、不持有
+用户状态与缓存——是协议 v1 这一阶段的服务边界，不是 Rust 的职责上限。后续原生能力可以
+持有缓存与内存；数据放哪一侧由所有权与性能决定。形态保持“一个共享原生核心，多种承载”：
+桌面为 sidecar 进程，Android 为进程内原生库（执行路径未实装），不按插件各自启动原生进程。
+
+### 图像能力（替换 Pillow 的运行时调用）
+
+需要替换的运行时调用点：
+
+| 调用点 | 需要的能力 |
+| --- | --- |
+| `shell/backend/thumb_cache.py` | 多格式解码、等比缩小、按源格式或统一格式编码 JPEG/PNG/WebP |
+| `plugins/image-viewer/backend/thumbs.py` | 仅读文件头取宽高；旧兼容入口的 300px 缩略图复用同一管线 |
+| `plugins/image-cleaner/backend/hashes.py` | 解码、转灰度、缩到 9×8、相邻像素比较得到 dHash |
+| `plugins/pixiv-sync/backend/pixiv_sync/gif_convert.py` | 多帧 GIF 解码（逐帧时长、循环次数），编码无损动画 WebP |
+| `plugins/pixiv-sync/backend/pixiv_sync/ugoira.py` | zip 内 PNG 帧解码转 RGB，编码有损动画 WebP，带帧时长、循环与帧数/像素上限 |
+| `plugins/manga-library/backend/libs/jm_mini.py` | 解码、转 RGB、按条带公式重排行、编码 JPEG |
+
+开发工具与测试继续可以依赖 Pillow（`requirements-dev.txt`），Android 运行时不安装它。
+`main.py` 的 Linux 窗口图标 ICO 转 PNG 只在桌面 Linux 路径触发，可改用 `image` 的 ICO
+解码或在构建期预生成 PNG。
+
+选型（2026-12-20 调研，版本以实施时入库的锁定值为准）：
+
+| 需求 | crate | 版本 | 许可 | 说明 |
+| --- | --- | --- | --- | --- |
+| 通用解码与部分编码 | `image` | 0.25.10 | MIT OR Apache-2.0 | 关闭默认特性，只开 `jpeg`、`png`、`gif`、`bmp`、`webp`、`ico`，避免 AVIF/EXR 等重依赖；JPEG 解码走 `zune-jpeg`，GIF 支持多帧，WebP 走 `image-webp` |
+| WebP 静图有损/无损编解码 | `image-webp` | 0.2.5 | MIT OR Apache-2.0 | 随 `image` 的 `webp` 特性引入，纯 Rust；解码覆盖有损/无损/alpha/动画，**不编码动画** |
+| 动画 WebP 编码（无损与有损） | `webp-animation` | 0.10.0 | MIT OR Apache-2.0 | 经 `libwebp-sys2` 0.2.0（BSD-3-Clause）封装 libwebp；帧时间戳、循环、无损/有损与质量可配；启用 `static` 编入内置 libwebp，是这组选型唯一的 C 依赖 |
+| JPEG 缩略图编码 | `jpeg-encoder` | 0.7.1 | (MIT OR Apache-2.0) AND IJG | 纯 Rust；仅用于 `cubby-image` 的 JPEG 缩略图：baseline、4:2:0（平均色度下采样）、optimized Huffman、`simd` 运行期 AVX2；IJG 附加条款原文见 `licenses/rust/jpeg-encoder-0.7.1/LICENSE-IJG`，经用户明确确认接受；`native/core/src/jpeg.rs` 抽帧仍用自写 4:4:4 编码器，`native/image/src/strips.rs` 条带重排用 `image` 自带的 4:4:4/标准 Huffman 编码器 |
+| PNG 缩略图解码/编码 | `png` | 0.18.1 | MIT OR Apache-2.0 | 与 `image` 已锁定的版本相同，在 `cubby-image` 直接声明；灰度保留 8/16-bit，RGB/RGBA 16-bit 缩略图降 8-bit，调色板索引原生最近邻并保留 tRNS，压缩级可配，避免低 bit-depth 或调色板 PNG 被展开成 8-bit RGBA/RGB |
+| SIMD 缩放 | `fast_image_resize` | 6.2.0 | MIT OR Apache-2.0 | 多种像素类型与重采样核，x86 上使用 SIMD；要求 Rust 1.87+ |
+| 只读文件头尺寸 | `imagesize` | 0.15.0 | MIT | 按格式裁剪特性到 jpeg/png/gif/bmp/webp，不解码整图 |
+| dHash | 仓库内 `native/image/src/hash.rs` | — | — | 不引 `imagehash`：0.3.0 会再引入旧版 `image` 0.24；只保留 `image` 解码、`fast_image_resize` 缩放与 64 次相邻比较的业务逻辑 |
+
+`jpeg-encoder` 的许可声明是 `(MIT OR Apache-2.0) AND IJG`；用户明确确认接受该 IJG 条款后，
+仅将 `cubby-image` 的 JPEG 缩略图编码切到它（4:2:0、优化 Huffman、baseline；progressive
+在本机四图小样本上反而比 baseline 增大，未启用）。`native/core/src/jpeg.rs` 的抽帧 JPEG
+编码仍是仓库内自写的 4:4:4 基线实现；`native/image/src/strips.rs` 的漫画条带重排恢复
+`image` crate 的 `JpegEncoder`（4:4:4、baseline、标准 Huffman），两者都不使用
+`jpeg-encoder`，该 crate 只用于缩略图。
+`mozjpeg`、`turbojpeg` 一类绑定仍未选用。`img_hash` 停更且锁定旧版 `image`；
+`rosetta-squint-hash` 很新、使用量极小，不作为基础依赖。不手写任何解码器、编码器或插值核；
+留在仓库内的只有业务语义：dHash 的相邻比较、漫画条带的坐标计算、缓存与失效规则。
+
+### 可复用的原生资产
+
+平台视频解码器（Windows Media Foundation / Shell 缩略图、Linux GStreamer）不直接用于
+静态图像：可用性取决于机器上的解码器或插件、不覆盖动画 GIF/WebP 逐帧解码、Android
+没有这些库。可复用的是它们的分层：解码器只产出原始像素，变换与编码走公共路径。
+`RawFrame`/`EncodedFrame` 契约、`finalize_frame` 的缩放、质量映射与字节上限、
+`DecodeContext` 的取消与超时检查点、`path_guard.rs` 与 `limits.rs` 的输入和资源边界、
+`server.rs` 的并发与单写者语义都可直接复用。长期方向是视频首帧与图片缩略图统一到
+“原始像素 → 缩放/灰度/编码 → 字节”的管线；视频输出属冻结的 v1 契约，只在经过对拍、
+确认不破坏现有语义后才迁移。
+
+### 落点、所有权与 Android
+
+- 新增 `native/image` 库 crate（不依赖协议层），承载文件头尺寸、解码适配、缩略图、
+  dHash、动画 WebP 编码与条带重排；`native/cli` 同时依赖 `core` 与 `image`。桌面图像
+  方法需先写协议设计（v1 已冻结，不在原方法集上追加），批量载荷要评估 JSON 行 + base64
+  的膨胀。Android 将同一库编译为 `cdylib`，经 C ABI 由 Python ctypes 或 Kotlin JNI
+  加载；Android 目标排除桌面平台解码器，NDK 交叉编译 `aarch64-linux-android`，`libwebp`
+  由 NDK clang 静态编译。
+- 缓存与内存遵守“同一份数据只有一个写入者”：派生、可重建、计算密集的缓存（缩略图
+  字节、dHash 条目、图像尺寸元数据）适合归 Rust 持有；插件配置与业务对象留 Python；
+  持久共享状态用单一写入者。迁移先走“Rust 计算返回字节、Python 现有缓存不动”，基准
+  证明全量物化是瓶颈后再把缓存所有权交 Rust，不做双写。
+- 验证：真实语料对拍（渐进式 JPEG、CMYK、EXIF 方向、隔行与 16 位 PNG、透明图、
+  有损/无损/动画 WebP、带 disposal 的 GIF、截断与超大样本）；dHash 不假设逐位一致；
+  在卸载 Pillow 的环境跑相关插件与壳测试；新增 crate 按 `native/AGENTS.md` 登记许可
+  文本与 `THIRD_PARTY_NOTICES.md`；基准先证明功能等价再写入 `native/BENCHMARKS.md`。
+
+### 里程碑
+
+M0 选型验证（真实样本的解码成功率、输出与许可）→ M1 文件头尺寸与 dHash → M2 缩略图 →
+M3 动画 WebP 与漫画条带，运行时不再导入 Pillow → M4 Android 交叉编译与真机验证 →
+M5（可选，按基准）缓存归 Rust。完整设计稿（背景、取舍与待定项）在本地的
+`.dsh/native-kernel-design.md`「下一阶段」一节，设计稿不入库。
+
+### M0 试验状态（2026-12-20）
+
+已新增 `native/image` 库 crate（包名 `cubby-image`，workspace 成员）与试验入口
+`native/image/examples/probe.rs`，cargo 单元与集成测试 7 项通过。用 Pillow 生成的
+15 个样本核对：文件头尺寸 15/15 一致；dHash 逐位一致 1/15，其余汉明距离 1–4；缩略图
+尺寸全部一致，与 Pillow 结果的平均绝对差 0.3–3.0（0–255 标度）；GIF 转无损 WebP 的
+帧数、循环次数、逐帧时长与首帧像素均一致；条带重排输出可正常解码。
+
+图像库上限集中在 `native/image/src/limits.rs`：单边 32768 像素、解码总像素 1 亿、
+单张输出 8 MiB、动画 2000 帧与累计 4 亿像素。M0 新增 41 个第三方 crate，后续缩略图编码
+优化新增 `jpeg-encoder` 0.7.1（`Cargo.lock` 现共 65 个），许可文本与两张清单表已同步；
+其中 `jpeg-encoder` 的 IJG 条款经用户明确确认，原文在 `licenses/rust/jpeg-encoder-0.7.1/`。
 
 ## 步骤取舍与未做事项
 

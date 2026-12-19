@@ -100,7 +100,7 @@
 | --- | --- | --- |
 | 保活 | Android 会回收后台进程 | 前台服务 + 常驻通知 + 电池优化白名单 + 异常重启；不承诺永不退出 |
 | 外部存储 | 代码放在共享存储需要「所有文件访问权限」；可写目录加载代码或原生扩展的限制需验证 | 自用可接受；优先应用私有目录，分发场景受限 |
-| 依赖适配 | Chaquopy 无法提供 `pythonnet`、`pywebview`；`requirements.txt` 无条件列出两者 | 建立 Android 专用依赖清单；`main.py` 的 `import webview` 改为延迟导入；其余包（尤其含原生扩展的 `cryptography`、`keyring`、`Pillow`）逐个确认 |
+| 依赖适配 | Chaquopy 无法提供 `pythonnet`、`pywebview`；`requirements.txt` 无条件列出两者 | 建立 Android 专用依赖清单；`main.py` 的 `import webview` 改为延迟导入；其余包（尤其含原生扩展的 `cryptography`、`keyring`、`Pillow`）逐个确认；图片处理改由 Rust 原生后端承接，见[原生内核 README](../native/README.md) 的「原生后端定位与图像能力方向」 |
 | 数据目录 | 开发模式下数据根默认是代码目录，`.config/` 与 `data/` 会与源码混在一起 | 启动前把 `CUBBY_HOME` 设到应用私有目录；`portable.txt` 不适用 |
 | 启动耗时 | 内嵌运行时首次启动偏慢 | 接受；后续可评估延迟加载插件 |
 | APK 体积 | 含 Python 运行时与依赖 | 预计百 MB 量级（待实测），自用可接受 |

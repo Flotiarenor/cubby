@@ -7,8 +7,10 @@ Rust 原生内核 sidecar（cubby-kernel）的源码、工具链固定、许可�
 
 ## 先读
 
-- 协议 v1 的方法、错误码、能力表与负载上限是冻结契约：方法集为 `capabilities`、
-  `parse_audio`、`probe_video`、`extract_cover`、`extract_frame`、`cancel`、`shutdown`，
+- 协议 v1 的方法、错误码、能力表与负载上限是冻结契约；新增方法或字段按次版本递增
+  （v1.1 新增 `image_thumbnail`，v1.2 为其增加可选 `max_width`/`max_height` 包围盒
+  字段）。当前方法集为 `capabilities`、`parse_audio`、`probe_video`、
+  `extract_cover`、`extract_frame`、`image_thumbnail`、`cancel`、`shutdown`，
   另有启动事件 `hello`；错误码为 `bad_request`、`not_found`、`not_a_file`、`io`、
   `unsupported_format`、`parse_failed`、`decoder_unavailable`、`frame_unavailable`、
   `too_large`、`unknown_method`、`cancelled`、`internal`。改方法、字段或错误码先改设计稿，
@@ -60,14 +62,18 @@ kernel-e2e 与需要验证 Rust 产物的本地提交前调用（登记见 [tool
 
 | 路径 | 职责 | 关键符号 |
 | --- | --- | --- |
-| `native/Cargo.toml` | workspace 根：成员 `core` 与 `cli`、共享版本、依赖与 release profile | `workspace` |
+| `native/Cargo.toml` | workspace 根：成员 `core`、`image` 与 `cli`、共享版本、依赖与 release profile | `workspace` |
 | `native/core/src/lib.rs` | 版本常量、平台键、`--version` 行格式与公开导出 | `VERSION`、`PROTOCOL_MAJOR`、`PROTOCOL_MINOR`、`platform_key`、`version_line` |
+| `native/image/` | 图像能力库（workspace 成员，cargo 包名 cubby-image）：按需解码为 RGB8/RGBA8（JPEG 缩略图走 reduced-IDCT 缩放解码）、文件头尺寸、按源格式编码的缩略图、dHash、动画 WebP 编码、漫画条带重排；不依赖协议层 | `decode_image`、`decode_image_with_layout`、`decode_image_with_detected_alpha`、`RasterImage`、`RasterLayout`、`CancelCallback`、`image_dimensions`、`thumbnail_with_dimensions`、`thumbnail_with_dimensions_in_box`、`thumbnail_with_dimensions_in_box_cancellable`、`thumbnail_jpeg`、`thumbnail_dimensions`、`thumbnail_dimensions_in_box`、`resize_rgb`、`resize_rgba`、`dhash`、`gif_to_webp_lossless`、`frames_to_webp_lossy`、`reorder_strips_jpeg`、`reorder_rgb_rows`、`MAX_DECODE_PIXELS` |
+| `native/image/src/png_thumb.rs` | PNG 缩略图专用编码路径：灰度保留 8/16-bit，RGB/RGBA 16-bit 四舍五入降 8-bit，不透明 RGBA 仍丢弃 alpha；调色板按原始 1/2/4/8-bit 索引解码，经 `fast_image_resize` 的 `Nearest` 缩放索引，线性压缩未用 PLTE/tRNS 项并按最小位深重打包，不透明不写 tRNS；Level 1 快速编码，高度可压缩图再以 Level 6 精编 | `thumbnail_png`、`decode_png`、`palette_thumbnail`、`resize_indices_nearest`、`encode_png_output` |
+| `native/image/src/strips.rs` | 漫画条带重排；JPEG 编码固定为 `image` crate 的 `JpegEncoder`（4:4:4 baseline、标准 Huffman），不使用缩略图的 jpeg-encoder 路径 | `reorder_strips_jpeg`、`reorder_rgb_rows` |
+| `native/image/examples/probe.rs` | 试验用命令行入口：逐项调用图像库供与 Pillow 的样本对拍 | `info`、`dhash`、`thumb`、`strips` |
 | `native/core/src/protocol.rs` | 请求 / 响应信封、行级解析与校验、响应行长度上限改写 | `Request`、`Response`、`parse_request_line`、`encode_response_line`、`best_effort_id` |
 | `native/core/src/capabilities.rs` | `hello` 与 `capabilities` 的同构负载、方法 / 特性 / 解析矩阵常量 | `hello_payload`、`capabilities_payload`、`METHODS`、`FEATURES`、`AUDIO_EXTS`、`VIDEO_EXTS`、`EMBEDDED_COVER_EXTS` |
 | `native/core/src/error.rs` | 错误码枚举、错误结构、IO 错误归类 | `ErrorCode`、`KernelError`、`KernelResult` |
 | `native/core/src/limits.rs` | 所有资源 / 负载阈值与原始帧校验 | `MAX_CONTROL_LINE_BYTES`、`MAX_RESPONSE_LINE_BYTES`、`MAX_COVER_BYTES`、`MAX_FRAME_BYTES`、`validate_raw_frame` |
 | `native/core/src/path_guard.rs` | 路径形态校验、只读打开、普通文件判定、Windows 长路径前缀 | `OpenedFile`、`open_media`、`validate_path` |
-| `native/core/src/api.rs` | 五个业务方法的参数校验、能力判定、解析 / 解码调用与结果 JSON | `handle_request`、`PROCESS_METHODS` |
+| `native/core/src/api.rs` | 业务方法（解析 / 探测 / 封面 / 抽帧 / 图像缩略图）的参数校验、能力判定、解析 / 解码调用与结果 JSON | `handle_request`、`PROCESS_METHODS`、`handle_image_thumbnail` |
 | `native/core/src/cancel.rs` | 共享取消标志与检查点 | `CancelToken` |
 | `native/core/src/parsers/` | 全部格式解析：WAV、MP3（ID3v2 / ID3v1）、FLAC、M4A / MP4 / MOV、AAC（ADTS + ID3v2）、Ogg / Opus、ASF（WMA / WMV）、APE（MAC + APEv2）、WavPack（+ APEv2）、EBML（MKV / WebM）、AVI、FLV、内嵌封面与分派 | `parse_audio`、`probe_video`、`extract_cover`、`CoverState`、`CoverCollector`、`AudioTags`、`parse_comment_block` |
 | `native/core/src/matrix_tests.rs` | 能力矩阵自检：遍历声明的 10 个音频与 7 个视频扩展名，构造 17 种合成容器验证字段形状、`null` 语义、未声明操作的 `unsupported_format` 与损坏文件的 `parse_failed` | — |
@@ -86,10 +92,15 @@ kernel-e2e 与需要验证 Rust 产物的本地提交前调用（登记见 [tool
   一律写 stderr。`hello`、响应、`cancel` 应答与 `shutdown` 应答都由协议循环单写者
   逐行写出并 flush。
 - **单写者与线程分池**：`stdin` 由独立读线程按 1 MiB 行上限读取；分发线程即时处理
-  `cancel`，其余请求登记到在途表后按方法投入短请求池（4 个 worker）或抽帧池（2 个
-  worker）；响应按 id 关联、允许乱序。修改并发结构时保持"接收循环不被业务处理阻塞"
-  与"`cancel` 即时生效"两条语义，`native/cli/tests/protocol_loop.rs` 的并发 / 取消用例
-  必须继续通过。
+  `cancel`，其余请求登记到在途表后按方法投入短请求池（4 个 worker）、抽帧池（2 个
+  worker）或图像缩略图池（`IMAGE_POOL_WORKERS` 上限 6，运行时不超过可用并行度）；
+  `extract_frame` 只走抽帧池，`image_thumbnail` 只走图像缩略图池。响应按 id 关联、
+  允许乱序。修改并发结构时保持
+  "接收循环不被业务处理阻塞"与"`cancel` 即时生效"两条语义，
+  `native/cli/tests/protocol_loop.rs` 的并发 / 取消用例必须继续通过。
+- **取消检查点边界**：`image_thumbnail` 在解码前后、缩放前后、编码前后检查取消，JPEG
+  缩放解码还通过 zune-jpeg 协作取消；单次底层 PNG/WebP 解码或各编码器调用内部不可抢占，
+  PNG 快速/精编两遍之间也检查取消；文档不宣称能在调用中途立即停止。
 - **能力表与实现一一对应**：`METHODS`、`FEATURES` 与 `parsers` 矩阵随实现更新，不预先
   申报尚未实现的格式；S2b 起由 `matrix_tests.rs` 的自检用例遍历声明矩阵（每个扩展名
   必须能解析出声明的字段形状，未声明的操作返回 `unsupported_format`）。新增格式时同时
@@ -143,7 +154,8 @@ kernel-e2e 与需要验证 Rust 产物的本地提交前调用（登记见 [tool
 - **许可**：[THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) 是许可清单的单一来源；
   新 crate 的许可全文放 `licenses/rust/<crate>-<version>/`，并同步
   [licenses/rust/README.md](../licenses/rust/README.md)、`native/README.md` 与 `THIRD_PARTY_NOTICES.md`。
-  只接受 MIT / Apache-2.0 / BSD / Unlicense 等宽松许可；不引自带视频解码器的 crate。
+  只接受 MIT / Apache-2.0 / BSD / Unlicense 等宽松许可（jpeg-encoder 的 IJG 条款经用户明确
+  确认，仅用于 cubby-image 的 JPEG 缩略图编码，原文与声明仍须登记）；不引自带视频解码器的 crate。
 - **日志与敏感信息**：stderr 日志不带 `data_b64` 与完整媒体路径；错误消息只带方法、错误
   码与必要的短说明。`parse_audio` / `probe_video` 的结果字段按冻结字段集输出，不因诊断
   需要扩字段。

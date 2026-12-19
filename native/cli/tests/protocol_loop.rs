@@ -214,13 +214,59 @@ fn version_flag_matches_the_frozen_format() {
         .expect("run --version");
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).expect("utf8 version output");
-    assert_eq!(text.trim_end(), format!("{VERSION} (protocol 1.0)"));
+    assert_eq!(text.trim_end(), format!("{VERSION} (protocol 1.2)"));
 
     let output = Command::new(env!("CARGO_BIN_EXE_cubby-kernel"))
         .arg("--unknown")
         .output()
         .expect("run with bad arg");
     assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
+fn image_thumbnail_supports_the_rectangular_box_on_the_wire() {
+    // 8x6 的合成 PNG：放进 4x2 包围盒按 Pillow 取整得到 3x2。
+    let png = base64_decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAGCAIAAABxZ0isAAAAFElEQVR4nGM8YSPHgA0wYRWlkwQArGwBLnr398IAAAAASUVORK5CYII=",
+    );
+    let path = write_temp("image-box.png", &png);
+    let path_text = path.to_string_lossy().into_owned();
+    let mut kernel = Kernel::spawn();
+    let _ = kernel.take_hello();
+    kernel.send(&json!({
+        "id": 1,
+        "method": "image_thumbnail",
+        "params": {"path": path_text, "max_width": 4, "max_height": 2, "quality": 85}
+    }));
+    let response = kernel.next_json();
+    assert_eq!(response["id"], 1);
+    assert_eq!(response["ok"], true, "unexpected error: {response}");
+    let result = &response["result"];
+    assert_eq!(result["mime"], "image/png");
+    assert_eq!(result["width"], 3);
+    assert_eq!(result["height"], 2);
+    let data = base64_decode(result["data_b64"].as_str().unwrap());
+    assert_eq!(&data[..8], b"\x89PNG\r\n\x1a\n");
+
+    // 缺一个边、0 值等参数错误在协议层拒绝。
+    for (index, params) in [
+        json!({"path": &path_text, "max_width": 4}),
+        json!({"path": &path_text, "max_height": 2}),
+        json!({"path": &path_text, "max_width": 0, "max_height": 2}),
+        json!({"path": &path_text, "max_width": 4, "max_height": 4097}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = index + 2;
+        kernel.send(&json!({"id": id, "method": "image_thumbnail", "params": params}));
+        let response = kernel.next_json();
+        assert_eq!(response["id"], id);
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"]["code"], "bad_request");
+    }
+    assert_eq!(kernel.shutdown(100), 0);
+    remove(&path);
 }
 
 #[test]
@@ -235,13 +281,14 @@ fn hello_capabilities_and_shutdown() {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     assert_eq!(hello["platform"], "linux-x86_64");
     let methods = hello["methods"].as_array().expect("methods array");
-    assert_eq!(methods.len(), 7);
+    assert_eq!(methods.len(), 8);
     for method in [
         "capabilities",
         "parse_audio",
         "probe_video",
         "extract_cover",
         "extract_frame",
+        "image_thumbnail",
         "cancel",
         "shutdown",
     ] {

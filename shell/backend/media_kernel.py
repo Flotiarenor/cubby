@@ -47,17 +47,20 @@ log = logging.getLogger(__name__)
 T = TypeVar('T')
 Status = Literal['ok', 'unsupported', 'failed', 'unavailable']
 
-#: 请求超时预算（2.3）：解析与探测 10 秒、能力表 10 秒、封面 15 秒、抽帧总预算 30 秒。
+#: 请求超时预算（2.3）：解析与探测 10 秒、能力表 10 秒、封面 15 秒、抽帧与图像缩略图 30 秒。
 PARSE_TIMEOUT = 10.0
 CAPABILITIES_TIMEOUT = 10.0
 COVER_TIMEOUT = 15.0
 FRAME_TIMEOUT = 30.0
+IMAGE_THUMBNAIL_TIMEOUT = 30.0
 
 #: 解码后的负载上限（2.4）。
 MAX_COVER_BYTES = 16 * 1024 * 1024
 MAX_FRAME_BYTES = 2 * 1024 * 1024
+MAX_THUMBNAIL_BYTES = 8 * 1024 * 1024
 _COVER_B64_LIMIT = 4 * ((MAX_COVER_BYTES + 2) // 3)
 _FRAME_B64_LIMIT = 4 * ((MAX_FRAME_BYTES + 2) // 3)
+_THUMBNAIL_B64_LIMIT = 4 * ((MAX_THUMBNAIL_BYTES + 2) // 3)
 
 _FRAME_RESULT_FIELDS = ('data_b64', 'mime', 'width', 'height', 'seek', 'decoder')
 
@@ -245,6 +248,56 @@ def extract_frame(
     })
 
 
+def image_thumbnail(
+    path: Path,
+    max_size: int = 600,
+    quality: int = 85,
+    *,
+    max_width: int | None = None,
+    max_height: int | None = None,
+) -> KernelOutcome[dict[str, Any]]:
+    """生成缩略图（按源格式编码）；``ok`` 时 ``value`` 为 ``{data, mime, width, height}``。
+
+    默认用方形 ``max_size`` 包围盒；显式给出 ``max_width``/``max_height`` 时改用该矩形
+    包围盒（必须成对，协议 1.2），此时忽略 ``max_size``。
+    """
+    text, failure = _prepare_path(path)
+    if failure is not None:
+        return failure
+    params: dict[str, Any] = {'path': text, 'quality': quality}
+    if max_width is None and max_height is None:
+        params['max_size'] = max_size
+    else:
+        if max_width is not None:
+            params['max_width'] = max_width
+        if max_height is not None:
+            params['max_height'] = max_height
+    outcome = _request(
+        'image_thumbnail',
+        params,
+        IMAGE_THUMBNAIL_TIMEOUT,
+    )
+    if outcome.status != 'ok':
+        return outcome
+    if not isinstance(outcome.value, dict):
+        return _failed('protocol_error')
+    result = outcome.value
+    data_b64 = result.get('data_b64')
+    mime = result.get('mime')
+    width = result.get('width')
+    height = result.get('height')
+    if not isinstance(data_b64, str) or not isinstance(mime, str) or not mime:
+        return _failed('protocol_error')
+    if isinstance(width, bool) or not isinstance(width, int) or width <= 0:
+        return _failed('protocol_error')
+    if isinstance(height, bool) or not isinstance(height, int) or height <= 0:
+        return _failed('protocol_error')
+    data, error = _decode_payload(data_b64, _THUMBNAIL_B64_LIMIT, MAX_THUMBNAIL_BYTES)
+    if error is not None:
+        return error
+    return _ok({'data': data, 'mime': mime, 'width': width, 'height': height})
+
+
 def _prepare_path(path: Any) -> tuple[str | None, KernelOutcome[Any] | None]:
     """路径形态本地预检；失败返回 ``failed`` / ``bad_request``，不进入 stdin。"""
     text = os.fspath(path)
@@ -310,13 +363,16 @@ __all__ = [
     'CAPABILITIES_TIMEOUT',
     'COVER_TIMEOUT',
     'FRAME_TIMEOUT',
+    'IMAGE_THUMBNAIL_TIMEOUT',
     'MAX_COVER_BYTES',
     'MAX_FRAME_BYTES',
+    'MAX_THUMBNAIL_BYTES',
     'PARSE_TIMEOUT',
     'KernelOutcome',
     'capabilities',
     'extract_audio_cover',
     'extract_frame',
+    'image_thumbnail',
     'parse_audio',
     'probe_video',
     'status',

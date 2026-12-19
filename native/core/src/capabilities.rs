@@ -19,6 +19,7 @@ pub const METHODS: &[&str] = &[
     "probe_video",
     "extract_cover",
     "extract_frame",
+    "image_thumbnail",
     "cancel",
     "shutdown",
 ];
@@ -57,6 +58,9 @@ pub const VIDEO_FIELDS: &[&str] = &[
 
 /// 内嵌封面覆盖范围（冻结为五种扩展名）。
 pub const EMBEDDED_COVER_EXTS: &[&str] = &[".mp3", ".flac", ".m4a", ".mp4", ".aac"];
+
+/// `image_thumbnail` 接受的静态图像扩展名（与媒体目录的图片类型一致）。
+pub const IMAGE_EXTS: &[&str] = &[".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"];
 
 /// 单个扩展名的解析器声明。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -170,6 +174,7 @@ mod tests {
                 "probe_video",
                 "extract_cover",
                 "extract_frame",
+                "image_thumbnail",
                 "cancel",
                 "shutdown",
             ]
@@ -180,6 +185,7 @@ mod tests {
         );
         assert_eq!(FEATURES, &["base64_payload_v1", "cancel_v1"]);
         assert_eq!(PROTOCOL_MAJOR, 1);
+        assert_eq!(PROTOCOL_MINOR, 2);
     }
 
     #[test]
@@ -211,7 +217,7 @@ mod tests {
         let caps = capabilities_payload(&registry);
         assert_eq!(hello["event"], "hello");
         assert_eq!(hello["protocol"], 1);
-        assert_eq!(hello["protocol_minor"], 0);
+        assert_eq!(hello["protocol_minor"], 2);
         assert_eq!(hello["version"], VERSION);
         assert_eq!(hello["platform"], platform_key());
         assert_eq!(hello["methods"], caps["methods"]);

@@ -47,13 +47,14 @@ from shell.backend.native_kernel import (
 )
 from tests.harness import fake_kernel, kernel_env
 
-#: 3.1 冻结的 7 个请求方法；`hello` 是启动事件，不进入 `methods`。
+#: 协议 v1.2 的 8 个请求方法；`hello` 是启动事件，不进入 `methods`。
 METHODS = [
     'capabilities',
     'parse_audio',
     'probe_video',
     'extract_cover',
     'extract_frame',
+    'image_thumbnail',
     'cancel',
     'shutdown',
 ]
@@ -191,7 +192,7 @@ class NativeKernelProtocolTests(unittest.TestCase):
         self.assertNotIn('id', hello)
         self.assertEqual(hello['event'], 'hello')
         self.assertEqual(hello['protocol'], 1)
-        self.assertEqual(hello['protocol_minor'], 0)
+        self.assertEqual(hello['protocol_minor'], 2)
         self.assertRegex(hello['version'], r'^\d+\.\d+\.\d+$')
         self.assertIsInstance(hello['platform'], str)
         self.assertTrue(hello['platform'])
@@ -435,7 +436,7 @@ class KernelProcessTests(_NativeKernelTestBase):
         self.assertIsNone(status['reason'])
         self.assertEqual(status['version'], '0.1.0')
         self.assertEqual(status['protocol'], 1)
-        self.assertEqual(status['protocol_minor'], 0)
+        self.assertEqual(status['protocol_minor'], 2)
         self.assertEqual(status['platform'], fake_kernel.platform_key())
         self.assertEqual(status['methods'], METHODS)
         self.assertLessEqual({'base64_payload_v1', 'cancel_v1'}, set(status['features']))
@@ -740,6 +741,47 @@ class KernelProcessTests(_NativeKernelTestBase):
             thread.join(timeout=10.0)
         self.assertFalse(errors, f'大负载并发线程失败: {errors!r}')
 
+    def test_thumbnail_burst_leaves_room_for_extract_frame(self) -> None:
+        process = self._process(
+            '--mode', 'concurrent',
+            '--delay-method', 'image_thumbnail', '0.8',
+            '--delay-method', 'extract_frame', '0.05',
+        )
+        process.start()
+        root = self._temp_dir()
+        image = self._sample(root, 'photo.png')
+        video = self._sample(root, 'clip.mp4')
+        barrier = threading.Barrier(9)
+        errors: list[BaseException] = []
+
+        def thumbnail_worker() -> None:
+            try:
+                barrier.wait(timeout=5.0)
+                process.request(
+                    'image_thumbnail', {'path': str(image), 'max_size': 300}, 5.0)
+            except BaseException as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=thumbnail_worker) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        barrier.wait(timeout=5.0)
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and len(process._pending) < 6:
+            time.sleep(0.01)
+        self.assertEqual(len(process._pending), 6, '默认 8 槽下后台缩略图应只占 6 槽')
+        time.sleep(0.1)
+        self.assertEqual(len(process._pending), 6, '后台缩略图超过预留后的上限')
+        started = time.monotonic()
+        frame = process.request(
+            'extract_frame', {'path': str(video), 'seeks': [1.0]}, 3.0)
+        elapsed = time.monotonic() - started
+        self.assertEqual(frame['decoder'], fake_kernel.FAKE_DECODER)
+        self.assertLess(elapsed, 0.4, f'extract_frame 被缩略图阻塞了 {elapsed:.3f}s')
+        for thread in threads:
+            thread.join(timeout=10.0)
+        self.assertFalse(errors, f'缩略图并发线程失败: {errors!r}')
+
     def test_stderr_flood_is_drained(self) -> None:
         process = self._process('--mode', 'stderr_flood')
         process.start()
@@ -908,6 +950,7 @@ class KernelStateAndMediaTests(_NativeKernelTestBase):
             ('probe_video', lambda path: media_kernel.probe_video(path)),
             ('extract_audio_cover', lambda path: media_kernel.extract_audio_cover(path)),
             ('extract_frame', lambda path: media_kernel.extract_frame(path, [1.0])),
+            ('image_thumbnail', lambda path: media_kernel.image_thumbnail(path)),
         ]
         with mock.patch.object(native_kernel, 'get_kernel', side_effect=AssertionError('不应调用内核')):
             for method, call in calls:
@@ -945,6 +988,7 @@ class KernelStateAndMediaTests(_NativeKernelTestBase):
         root = self._temp_dir()
         audio = self._sample(root, 'a.mp3')
         video = self._sample(root, 'v.mp4')
+        image_path = self._sample(root, 'a.png')
         with self._patched_kernel('--mode', 'normal', '--cover-data'):
             parsed = media_kernel.parse_audio(audio)
             self.assertEqual(parsed.status, 'ok')
@@ -969,6 +1013,23 @@ class KernelStateAndMediaTests(_NativeKernelTestBase):
                 'height': 180,
                 'seek': 2.5,
                 'decoder': fake_kernel.FAKE_DECODER,
+            })
+            thumb = media_kernel.image_thumbnail(image_path, max_size=320, quality=85)
+            self.assertEqual(thumb.status, 'ok')
+            self.assertEqual(thumb.value, {
+                'data': fake_kernel.FAKE_FRAME_BYTES,
+                'mime': fake_kernel.FAKE_FRAME_MIME,
+                'width': 320,
+                'height': 180,
+            })
+            thumb_box = media_kernel.image_thumbnail(
+                image_path, max_width=300, max_height=200, quality=85)
+            self.assertEqual(thumb_box.status, 'ok')
+            self.assertEqual(thumb_box.value, {
+                'data': fake_kernel.FAKE_FRAME_BYTES,
+                'mime': fake_kernel.FAKE_FRAME_MIME,
+                'width': 300,
+                'height': 169,
             })
 
     def test_media_error_code_mapping(self) -> None:

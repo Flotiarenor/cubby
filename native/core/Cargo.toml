@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 base64.workspace = true
+cubby-image = { path = "../image" }
 serde.workspace = true
 serde_json.workspace = true
 

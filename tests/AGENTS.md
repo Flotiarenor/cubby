@@ -33,7 +33,7 @@ CI 不再直接跑全量 `discover`：`tools/plugin_ci.py` 按 `test_<插件名�
 
 ## 原生内核与测试替身
 
-`tests/harness/fake_kernel.py` 是原生内核 v1 协议（7 个请求方法 + `hello` 启动事件）的测试替身，只用标准库，不依赖 Rust 产物与 `shell.backend`：`--selfcheck` 自己拉起子进程逐条跑握手、每个方法、每个错误码与全部模式。
+`tests/harness/fake_kernel.py` 是原生内核 v1.2 协议（8 个请求方法 + `hello` 启动事件）的测试替身，只用标准库，不依赖 Rust 产物与 `shell.backend`：`--selfcheck` 自己拉起子进程逐条跑握手、每个方法、每个错误码与全部模式。
 
 `tests/harness/kernel_env.py` 提供 `kernel_off()` / `set_kernel_off()`，把 `CUBBY_NATIVE_KERNEL` 置为 `off`，并给出基于绝对路径的假内核启动参数（`fake_kernel_argv`）与注入工厂（`fake_kernel_process`）。直接跑 `unittest` / `discover` 不经过 `tools/plugin_ci.py` 的默认值，所以加载壳后端的测试模块要在 `setUpModule` 里自己调用 `set_kernel_off`；`plugin_ci` 的 `setdefault` 只是兜底，不覆盖已显式设置的 `CUBBY_NATIVE_KERNEL`。
 
