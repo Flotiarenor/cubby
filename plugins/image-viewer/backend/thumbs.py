@@ -49,9 +49,13 @@ def _read_image_size(abs_path: str, mtime: float, meta_cache: dict) -> Tuple[int
         if data.get('mtime') == mtime:
             return data.get('width', 0), data.get('height', 0)
     try:
-        from PIL import Image
-        with Image.open(abs_path) as img:
-            width, height = img.size
+        from shell.backend import image_native
+        if image_native.available():
+            width, height = image_native.dimensions(abs_path)
+        else:
+            from PIL import Image
+            with Image.open(abs_path) as img:
+                width, height = img.size
     except Exception:
         return 0, 0
     meta_cache[key] = {'mtime': mtime, 'width': width, 'height': height}
@@ -75,10 +79,15 @@ def _write_file_thumb(root: Path, rel_path: str, thumb_dir: Path) -> Path:
         return thumb_path
     thumb_path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        from PIL import Image
-        img = Image.open(root / rel_path)
-        img.thumbnail((300, 300))
-        img.save(thumb_path)
+        from shell.backend import image_native
+        if image_native.available():
+            thumb = image_native.thumbnail(root / rel_path, 300, 300, 85)
+            thumb_path.write_bytes(thumb.data)
+        else:
+            from PIL import Image
+            img = Image.open(root / rel_path)
+            img.thumbnail((300, 300))
+            img.save(thumb_path)
     except Exception:
         try:
             shutil.copy(root / rel_path, thumb_path)

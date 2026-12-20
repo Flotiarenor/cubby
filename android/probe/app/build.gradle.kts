@@ -32,6 +32,18 @@ android {
             isMinifyEnabled = false
         }
     }
+
+    sourceSets.getByName("main") {
+        // 由 native/image-ffi/build_android.py 生成，native/bin 不入库。
+        jniLibs.srcDir(rootProject.projectDir.resolve("../../native/bin/android").canonicalPath)
+    }
+
+    packaging {
+        jniLibs {
+            // Python ctypes 需要真实文件路径；不把原生库留在 APK 内映射。
+            useLegacyPackaging = true
+        }
+    }
 }
 
 chaquopy {

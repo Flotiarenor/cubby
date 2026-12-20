@@ -33,7 +33,9 @@ cd android\probe
 
 产物在 `app\build\outputs\apk\debug\app-debug.apk`。仓库路径含中文，项目级 `gradle.properties` 打开了 AGP 的路径检查覆盖；改为纯 ASCII 的 `cubby` 目录后可以删除这一项。
 
-Chaquopy 在构建期需要 Python 3.15 命令。默认使用 PATH 上的 `python`，也可传 `-PcubbyBuildPython=<解释器路径>`。当前 APK 声明 `arm64-v8a` 与 `x86_64`，运行时只安装 Flask 与 requests，debug APK 约 47 MB。
+Chaquopy 在构建期需要 Python 3.15 命令。默认使用 PATH 上的 `python`，也可传 `-PcubbyBuildPython=<解释器路径>`。当前 APK 声明 `arm64-v8a` 与 `x86_64`，运行时只安装 Flask 与 requests；含两个 ABI 的 Rust 图像库时 debug APK 约 62 MB。
+
+图像库先由 `native/image-ffi/build_android.py` 生成到 `native/bin/android/<abi>/libcubby_image.so`，Gradle 直接从该目录收集。Python ctypes 需要真实文件路径，因此探测 APK 使用 `packaging.jniLibs.useLegacyPackaging = true` 让安装时解压原生库；`native/bin/` 不入库，干净检出后需先运行构建脚本。
 
 ## 运行验证
 
@@ -105,7 +107,29 @@ Chaquopy 17.2.0、CPython 3.15.0、Flask 3.1.3 和 requests 2.34.2 已打进探�
 
 - Chaquopy 的 Python 3.15 包仓库没有可用 Pillow，切换到 Python 3.13 后只列出 Pillow 11.0.0，而桌面依赖声明为 13.0.0；没有采用降级组合，APK 暂时不包含 Pillow。
 - PyCryptodome 在仓库中只有 3.21.0，桌面依赖声明为 4.8.0；没有强装，团体组网因此缺少 `Crypto`。
-- 加密、编码探测、Markdown 等其他依赖还没有纳入 Android 运行清单。图片处理后续按计划由 Rust 内核补齐，不在这个提交里继续尝试 Pillow 降级。
+- 加密、编码探测、Markdown 等其他依赖还没有纳入 Android 运行清单。Pillow 不属于 Android 运行清单，图像路径已改由下面的 Rust 库承担。
+
+### 进程内 Rust 图像库
+
+`native/bin/android` 的两个 `libcubby_image.so` 已打进 APK；Kotlin 把 `applicationInfo.nativeLibraryDir` 下的绝对路径交给引导器，`shell/backend/image_native.py` 用 ctypes 加载。运行时只传 `CUBBY_IMAGE_LIBRARY` 和包内适配器，不启动桌面 sidecar，`CUBBY_NATIVE_KERNEL` 仍为 `off`。
+
+真机日志确认 `libcubby_image.so` 位于应用的 `lib/arm64/`，ABI 为 1，默认使用移动端预算。不安装 Pillow 的 APK 中直接调用六类操作全部成功：
+
+- 320×200 JPEG 读取尺寸为 320×200；生成 128×80 JPEG 缩略图 1681 字节；dHash 为 `1c5b535353535b1c`。
+- 同一 JPEG 条带重排得到可解码的 320×200 JPEG。
+- 96×64、3 帧 GIF 转出 3 帧 WebP，GIF 的循环次数保留。
+- 3 帧 64×48 ugoira PNG 序列转出 3 帧 WebP，帧时长按传入的 100/120/140 ms 编码。
+- 直接调用返回的缓冲都由适配层复制后调用 `cubby_image_buffer_free` 释放。
+
+Python 调用点已按“进程内 Rust 优先、桌面无库时保留原回退”接入：
+
+- `ThumbCache` 默认生成走 Rust；进程内库可用时失败不回退 Pillow。
+- 相册图片尺寸与旧散文件缩略图走 `dimensions` / `thumbnail`。
+- 图片清理器 dHash 走 Rust，缓存版本从 2 升到 3，避免混用两种缩放算法。
+- Pixiv GIF 与 ugoira 转换使用 Rust；ugoira 的 C ABI 按帧路径输入，因此先把 ZIP 帧落到应用临时目录再编码。
+- 漫画条带重排走 `reorder_strips`，不再先解码成 Pillow 图像。
+
+真机通过手机本地 Flask 的相册接口重新读取测试目录：5 张图片的尺寸均由 Rust 返回，`get_image_info` 返回 320×200，按需生成 GIF/PNG 缩略图成功，图片清理器 `similar_scan` 扫描 5 张且没有触发 Pillow 导入错误。完整的 Pixiv 下载、ugoira 网络流程和禁漫下载 E2E 尚未在手机上执行。
 
 ### 原生壳
 
@@ -146,4 +170,4 @@ Chaquopy 17.2.0、CPython 3.15.0、Flask 3.1.3 和 requests 2.34.2 已打进探�
 - 底部栏只显示插件 `nav` 分组；图片相册的 Pixiv 扩展入口、播放器迷你 EQ 和扩展状态尚未接入原生。
 - 插件设置和 native 面板仍是 WebView 内的覆盖层，不会盖住原生顶栏与底栏。返回已能关闭壳级设置和识别插件约定的 Esc；后续新插件应沿用可取消事件或明确上报返回是否已处理。
 - 原生壳目前固定暗色紧凑样式，尚未跟随网页主题/强调色。
-- Android 专用依赖尚未补齐：Pillow 与加密等原生包缺失，图片处理计划由 Rust 内核承担；真实 Android 本地媒体播放和后台播放还未验证。
+- Android 专用依赖尚未补齐：加密、编码探测等包仍缺失，团体组网不可用；真实 Android 本地媒体播放和后台播放还未验证。Rust 图像库已覆盖 Python 运行时图像路径，下载类 E2E 与多设备兼容性仍需后续验收。

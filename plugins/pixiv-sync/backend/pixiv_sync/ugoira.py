@@ -23,6 +23,8 @@ image-viewer 扫描白名单已含 .webp，缩略图生成取首帧静态，无�
 """
 
 import io
+import os
+import tempfile
 import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -113,6 +115,39 @@ def convert(zip_path: Path, frames: List[Dict[str, Any]], out_path: Path) -> int
                 raise PixivError("ugoira zip 为空")
     except (zipfile.BadZipFile, FileNotFoundError, OSError) as e:
         raise PixivError(f"ugoira zip 损坏或不可读: {e}") from None
+
+    # Android 运行时走进程内 Rust 库；C ABI 按帧路径读取，帧先落到私有临时目录。
+    try:
+        from shell.backend import image_native
+    except ImportError:
+        image_native = None
+    if image_native is not None and image_native.available():
+        tmp_out = out_path.with_name(out_path.name + ".tmp")
+        try:
+            with tempfile.TemporaryDirectory(prefix="cubby-ugoira-") as tmp_dir:
+                paths: List[Path] = []
+                for index, data in enumerate(frames_data):
+                    suffix = Path(frames[index]["file"]).suffix.lower()
+                    if suffix not in ('.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp'):
+                        suffix = '.png'
+                    frame_path = Path(tmp_dir) / f"frame-{index:05d}{suffix}"
+                    frame_path.write_bytes(data)
+                    paths.append(frame_path)
+                converted = image_native.ugoira_to_webp(
+                    paths, delays, quality=float(WEBP_QUALITY), loop_count=0,
+                )
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_out.write_bytes(converted.data)
+            os.replace(tmp_out, out_path)
+        except Exception as e:
+            try:
+                tmp_out.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise PixivError(f"动画 WebP 编码失败: {e}") from None
+        if not out_path.exists() or out_path.stat().st_size <= 0:
+            raise PixivError("动画 WebP 输出为空")
+        return len(frames_data)
 
     # 逐帧解码并转为 RGB（ugoira 帧为 PNG，通常不透明；去掉 alpha 减小内存与体积）
     try:

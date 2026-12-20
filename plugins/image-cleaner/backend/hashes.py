@@ -86,19 +86,22 @@ class DHashStore:
             return int(cached.get('hash', 0))
 
         try:
-            from PIL import Image
-            with Image.open(abs_path) as img:
-                small = img.convert('L').resize((9, 8))
-            pixels = list(cast(Iterable[int], small.getdata()))
+            from shell.backend import image_native
+            if image_native.available():
+                value = image_native.dhash(abs_path)
+            else:
+                from PIL import Image
+                with Image.open(abs_path) as img:
+                    small = img.convert('L').resize((9, 8))
+                pixels = list(cast(Iterable[int], small.getdata()))
+                value = 0
+                for row in range(8):
+                    for col in range(8):
+                        value <<= 1
+                        if pixels[row * 9 + col] > pixels[row * 9 + col + 1]:
+                            value |= 1
         except Exception:
             return None
-
-        value = 0
-        for row in range(8):
-            for col in range(8):
-                value <<= 1
-                if pixels[row * 9 + col] > pixels[row * 9 + col + 1]:
-                    value |= 1
         self._entries[key] = {'v': self._version, 'mtime': mtime, 'hash': value}
         self._dirty = True
         return value

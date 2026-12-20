@@ -243,6 +243,22 @@ class ThumbCache:
         self, src_path: Path,
     ) -> Tuple[Optional[Tuple[bytes, str]], Optional[str], bool]:
         """返回 `(结果, 失败原因, 是否允许回退 Pillow)`；原因编码用于日志与计数。"""
+        # Android 的进程内 Rust 库没有 sidecar。只要它已加载，就由它承担运行时
+        # 算法，失败后也不回退 Pillow（APK 不安装 Pillow）。
+        try:
+            from shell.backend import image_native
+            if image_native.available():
+                try:
+                    image = image_native.thumbnail(
+                        src_path, self.size[0], self.size[1], 85,
+                    )
+                    return (image.data, image.mime), None, False
+                except image_native.NativeImageError as exc:
+                    return None, f'{exc.status}:{exc.operation}', False
+                except Exception as exc:
+                    return None, f'inprocess_exception:{type(exc).__name__}', False
+        except ImportError:
+            pass
         try:
             from shell.backend.media_kernel import image_thumbnail
         except ImportError:
@@ -288,6 +304,12 @@ class ThumbCache:
         self, src_path: Path,
     ) -> Tuple[Optional[Tuple[bytes, str]], Optional[str]]:
         """Pillow 回退实现：先按与内核对齐的资源上限检查，再缩放编码。"""
+        try:
+            from shell.backend import image_native
+            if image_native.available():
+                return None, 'native_image_required'
+        except ImportError:
+            pass
         try:
             from PIL import Image
         except ImportError:

@@ -94,7 +94,13 @@ def _run_external_backend(workspace: Path, entry: Path) -> None:
         sys.stderr.write(detail)
 
 
-def start_backend(workspace: str, home: str, port: int, timeout: float = 45.0) -> str:
+def start_backend(
+    workspace: str,
+    home: str,
+    port: int,
+    image_library: str = "",
+    timeout: float = 45.0,
+) -> str:
     """从手机可写目录加载现有 main.py；返回可诊断的 JSON 状态。"""
     workspace_path = Path(workspace).resolve()
     home_path = Path(home).resolve()
@@ -111,6 +117,8 @@ def start_backend(workspace: str, home: str, port: int, timeout: float = 45.0) -
         _write_initial_config(home_path, port)
         os.environ["CUBBY_HOME"] = str(home_path)
         os.environ["CUBBY_NATIVE_KERNEL"] = "off"
+        if image_library:
+            os.environ["CUBBY_IMAGE_LIBRARY"] = image_library
         os.environ["PYTHONUNBUFFERED"] = "1"
         sys.dont_write_bytecode = True
         if str(workspace_path) not in sys.path:
@@ -145,3 +153,61 @@ def start_backend(workspace: str, home: str, port: int, timeout: float = 45.0) -
     snapshot = dict(_backend)
     snapshot.update(state="timeout", error=snapshot["error"] or f"等待 {url}health 超过 {timeout:g} 秒")
     return json.dumps(snapshot, ensure_ascii=False)
+
+
+def image_status() -> str:
+    """诊断用：返回进程内 Rust 图像库是否可加载及 ABI 版本。"""
+    from shell.backend.image_native import status
+    return json.dumps(status(), ensure_ascii=False)
+
+
+def image_probe(sample_path: str) -> str:
+    """真机冒烟：确认 ctypes 加载、尺寸、缩略图和 dHash 不依赖 Pillow。"""
+    from shell.backend import image_native
+    image_native.ensure_loadable()
+    result = {
+        "status": image_native.status(),
+        "limits": image_native.default_limits(),
+    }
+    path = Path(sample_path)
+    if path.is_file():
+        try:
+            result["dimensions"] = list(image_native.dimensions(path))
+            thumb = image_native.thumbnail(path, 128, 128, 85)
+            result["thumbnail"] = {
+                "bytes": len(thumb.data),
+                "mime": thumb.mime,
+                "width": thumb.width,
+                "height": thumb.height,
+            }
+            result["dhash"] = f"{image_native.dhash(path):016x}"
+            raw = path.read_bytes()
+            strips = image_native.reorder_strips(raw, 5, 75)
+            result["strips"] = {
+                "bytes": len(strips.data), "mime": strips.mime,
+                "width": strips.width, "height": strips.height,
+            }
+            gif_path = path.parent / "sample.gif"
+            if gif_path.is_file():
+                gif = image_native.gif_to_webp(gif_path)
+                result["gif_webp"] = {
+                    "bytes": len(gif.data), "mime": gif.mime,
+                    "width": gif.width, "height": gif.height,
+                    "frames": gif.frames,
+                }
+            frame_paths = [path.parent / f"frame{index}.png" for index in range(3)]
+            if all(frame.is_file() for frame in frame_paths):
+                ugoira = image_native.ugoira_to_webp(
+                    frame_paths, [100, 120, 140], quality=90.0, loop_count=0,
+                )
+                result["ugoira_webp"] = {
+                    "bytes": len(ugoira.data), "mime": ugoira.mime,
+                    "width": ugoira.width, "height": ugoira.height,
+                    "frames": ugoira.frames,
+                }
+            result["sample"] = str(path)
+        except Exception as error:
+            result["error"] = f"{type(error).__name__}: {error}"
+    else:
+        result["sample"] = f"missing: {path}"
+    return json.dumps(result, ensure_ascii=False)

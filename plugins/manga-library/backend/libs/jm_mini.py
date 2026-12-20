@@ -466,15 +466,23 @@ def save_image(raw: bytes, save_path: Path, *, scramble_id: Any, photo_id: Any,
     `.gif` 原样写出：动画没有单帧可重排，切开就废了。其余按分割数重排后存成 JPEG
     （调用方给的 `save_path` 因此是 `.jpg`；漫画库的扫描只认 jpg/jpeg/png/webp）。
     """
-    from PIL import Image  # 延迟导入：只有真正下载时才需要 Pillow
-
     save_path.parent.mkdir(parents=True, exist_ok=True)
     if source_name.lower().endswith('.gif'):
         save_path.write_bytes(raw)
         return
 
     stem = Path(source_name).stem
+    num = segmentation_num(scramble_id, photo_id, stem)
+    try:
+        from shell.backend import image_native
+    except ImportError:
+        image_native = None
+    if image_native is not None and image_native.available():
+        converted = image_native.reorder_strips(raw, num, quality=75)
+        save_path.write_bytes(converted.data)
+        return
+
+    from PIL import Image  # 桌面回退：只有真正下载且没有 Rust 图像库时才需要
     with Image.open(BytesIO(raw)) as opened:
-        num = segmentation_num(scramble_id, photo_id, stem)
         decoded = decode(opened.convert('RGB'), num)
     decoded.save(save_path)

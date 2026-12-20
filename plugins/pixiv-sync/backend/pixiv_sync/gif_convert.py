@@ -21,6 +21,16 @@ def convert_gif_to_webp(src: Path, dst: Path) -> bool:
     """把 src 的 GIF 转成无损 WebP；动画保留帧时长与循环。失败不留下半截目标。"""
     tmp = dst.with_name(dst.name + ".tmp")
     try:
+        try:
+            from shell.backend import image_native
+        except ImportError:
+            image_native = None
+        if image_native is not None and image_native.available():
+            converted = image_native.gif_to_webp(src)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_bytes(converted.data)
+            os.replace(tmp, dst)
+            return True
         Image = _open_image()
         with Image.open(src) as img:
             frames = []

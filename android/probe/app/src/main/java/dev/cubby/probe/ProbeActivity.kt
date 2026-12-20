@@ -105,10 +105,15 @@ class ProbeActivity : AppCompatActivity() {
                         ?.takeIf { it.isNotBlank() } ?: DEFAULT_WORKSPACE
                     val port = Uri.parse(startUrl).port
                     val home = java.io.File(filesDir, "cubby-home").absolutePath
-                    val result = module.callAttr("start_backend", workspace, home, port).toString()
+                    val imageLibrary = java.io.File(applicationInfo.nativeLibraryDir, "libcubby_image.so").absolutePath
+                    val result = module.callAttr("start_backend", workspace, home, port, imageLibrary).toString()
                     Log.i(TAG, "embedded backend: $result")
                     val status = JSONObject(result)
                     if (status.optString("state") == "ready") {
+                        Log.i(TAG, "embedded image runtime: ${module.callAttr("image_status")}")
+                        val sample = intent.getStringExtra("imageSample")
+                            ?: "/sdcard/Documents/CubbyProbe/sample.jpg"
+                        Log.i(TAG, "embedded image probe: ${module.callAttr("image_probe", sample)}")
                         runOnUiThread { if (!isFinishing) loadStartUrl() }
                     } else {
                         val detail = status.optString("error").take(1600)
