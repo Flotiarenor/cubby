@@ -251,6 +251,7 @@ class ThumbCache:
                 try:
                     image = image_native.thumbnail(
                         src_path, self.size[0], self.size[1], 85,
+                        max_decode_pixels=image_native.GALLERY_MAX_DECODE_PIXELS,
                     )
                     return (image.data, image.mime), None, False
                 except image_native.NativeImageError as exc:

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import Any, Optional, Sequence
 
 OK = 0
+GALLERY_MAX_DECODE_PIXELS = 64_000_000
 ERR_NAMES = {
     0: "ok",
     1: "unsupported",
@@ -256,12 +257,20 @@ def default_limits() -> dict[str, int]:
 def thumbnail(
     path: Any, max_width: int, max_height: int, quality: int = 85,
     cancel: Optional[ctypes.c_void_p] = None,
+    max_decode_pixels: Optional[int] = None,
 ) -> NativeImage:
     library = _require_library()
+    limits: Optional[CubbyImageLimits] = None
+    limits_ptr = None
+    if max_decode_pixels is not None:
+        limits = CubbyImageLimits()
+        _check(library.cdll.cubby_image_default_limits(ctypes.byref(limits)), "default_limits")
+        limits.max_decode_pixels = int(max_decode_pixels)
+        limits_ptr = ctypes.byref(limits)
     buf = CubbyImageBuffer()
     code = library.cdll.cubby_image_thumbnail(
         _path_bytes(path), int(max_width), int(max_height), int(quality),
-        None, cancel, ctypes.byref(buf),
+        limits_ptr, cancel, ctypes.byref(buf),
     )
     _check(code, "thumbnail")
     return _consume_buffer(library, buf, "thumbnail")
