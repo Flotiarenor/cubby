@@ -186,7 +186,7 @@ html[data-plugin-bg="on"] .search-input {
 .lightbox {
   position: fixed; inset: 0; background: var(--bg-overlay-strong);
   display: none; z-index: 1000; justify-content: center; align-items: center;
-  cursor: zoom-out; animation: fadeIn 0.2s ease;
+  cursor: zoom-out; animation: fadeIn 0.2s ease; touch-action: none;
 }
 .lightbox.active { display: flex; }
 /* `fadeIn` 由 shared.css 定义（每个加载本文件的文档都先加载了它），这里不再重复一份 ——

@@ -65,6 +65,9 @@ function createLightbox(options = {}) {
   let scale = 1, translate = { x: 0, y: 0 };
   let isDragging = false, dragStart = { x: 0, y: 0 }, dragDistance = 0;
   let suppressClick = false;
+  // 触摸手势独立于鼠标：双指缩放会改变 scale/translate，单指只在已放大时拖动。
+  let touchPinching = false, touchPanning = false, touchMoved = 0;
+  let pinchStart = null, touchDragStart = null;
   let currentIndex = -1, items = [];
   //: 灯箱是否处于打开态。`isOpen()` 与 `onClose` 让插件能在壳返回/导航时先关灯箱，
   //: 而不是靠猜 class 或重复调用 hide()。
@@ -144,6 +147,8 @@ function createLightbox(options = {}) {
 
   function resetTransform() {
     scale = 1; translate = { x: 0, y: 0 };
+    touchPinching = false; touchPanning = false; touchMoved = 0;
+    pinchStart = null; touchDragStart = null;
     // 复位时一并恢复过渡：拖动期间它被置为 none，若在窗口外松手导致 mouseup 未触发，
     // 残留的 none 会让之后滚轮缩放的平滑消失。
     img.style.transition = '';
@@ -252,6 +257,7 @@ function createLightbox(options = {}) {
   function show(itemList, index) {
     items = itemList; currentIndex = index;
     opened = true;
+    suppressClick = false;
     previousFocus = _rememberFocus();
     img.src = Bridge.originalUrl(getImageUrl(items[currentIndex]));
     overlay.classList.add('active');
@@ -265,6 +271,10 @@ function createLightbox(options = {}) {
     img.addEventListener('click', onImageClick);
     document.addEventListener('mousemove', onDragMove);
     document.addEventListener('mouseup', onDragEnd);
+    overlay.addEventListener('touchstart', onTouchStart, { passive: false });
+    overlay.addEventListener('touchmove', onTouchMove, { passive: false });
+    overlay.addEventListener('touchend', onTouchEnd);
+    overlay.addEventListener('touchcancel', onTouchEnd);
     // 旧行为：初始焦点给关闭按钮。漫画单页阅读（advanceOnClick）把焦点给灯箱本身，
     // 这样 Enter 是“下一页”，Esc 仍是关闭；Tab 再进入左右/关闭控件。
     const initial = advanceOnClick ? overlay : closeBtn;
@@ -287,6 +297,10 @@ function createLightbox(options = {}) {
     img.removeEventListener('click', onImageClick);
     document.removeEventListener('mousemove', onDragMove);
     document.removeEventListener('mouseup', onDragEnd);
+    overlay.removeEventListener('touchstart', onTouchStart);
+    overlay.removeEventListener('touchmove', onTouchMove);
+    overlay.removeEventListener('touchend', onTouchEnd);
+    overlay.removeEventListener('touchcancel', onTouchEnd);
     if (wasActive) {
       _restoreFocus(previousFocus);
       previousFocus = null;
@@ -375,7 +389,92 @@ function createLightbox(options = {}) {
     img.style.transition = '';
   }
 
-  overlay.addEventListener('pointerdown', (e) => { if (e.target === overlay) hide(); });
+  function touchDistance(a, b) {
+    return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+  }
+  function startTouchPan(touch) {
+    touchPanning = true;
+    touchMoved = 0;
+    touchDragStart = { x: touch.clientX - translate.x, y: touch.clientY - translate.y };
+  }
+  function onTouchStart(e) {
+    if (e.touches.length === 2) {
+      e.preventDefault();
+      const a = e.touches[0], b = e.touches[1];
+      const rect = img.getBoundingClientRect();
+      const centerX = (a.clientX + b.clientX) / 2;
+      const centerY = (a.clientY + b.clientY) / 2;
+      touchPinching = true;
+      touchPanning = false;
+      touchDragStart = null;
+      suppressClick = true;
+      img.style.transition = 'none';
+      pinchStart = {
+        distance: Math.max(1, touchDistance(a, b)),
+        centerX, centerY, scale,
+        tx: translate.x, ty: translate.y,
+        // getBoundingClientRect 已含 translate/scale；中心点减去 translate 即布局中心。
+        imageCenterX: rect.left + rect.width / 2 - translate.x,
+        imageCenterY: rect.top + rect.height / 2 - translate.y,
+      };
+      return;
+    }
+    if (e.touches.length === 1 && e.target === img && scale > 1) {
+      e.preventDefault();
+      touchPinching = false;
+      pinchStart = null;
+      img.style.transition = 'none';
+      startTouchPan(e.touches[0]);
+    }
+  }
+  function onTouchMove(e) {
+    if (touchPinching && pinchStart && e.touches.length >= 2) {
+      e.preventDefault();
+      const a = e.touches[0], b = e.touches[1];
+      const nextScale = Math.max(0.5, Math.min(5, pinchStart.scale * touchDistance(a, b) / pinchStart.distance));
+      const ratio = nextScale / pinchStart.scale;
+      const centerX = (a.clientX + b.clientX) / 2;
+      const centerY = (a.clientY + b.clientY) / 2;
+      scale = nextScale;
+      translate.x = pinchStart.tx + (centerX - pinchStart.centerX)
+        + (pinchStart.centerX - pinchStart.imageCenterX) * (1 - ratio);
+      translate.y = pinchStart.ty + (centerY - pinchStart.centerY)
+        + (pinchStart.centerY - pinchStart.imageCenterY) * (1 - ratio);
+      applyTransform();
+      return;
+    }
+    if (touchPanning && touchDragStart && e.touches.length === 1) {
+      e.preventDefault();
+      const touch = e.touches[0];
+      const nextX = touch.clientX - touchDragStart.x;
+      const nextY = touch.clientY - touchDragStart.y;
+      touchMoved += Math.abs(nextX - translate.x) + Math.abs(nextY - translate.y);
+      if (touchMoved > 3) suppressClick = true;
+      translate.x = nextX;
+      translate.y = nextY;
+      applyTransform();
+    }
+  }
+  function onTouchEnd(e) {
+    if (e.touches.length >= 2) return;
+    touchPinching = false;
+    pinchStart = null;
+    if (e.touches.length === 1 && scale > 1 && e.touches[0].target === img) {
+      startTouchPan(e.touches[0]);
+      return;
+    }
+    touchPanning = false;
+    touchDragStart = null;
+    img.style.transition = '';
+    if (e.touches.length === 0) {
+      // 触摸端双指手势不一定合成 click；异步清掉，避免吞掉下一次真实点击。
+      setTimeout(() => { suppressClick = false; }, 0);
+    }
+  }
+
+  // 关闭必须发生在 click 阶段：在 pointerdown/touchstart 就隐藏遮罩，后续合成的
+  // click 会落到刚露出的图片卡片上，触摸端表现为“点遮罩关闭，同时打开/切换了另一张”。
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) hide(); });
   closeBtn.addEventListener('click', hide);
   leftArrow.addEventListener('click', (e) => { e.stopPropagation(); navigate(-1); });
   rightArrow.addEventListener('click', (e) => { e.stopPropagation(); navigate(1); });
@@ -423,4 +522,3 @@ function createLightbox(options = {}) {
     getCount: () => items.length,
   };
 }
-

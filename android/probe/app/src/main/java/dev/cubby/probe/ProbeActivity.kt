@@ -311,6 +311,13 @@ class ProbeActivity : AppCompatActivity() {
             mediaPlaybackRequiresUserGesture = true
             javaScriptCanOpenWindowsAutomatically = false
             setSupportMultipleWindows(false)
+            // 页面整体不参与 WebView 的视觉视口缩放；图片放大由灯箱自己处理手势，
+            // 否则二指手势会把相册网格、原生缩放补偿一起放大。
+            setSupportZoom(false)
+            setBuiltInZoomControls(false)
+            setDisplayZoomControls(false)
+            setUseWideViewPort(true)
+            setLoadWithOverviewMode(false)
         }
         CookieManager.getInstance().apply {
             setAcceptCookie(true)
@@ -648,6 +655,9 @@ class ProbeActivity : AppCompatActivity() {
         val inverse = String.format(Locale.US, "%.8f", 1.0 / CONTENT_SCALE)
         webView.evaluateJavascript(
             "(()=>{const d=document.documentElement;if(!d)return;" +
+                "let m=document.querySelector('meta[name=\"viewport\"]');" +
+                "if(!m){m=document.createElement('meta');m.name='viewport';(document.head||d).appendChild(m);}" +
+                "m.content='width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no';" +
                 "d.style.zoom='$scale';d.style.setProperty('--native-content-inverse','$inverse');})()",
             null,
         )

@@ -84,11 +84,16 @@ function attachQuery(root) {
     return root;
 }
 
+const createdElements = [];
 const sandbox = {
     window: { addEventListener() { }, innerWidth: 1280, innerHeight: 800 },
     parent: null,
     document: recordListeners({
-        createElement: (tag) => attachQuery(makeEl(tag)),
+        createElement: (tag) => {
+            const el = attachQuery(makeEl(tag));
+            createdElements.push(el);
+            return el;
+        },
         querySelector: () => null,
         body: { appendChild() { } },
     }),
@@ -204,6 +209,42 @@ sandbox.document.fire('mouseup', {});
 check('松手后恢复过渡', imgEl.style.transition === '',
     `transition=${imgEl.style.transition}`);
 dragBox.hide();
+
+// ---------- 场景 8：触摸缩放只在灯箱内，外部点击不能穿透 ----------
+console.log('场景 8：触摸缩放与遮罩关闭');
+const touchBox = createLightbox({ getImageUrl: (item) => item.url });
+const overlays = createdElements.filter((el) => el.className === 'lightbox');
+const overlay = overlays[overlays.length - 1];
+touchBox.show(items, 0);
+imgEl.getBoundingClientRect = () => ({ left: 100, top: 50, width: 400, height: 300 });
+const noDefault = { preventDefault() { } };
+overlay.fire('touchstart', {
+    target: overlay, ...noDefault,
+    touches: [
+        { target: imgEl, clientX: 200, clientY: 150 },
+        { target: imgEl, clientX: 400, clientY: 150 },
+    ],
+});
+overlay.fire('touchmove', {
+    target: overlay, ...noDefault,
+    touches: [
+        { target: imgEl, clientX: 100, clientY: 150 },
+        { target: imgEl, clientX: 500, clientY: 150 },
+    ],
+});
+check('双指张开把灯箱图片放大', String(imgEl.style.transform).includes('scale(2)'),
+    `transform=${imgEl.style.transform}`);
+overlay.fire('touchend', { target: overlay, touches: [] });
+check('双指松手恢复过渡', imgEl.style.transition === '', `transition=${imgEl.style.transition}`);
+touchBox.hide();
+
+const clickBox = createLightbox({ getImageUrl: (item) => item.url });
+const clickOverlay = createdElements.filter((el) => el.className === 'lightbox').at(-1);
+clickBox.show(items, 0);
+clickOverlay.fire('pointerdown', { target: clickOverlay });
+check('遮罩 pointerdown 不再提前关闭并穿透', clickBox.isOpen() === true);
+clickOverlay.fire('click', { target: clickOverlay });
+check('遮罩 click 正常关闭灯箱', clickBox.isOpen() === false);
 
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} 项失败`);
 process.exit(failures === 0 ? 0 : 1);
