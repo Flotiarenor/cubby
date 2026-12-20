@@ -311,9 +311,13 @@ fn map_image_error(error: cubby_image::ImageError) -> KernelError {
             KernelError::new(ErrorCode::NotFound, error.to_string())
         }
         cubby_image::ImageError::Io(error) => KernelError::io(error.to_string()),
+        cubby_image::ImageError::Unsupported(message) => {
+            KernelError::new(ErrorCode::UnsupportedFormat, message)
+        }
         cubby_image::ImageError::Decode(message) => KernelError::parse_failed(message),
         cubby_image::ImageError::TooLarge(message) => KernelError::too_large(message),
         cubby_image::ImageError::Encode(message) => KernelError::internal(message),
+        cubby_image::ImageError::InvalidArgument(message) => KernelError::bad_request(message),
         cubby_image::ImageError::Cancelled => KernelError::cancelled(),
     }
 }

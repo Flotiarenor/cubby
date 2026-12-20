@@ -44,6 +44,10 @@
 | 图像缩略图 `max_size` | 1–4096，默认 600 | 旧参数兼容：等比缩到方形包围盒内、不放大 |
 | 图像缩略图 `max_width`/`max_height` | 各 1–4096，必须成对，默认不发送 | 协议 1.2 非方形包围盒；提供时覆盖 `max_size`；取整与 Pillow `thumbnail((w, h))` 一致 |
 | 图像缩略图 `quality` | 1–100，默认 85 | 与 `ThumbCache` 既有 JPEG 质量一致；来自 `native/core/src/limits.rs` |
+| `ImageLimits`（`cubby-image` / C ABI）单边与解码像素 | 桌面 `DESKTOP`：32768 / 1 亿；移动端 `MOBILE`：16384 / 4000 万 | 按调用传入的资源预算，无全局可变状态；桌面解码/缩略图/条带阈值与既有行为一致（桌面协议只暴露 `image_thumbnail`），移动端在同进程场景更保守（RGBA 最坏约 400 MiB / 160 MiB） |
+| 图像输出上限（缩略图/条带/动画） | 桌面：缩略图 8 MiB、条带 8 MiB、动画 16 MiB；移动端：4 / 6 / 8 MiB | 三个输出预算相互独立；动画上限从旧实现复用缩略图 8 MiB 有意改为独立 16 MiB（仅影响 C ABI/库动画路径，桌面协议无动画方法）。动画上限是 `Encoder::finalize` 之后的编码后检查，不是峰值内存上限：编码器内部累计已编码帧数据，随后还会 `to_vec()` 复制输出；流式约束只保证已解码 RGBA 帧同一时刻仅保留当前一帧（Drop 计数测试验证） |
+| 动画帧数与累计像素 | 桌面 2000 帧 / 4 亿累计像素；移动端 1000 帧 / 1.2 亿累计像素 | 逐帧累加并在解码后立即编码（`encode_stream`，不保留全部 RGBA 帧）；累计像素约束总解码工作量，帧缓冲峰值约为一帧 RGBA |
+| 图像源文件与动画单帧输入 | 桌面源文件 512 MiB、单帧 64 MiB；移动端 256 MiB / 32 MiB | `max_file_bytes` 在核心 `thumbnail`/`dhash`/`dimensions`（with_limits 路径）、GIF 与条带字节输入上预检；`max_animation_frame_bytes` 约束 ugoira 帧路径与字节数组入口的单帧压缩大小（ugoira 不看 `max_file_bytes`） |
 
 ## S2a 骨架
 

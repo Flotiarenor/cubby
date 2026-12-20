@@ -24,7 +24,7 @@ use crate::decode::{
     decode_jpeg_for_thumbnail,
 };
 use crate::error::{ImageError, ImageResult};
-use crate::limits::check_output_size;
+use crate::limits::{ImageLimits, MAX_THUMBNAIL_DIMENSION};
 use crate::png_thumb::thumbnail_png;
 
 /// GIF 调色板量化/编码速度档位：1 最慢且压缩最好，30 最快。静态缩略图取最快档位。
@@ -294,7 +294,7 @@ fn detect_format(path: &Path) -> ImageResult<ImageFormat> {
     let reader = image::ImageReader::open(path)?.with_guessed_format()?;
     reader
         .format()
-        .ok_or_else(|| ImageError::Decode("cannot determine image format".to_string()))
+        .ok_or_else(|| ImageError::Unsupported("cannot determine image format".to_string()))
 }
 
 /// 生成缩略图（非方形包围盒，可取消）：解码首帧、等比缩小，并按源格式编码。
@@ -308,11 +308,41 @@ pub fn thumbnail_with_dimensions_in_box_cancellable(
     quality: u8,
     cancel: Option<CancelCallback>,
 ) -> ImageResult<(Vec<u8>, &'static str, u32, u32)> {
-    if max_width == 0 || max_height == 0 {
-        return Err(ImageError::Decode(
-            "thumbnail max_width and max_height must be greater than zero".to_string(),
-        ));
+    thumbnail_with_dimensions_in_box_cancellable_with_limits(
+        path,
+        max_width,
+        max_height,
+        quality,
+        cancel,
+        &ImageLimits::DESKTOP,
+    )
+}
+
+/// 与 [`thumbnail_with_dimensions_in_box_cancellable`] 相同，但资源上限由调用方传入。
+pub fn thumbnail_with_dimensions_in_box_cancellable_with_limits(
+    path: &Path,
+    max_width: u32,
+    max_height: u32,
+    quality: u8,
+    cancel: Option<CancelCallback>,
+    limits: &ImageLimits,
+) -> ImageResult<(Vec<u8>, &'static str, u32, u32)> {
+    limits.validate()?;
+    if max_width == 0
+        || max_height == 0
+        || max_width > MAX_THUMBNAIL_DIMENSION
+        || max_height > MAX_THUMBNAIL_DIMENSION
+    {
+        return Err(ImageError::InvalidArgument(format!(
+            "thumbnail box {max_width}x{max_height} is outside 1..={MAX_THUMBNAIL_DIMENSION}"
+        )));
     }
+    if quality == 0 || quality > 100 {
+        return Err(ImageError::InvalidArgument(format!(
+            "thumbnail quality {quality} is outside 1..=100"
+        )));
+    }
+    crate::limits::check_source_file_bytes(path, limits)?;
     check_cancel(cancel.as_ref())?;
     let format = detect_format(path)?;
     check_cancel(cancel.as_ref())?;
@@ -320,7 +350,7 @@ pub fn thumbnail_with_dimensions_in_box_cancellable(
     let (encoded, mime, target_width, target_height) = match format {
         ImageFormat::Jpeg => {
             let (raster, target_width, target_height) =
-                decode_jpeg_for_thumbnail(path, max_width, max_height, cancel.as_ref())?;
+                decode_jpeg_for_thumbnail(path, max_width, max_height, cancel.as_ref(), limits)?;
             let resized =
                 resize_raster(raster, target_width, target_height, filter, cancel.as_ref())?;
             let encoded = with_cancel(cancel.as_ref(), || {
@@ -330,12 +360,16 @@ pub fn thumbnail_with_dimensions_in_box_cancellable(
         }
         ImageFormat::Png => {
             let (encoded, target_width, target_height) =
-                thumbnail_png(path, max_width, max_height, cancel.as_ref())?;
+                thumbnail_png(path, max_width, max_height, cancel.as_ref(), limits)?;
             (encoded, "image/png", target_width, target_height)
         }
         ImageFormat::Gif => {
-            let raster =
-                decode_image_with_layout_checked(path, RasterLayout::Rgba, cancel.as_ref())?;
+            let raster = decode_image_with_layout_checked(
+                path,
+                RasterLayout::Rgba,
+                cancel.as_ref(),
+                limits,
+            )?;
             let (target_width, target_height) =
                 thumbnail_dimensions_in_box(raster.width, raster.height, max_width, max_height);
             let resized =
@@ -347,7 +381,7 @@ pub fn thumbnail_with_dimensions_in_box_cancellable(
         }
         ImageFormat::Bmp => {
             let raster =
-                decode_image_with_layout_checked(path, RasterLayout::Rgb, cancel.as_ref())?;
+                decode_image_with_layout_checked(path, RasterLayout::Rgb, cancel.as_ref(), limits)?;
             let (target_width, target_height) =
                 thumbnail_dimensions_in_box(raster.width, raster.height, max_width, max_height);
             let resized =
@@ -358,8 +392,12 @@ pub fn thumbnail_with_dimensions_in_box_cancellable(
             (encoded, "image/bmp", target_width, target_height)
         }
         ImageFormat::WebP => {
-            let raster =
-                decode_image_with_layout_checked(path, RasterLayout::Rgba, cancel.as_ref())?;
+            let raster = decode_image_with_layout_checked(
+                path,
+                RasterLayout::Rgba,
+                cancel.as_ref(),
+                limits,
+            )?;
             let (target_width, target_height) =
                 thumbnail_dimensions_in_box(raster.width, raster.height, max_width, max_height);
             let resized =
@@ -370,12 +408,16 @@ pub fn thumbnail_with_dimensions_in_box_cancellable(
             (encoded, "image/webp", target_width, target_height)
         }
         other => {
-            return Err(ImageError::Encode(format!(
+            return Err(ImageError::Unsupported(format!(
                 "thumbnail output format {other:?} is not supported"
             )));
         }
     };
-    check_output_size(encoded.len())?;
+    limits.check_output_size(
+        encoded.len(),
+        limits.max_thumbnail_output_bytes,
+        "thumbnail output",
+    )?;
     check_cancel(cancel.as_ref())?;
     Ok((encoded, mime, target_width, target_height))
 }
@@ -387,7 +429,14 @@ pub fn thumbnail_with_dimensions_in_box(
     max_height: u32,
     quality: u8,
 ) -> ImageResult<(Vec<u8>, &'static str, u32, u32)> {
-    thumbnail_with_dimensions_in_box_cancellable(path, max_width, max_height, quality, None)
+    thumbnail_with_dimensions_in_box_cancellable_with_limits(
+        path,
+        max_width,
+        max_height,
+        quality,
+        None,
+        &ImageLimits::DESKTOP,
+    )
 }
 
 /// 生成缩略图（方形包围盒，可取消）。
@@ -397,7 +446,14 @@ pub fn thumbnail_with_dimensions_cancellable(
     quality: u8,
     cancel: Option<CancelCallback>,
 ) -> ImageResult<(Vec<u8>, &'static str, u32, u32)> {
-    thumbnail_with_dimensions_in_box_cancellable(path, max_size, max_size, quality, cancel)
+    thumbnail_with_dimensions_in_box_cancellable_with_limits(
+        path,
+        max_size,
+        max_size,
+        quality,
+        cancel,
+        &ImageLimits::DESKTOP,
+    )
 }
 
 /// 生成缩略图：解码首帧、等比缩小到方形包围盒，并按源格式编码。
@@ -410,7 +466,14 @@ pub fn thumbnail_with_dimensions(
     max_size: u32,
     quality: u8,
 ) -> ImageResult<(Vec<u8>, &'static str, u32, u32)> {
-    thumbnail_with_dimensions_in_box(path, max_size, max_size, quality)
+    thumbnail_with_dimensions_in_box_cancellable_with_limits(
+        path,
+        max_size,
+        max_size,
+        quality,
+        None,
+        &ImageLimits::DESKTOP,
+    )
 }
 
 /// 生成缩略图字节（格式见 `thumbnail_with_dimensions`）。
@@ -429,16 +492,23 @@ pub fn thumbnail_jpeg_with_dimensions(
     max_size: u32,
     quality: u8,
 ) -> ImageResult<(Vec<u8>, u32, u32)> {
-    if max_size == 0 {
-        return Err(ImageError::Decode(
-            "thumbnail max_size must be greater than zero".to_string(),
-        ));
+    if max_size == 0 || max_size > MAX_THUMBNAIL_DIMENSION {
+        return Err(ImageError::InvalidArgument(format!(
+            "thumbnail max_size {max_size} is outside 1..={MAX_THUMBNAIL_DIMENSION}"
+        )));
     }
+    if quality == 0 || quality > 100 {
+        return Err(ImageError::InvalidArgument(format!(
+            "thumbnail quality {quality} is outside 1..=100"
+        )));
+    }
+    let limits = &ImageLimits::DESKTOP;
+    crate::limits::check_source_file_bytes(path, limits)?;
     let format = detect_format(path)?;
     let (raster, target_width, target_height) = if format == ImageFormat::Jpeg {
-        decode_jpeg_for_thumbnail(path, max_size, max_size, None)?
+        decode_jpeg_for_thumbnail(path, max_size, max_size, None, limits)?
     } else {
-        let raster = decode_image_with_layout_checked(path, RasterLayout::Rgb, None)?;
+        let raster = decode_image_with_layout_checked(path, RasterLayout::Rgb, None, limits)?;
         let (target_width, target_height) =
             thumbnail_dimensions_in_box(raster.width, raster.height, max_size, max_size);
         (raster, target_width, target_height)
@@ -451,7 +521,11 @@ pub fn thumbnail_jpeg_with_dimensions(
         None,
     )?;
     let encoded = encode_jpeg(&resized, target_width, target_height, quality)?;
-    check_output_size(encoded.len())?;
+    limits.check_output_size(
+        encoded.len(),
+        limits.max_thumbnail_output_bytes,
+        "thumbnail output",
+    )?;
     Ok((encoded, target_width, target_height))
 }
 

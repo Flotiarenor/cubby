@@ -4,10 +4,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use cubby_image::{
-    CancelCallback, ImageError, dhash, frames_to_webp_lossy, gif_to_webp_lossless,
-    image_dimensions, reorder_rgb_rows, reorder_strips_jpeg, thumbnail_dimensions,
-    thumbnail_dimensions_in_box, thumbnail_jpeg, thumbnail_with_dimensions,
-    thumbnail_with_dimensions_in_box, thumbnail_with_dimensions_in_box_cancellable,
+    CancelCallback, ImageError, ImageLimits, dhash, dhash_with_limits, frames_to_webp_lossy,
+    frames_to_webp_lossy_paths, frames_to_webp_lossy_paths_with_info, gif_to_webp_lossless,
+    gif_to_webp_lossless_with_info, gif_to_webp_lossless_with_limits, image_dimensions,
+    image_dimensions_with_limits, reorder_rgb_rows, reorder_strips_jpeg,
+    reorder_strips_jpeg_with_limits, thumbnail_dimensions, thumbnail_dimensions_in_box,
+    thumbnail_jpeg, thumbnail_with_dimensions, thumbnail_with_dimensions_in_box,
+    thumbnail_with_dimensions_in_box_cancellable,
+    thumbnail_with_dimensions_in_box_cancellable_with_limits,
 };
 use image::codecs::gif::{GifEncoder, Repeat};
 use image::{
@@ -891,4 +895,557 @@ fn webp_thumbnail_is_a_single_lossy_frame_and_keeps_alpha() {
     assert!(rgba.pixels().any(|pixel| pixel.0[3] < 20));
     assert!(rgba.pixels().any(|pixel| pixel.0[3] > 150));
     let _ = fs::remove_file(&alpha_source);
+}
+
+fn webp_chunk_payload<'a>(data: &'a [u8], wanted: &str) -> Option<&'a [u8]> {
+    assert_eq!(&data[..4], b"RIFF");
+    assert_eq!(&data[8..12], b"WEBP");
+    let mut offset = 12usize;
+    while offset + 8 <= data.len() {
+        let name = std::str::from_utf8(&data[offset..offset + 4]).ok()?;
+        let length = u32::from_le_bytes(data[offset + 4..offset + 8].try_into().unwrap()) as usize;
+        assert!(offset + 8 + length <= data.len());
+        if name == wanted {
+            return Some(&data[offset + 8..offset + 8 + length]);
+        }
+        offset += 8 + length + (length & 1);
+    }
+    None
+}
+
+fn webp_loop_count(data: &[u8]) -> u16 {
+    let anim = webp_chunk_payload(data, "ANIM").expect("animated WebP has ANIM chunk");
+    assert!(anim.len() >= 6);
+    u16::from_le_bytes([anim[4], anim[5]])
+}
+
+fn write_gif(path: &PathBuf, repeat: Option<Repeat>, delays_ms: &[u32], colors: &[Rgba<u8>]) {
+    let file = File::create(path).unwrap();
+    let mut encoder = GifEncoder::new_with_speed(file, 10);
+    match repeat {
+        Some(repeat) => encoder.set_repeat(repeat).unwrap(),
+        None => encoder.set_repeat(Repeat::Infinite).unwrap(),
+    }
+    for (color, delay) in colors.iter().zip(delays_ms.iter()) {
+        let frame = RgbaImage::from_pixel(16, 12, *color);
+        encoder
+            .encode_frame(Frame::from_parts(
+                frame,
+                0,
+                0,
+                Delay::from_numer_denom_ms(*delay, 1),
+            ))
+            .unwrap();
+    }
+    drop(encoder);
+}
+
+#[test]
+fn gif_conversion_preserves_loop_counts_and_frame_pixels() {
+    let colors = [
+        Rgba([240, 10, 10, 255]),
+        Rgba([10, 240, 10, 255]),
+        Rgba([10, 10, 240, 255]),
+    ];
+    for (name, repeat, expected_loop) in [
+        ("loop-infinite.gif", Repeat::Infinite, 0u16),
+        ("loop-three.gif", Repeat::Finite(3), 3u16),
+        ("loop-one.gif", Repeat::Finite(1), 1u16),
+    ] {
+        let source = temp_path(name);
+        write_gif(&source, Some(repeat), &[80, 120, 50], &colors);
+        let info = gif_to_webp_lossless_with_info(&source, None, &ImageLimits::DESKTOP).unwrap();
+        assert_eq!((info.width, info.height, info.frames), (16, 12, 3));
+        let chunks = webp_chunks(&info.data);
+        assert!(
+            chunks.iter().any(|chunk| chunk == "ANIM"),
+            "multi-frame GIF must produce an animated WebP container: {chunks:?}"
+        );
+        assert_eq!(
+            webp_loop_count(&info.data),
+            expected_loop,
+            "loop for {name}"
+        );
+        let decoder = Decoder::new(&info.data).unwrap();
+        let frames: Vec<_> = decoder.into_iter().collect();
+        assert_eq!(frames.len(), 3);
+        let timestamps: Vec<i32> = frames.iter().map(|frame| frame.timestamp()).collect();
+        assert_eq!(timestamps, vec![80, 200, 250], "durations for {name}");
+        let pixels: Vec<Rgba<u8>> = frames
+            .iter()
+            .map(|frame| {
+                let data = frame.data();
+                Rgba([data[0], data[1], data[2], data[3]])
+            })
+            .collect();
+        assert_eq!(pixels, colors, "lossless pixels for {name}");
+        let _ = fs::remove_file(&source);
+    }
+}
+
+#[test]
+fn gif_conversion_single_frame_is_decodable_webp() {
+    let source = temp_path("single-frame.gif");
+    write_gif(&source, None, &[100], &[Rgba([20, 130, 220, 255])]);
+    let info = gif_to_webp_lossless_with_info(&source, None, &ImageLimits::DESKTOP).unwrap();
+    assert_eq!((info.width, info.height, info.frames), (16, 12, 1));
+    assert_eq!(&info.data[..4], b"RIFF");
+    assert_eq!(&info.data[8..12], b"WEBP");
+    let chunks = webp_chunks(&info.data);
+    assert!(
+        chunks.iter().any(|chunk| chunk == "VP8L"),
+        "single-frame GIF must be a static lossless WebP (VP8L): {chunks:?}"
+    );
+    assert!(
+        !chunks
+            .iter()
+            .any(|chunk| matches!(chunk.as_str(), "VP8X" | "ANIM" | "ANMF")),
+        "single-frame GIF output must not be an animated container: {chunks:?}"
+    );
+    let decoder = Decoder::new(&info.data).unwrap();
+    assert_eq!(decoder.dimensions(), (16, 12));
+    let frames: Vec<_> = decoder.into_iter().collect();
+    assert_eq!(frames.len(), 1);
+    assert_eq!(&frames[0].data()[..4], &[20, 130, 220, 255]);
+    let _ = fs::remove_file(&source);
+}
+
+#[test]
+fn gif_conversion_honors_frames_pixels_output_and_cancel_limits() {
+    let source = temp_path("limited.gif");
+    write_gif(
+        &source,
+        None,
+        &[80, 80, 80],
+        &[
+            Rgba([200, 0, 0, 255]),
+            Rgba([0, 200, 0, 255]),
+            Rgba([0, 0, 200, 255]),
+        ],
+    );
+    let tight_frames = ImageLimits {
+        max_animation_frames: 2,
+        ..ImageLimits::DESKTOP
+    };
+    assert!(matches!(
+        gif_to_webp_lossless_with_limits(&source, None, &tight_frames),
+        Err(ImageError::TooLarge(_))
+    ));
+    let tight_pixels = ImageLimits {
+        max_animation_total_pixels: 16 * 12 * 3 - 1,
+        ..ImageLimits::DESKTOP
+    };
+    assert!(matches!(
+        gif_to_webp_lossless_with_limits(&source, None, &tight_pixels),
+        Err(ImageError::TooLarge(_))
+    ));
+    let tight_output = ImageLimits {
+        max_animation_output_bytes: 32,
+        ..ImageLimits::DESKTOP
+    };
+    assert!(matches!(
+        gif_to_webp_lossless_with_limits(&source, None, &tight_output),
+        Err(ImageError::TooLarge(_))
+    ));
+    // 独立的动画输出上限不继承缩略图上限：缩小缩略图预算不应影响动画。
+    let tight_thumbnail = ImageLimits {
+        max_thumbnail_output_bytes: 8,
+        ..ImageLimits::DESKTOP
+    };
+    assert!(gif_to_webp_lossless_with_limits(&source, None, &tight_thumbnail).is_ok());
+    let gif_size = fs::metadata(&source).unwrap().len();
+    let tight_gif_file = ImageLimits {
+        max_file_bytes: gif_size - 1,
+        ..ImageLimits::DESKTOP
+    };
+    assert!(matches!(
+        gif_to_webp_lossless_with_limits(&source, None, &tight_gif_file),
+        Err(ImageError::TooLarge(_))
+    ));
+
+    let always_cancel: CancelCallback = Arc::new(|| true);
+    assert!(matches!(
+        gif_to_webp_lossless_with_limits(&source, Some(&always_cancel), &ImageLimits::DESKTOP),
+        Err(ImageError::Cancelled)
+    ));
+    let checks = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&checks);
+    let cancel_after_two: CancelCallback =
+        Arc::new(move || counter.fetch_add(1, Ordering::SeqCst) >= 2);
+    assert!(matches!(
+        gif_to_webp_lossless_with_limits(&source, Some(&cancel_after_two), &ImageLimits::DESKTOP),
+        Err(ImageError::Cancelled)
+    ));
+    let _ = fs::remove_file(&source);
+}
+
+fn rgba_frame_png(width: u32, height: u32, color: [u8; 4]) -> Vec<u8> {
+    png_bytes(&RgbaImage::from_pixel(width, height, Rgba(color)))
+}
+
+#[test]
+fn ugoira_paths_drop_alpha_preserve_loop_and_durations_and_are_streaming() {
+    let dir = std::env::temp_dir().join(format!("cubby-image-ugoira-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let frames = [
+        // RGB 值保留、alpha=0/64 被丢弃并写为不透明 255（与旧 Pillow convert("RGB") 一致）。
+        rgba_frame_png(24, 18, [250, 20, 20, 0]),
+        rgba_frame_png(24, 18, [20, 250, 20, 64]),
+        rgba_frame_png(24, 18, [20, 20, 250, 128]),
+    ];
+    let mut paths = Vec::new();
+    for (index, bytes) in frames.iter().enumerate() {
+        let path = dir.join(format!("frame-{index}.png"));
+        fs::write(&path, bytes).unwrap();
+        paths.push(path);
+    }
+    let output = frames_to_webp_lossy_paths_with_info(
+        &paths,
+        &[80, 120, 50],
+        100.0,
+        3,
+        None,
+        &ImageLimits::DESKTOP,
+    )
+    .unwrap();
+    assert_eq!((output.width, output.height, output.frames), (24, 18, 3));
+    assert_eq!(webp_loop_count(&output.data), 3);
+    let decoder = Decoder::new(&output.data).unwrap();
+    let decoded: Vec<_> = decoder.into_iter().collect();
+    assert_eq!(decoded.len(), 3);
+    let timestamps: Vec<i32> = decoded.iter().map(|frame| frame.timestamp()).collect();
+    assert_eq!(timestamps, vec![80, 200, 250]);
+    let expected = [[250u8, 20, 20], [20, 250, 20], [20, 20, 250]];
+    for (frame, rgb) in decoded.iter().zip(expected) {
+        for pixel in frame.data().chunks_exact(4) {
+            assert_eq!(
+                pixel[3], 255,
+                "ugoira output must be opaque (alpha dropped)"
+            );
+            for channel in 0..3 {
+                assert!(
+                    (i16::from(pixel[channel]) - i16::from(rgb[channel])).abs() <= 24,
+                    "lossy RGB should stay near source: got {:?}, want {rgb:?}",
+                    pixel
+                );
+            }
+        }
+    }
+    // 旧字节数组兼容包装仍可用，且使用同一流式路径。
+    let legacy = frames_to_webp_lossy(
+        &frames.map(|bytes| bytes.to_vec()),
+        &[80, 120, 50],
+        100.0,
+        3,
+    )
+    .unwrap();
+    assert_eq!(webp_loop_count(&legacy), 3);
+    let info = frames_to_webp_lossy_paths_with_info(
+        &paths,
+        &[80, 120, 50],
+        90.0,
+        0,
+        None,
+        &ImageLimits::MOBILE,
+    )
+    .unwrap();
+    assert_eq!(webp_loop_count(&info.data), 0);
+
+    let tight_output = ImageLimits {
+        max_animation_output_bytes: 16,
+        ..ImageLimits::DESKTOP
+    };
+    assert!(matches!(
+        frames_to_webp_lossy_paths(&paths, &[80, 120, 50], 90.0, 0, None, &tight_output),
+        Err(ImageError::TooLarge(_))
+    ));
+    let tight_frames = ImageLimits {
+        max_animation_frames: 2,
+        ..ImageLimits::DESKTOP
+    };
+    assert!(matches!(
+        frames_to_webp_lossy_paths(&paths, &[80, 120, 50], 90.0, 0, None, &tight_frames),
+        Err(ImageError::TooLarge(_))
+    ));
+    let tight_pixels = ImageLimits {
+        max_animation_total_pixels: 24 * 18 * 3 - 1,
+        ..ImageLimits::DESKTOP
+    };
+    assert!(matches!(
+        frames_to_webp_lossy_paths(&paths, &[80, 120, 50], 90.0, 0, None, &tight_pixels),
+        Err(ImageError::TooLarge(_))
+    ));
+    // ugoira 帧路径只看 max_animation_frame_bytes，不看 max_file_bytes。
+    let tiny_file_limit = ImageLimits {
+        max_file_bytes: 1,
+        ..ImageLimits::DESKTOP
+    };
+    assert!(
+        frames_to_webp_lossy_paths(&paths, &[80, 120, 50], 90.0, 0, None, &tiny_file_limit).is_ok()
+    );
+    let frame_size = fs::metadata(&paths[0]).unwrap().len();
+    let tight_frame_bytes = ImageLimits {
+        max_animation_frame_bytes: frame_size - 1,
+        ..ImageLimits::DESKTOP
+    };
+    assert!(matches!(
+        frames_to_webp_lossy_paths(&paths, &[80, 120, 50], 90.0, 0, None, &tight_frame_bytes),
+        Err(ImageError::TooLarge(_))
+    ));
+    assert!(matches!(
+        frames_to_webp_lossy_paths(&paths[..2], &[80], 90.0, 0, None, &ImageLimits::DESKTOP),
+        Err(ImageError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+        frames_to_webp_lossy_paths(
+            &paths,
+            &[80, 120, 50],
+            f32::NAN,
+            0,
+            None,
+            &ImageLimits::DESKTOP
+        ),
+        Err(ImageError::InvalidArgument(_))
+    ));
+    let always_cancel: CancelCallback = Arc::new(|| true);
+    assert!(matches!(
+        frames_to_webp_lossy_paths(
+            &paths,
+            &[80, 120, 50],
+            90.0,
+            0,
+            Some(&always_cancel),
+            &ImageLimits::DESKTOP
+        ),
+        Err(ImageError::Cancelled)
+    ));
+    let missing = dir.join("missing.png");
+    assert!(matches!(
+        frames_to_webp_lossy_paths(&[missing], &[80], 90.0, 0, None, &ImageLimits::DESKTOP),
+        Err(ImageError::Io(_))
+    ));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn strip_reordering_accepts_all_supported_formats_prechecks_headers_and_validates() {
+    let source_image = RgbImage::from_fn(30, 48, |x, y| {
+        Rgb([(x * 8) as u8, (y * 5) as u8, ((x + y) * 3) as u8])
+    });
+    let mut png = Vec::new();
+    source_image
+        .write_to(&mut std::io::Cursor::new(&mut png), ImageFormat::Png)
+        .unwrap();
+    let mut jpeg = Vec::new();
+    source_image
+        .write_to(&mut std::io::Cursor::new(&mut jpeg), ImageFormat::Jpeg)
+        .unwrap();
+    let mut webp = Vec::new();
+    source_image
+        .write_to(&mut std::io::Cursor::new(&mut webp), ImageFormat::WebP)
+        .unwrap();
+    let mut bmp = Vec::new();
+    source_image
+        .write_to(&mut std::io::Cursor::new(&mut bmp), ImageFormat::Bmp)
+        .unwrap();
+    let mut gif = Vec::new();
+    {
+        let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
+        encoder
+            .encode_frame(Frame::from_parts(
+                image::DynamicImage::ImageRgb8(source_image.clone()).to_rgba8(),
+                0,
+                0,
+                Delay::from_numer_denom_ms(100, 1),
+            ))
+            .unwrap();
+    }
+    for (label, bytes) in [
+        ("png", &png),
+        ("jpeg", &jpeg),
+        ("webp", &webp),
+        ("bmp", &bmp),
+        ("gif", &gif),
+    ] {
+        let out =
+            reorder_strips_jpeg(bytes, 4, 80).unwrap_or_else(|error| panic!("{label}: {error}"));
+        let decoded = image::load_from_memory(&out).unwrap();
+        assert_eq!(decoded.dimensions(), (30, 48), "{label}");
+        assert_eq!(
+            image::guess_format(&out).unwrap(),
+            ImageFormat::Jpeg,
+            "{label}"
+        );
+    }
+    // height(6) < segments(10)：base == 0，按旧公式原样返回 → 与 segments=0 输出字节一致。
+    let tiny = RgbImage::from_fn(8, 6, |_, y| Rgb([(y * 40) as u8, 30, 200]));
+    let mut tiny_png = Vec::new();
+    tiny.write_to(&mut std::io::Cursor::new(&mut tiny_png), ImageFormat::Png)
+        .unwrap();
+    assert_eq!(
+        reorder_strips_jpeg(&tiny_png, 10, 80).unwrap(),
+        reorder_strips_jpeg(&tiny_png, 0, 80).unwrap()
+    );
+    let tight_side = ImageLimits {
+        max_side: 40,
+        ..ImageLimits::DESKTOP
+    };
+    assert!(matches!(
+        reorder_strips_jpeg_with_limits(&png, 4, 80, None, &tight_side),
+        Err(ImageError::TooLarge(_))
+    ));
+    let tight_output = ImageLimits {
+        max_strip_output_bytes: 32,
+        ..ImageLimits::DESKTOP
+    };
+    assert!(matches!(
+        reorder_strips_jpeg_with_limits(&png, 4, 80, None, &tight_output),
+        Err(ImageError::TooLarge(_))
+    ));
+    // 独立预算：缩略图预算很小不影响条带输出。
+    let tight_thumbnail_only = ImageLimits {
+        max_thumbnail_output_bytes: 8,
+        ..ImageLimits::DESKTOP
+    };
+    assert!(reorder_strips_jpeg_with_limits(&png, 4, 80, None, &tight_thumbnail_only).is_ok());
+    let always_cancel: CancelCallback = Arc::new(|| true);
+    assert!(matches!(
+        reorder_strips_jpeg_with_limits(&png, 4, 80, Some(&always_cancel), &ImageLimits::DESKTOP),
+        Err(ImageError::Cancelled)
+    ));
+    for bad in [b"not an image".as_slice(), b"".as_slice()] {
+        assert!(reorder_strips_jpeg(bad, 4, 80).is_err());
+    }
+    assert!(matches!(
+        reorder_strips_jpeg(&png, 4, 0),
+        Err(ImageError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+        reorder_strips_jpeg(&png, 257, 80),
+        Err(ImageError::InvalidArgument(_))
+    ));
+}
+
+#[test]
+fn dimensions_dhash_and_thumbnail_honor_limits_and_classify_errors() {
+    let png_path = temp_path("limits.png");
+    gradient(64, 48).save(&png_path).unwrap();
+    assert_eq!(
+        image_dimensions_with_limits(&png_path, &ImageLimits::DESKTOP).unwrap(),
+        (64, 48)
+    );
+    let tiny = ImageLimits {
+        max_side: 32,
+        ..ImageLimits::DESKTOP
+    };
+    assert!(matches!(
+        image_dimensions_with_limits(&png_path, &tiny),
+        Err(ImageError::TooLarge(_))
+    ));
+    assert!(matches!(
+        dhash_with_limits(&png_path, None, &tiny),
+        Err(ImageError::TooLarge(_))
+    ));
+    let tight_pixels = ImageLimits {
+        max_decode_pixels: 100,
+        ..ImageLimits::DESKTOP
+    };
+    assert!(matches!(
+        dhash_with_limits(&png_path, None, &tight_pixels),
+        Err(ImageError::TooLarge(_))
+    ));
+    let png_size = fs::metadata(&png_path).unwrap().len();
+    let tight_file = ImageLimits {
+        max_file_bytes: png_size - 1,
+        ..ImageLimits::DESKTOP
+    };
+    assert!(matches!(
+        image_dimensions_with_limits(&png_path, &tight_file),
+        Err(ImageError::TooLarge(_))
+    ));
+    assert!(matches!(
+        dhash_with_limits(&png_path, None, &tight_file),
+        Err(ImageError::TooLarge(_))
+    ));
+    assert!(matches!(
+        thumbnail_with_dimensions_in_box_cancellable_with_limits(
+            &png_path,
+            32,
+            32,
+            85,
+            None,
+            &tight_file
+        ),
+        Err(ImageError::TooLarge(_))
+    ));
+    let exact_file = ImageLimits {
+        max_file_bytes: png_size,
+        ..ImageLimits::DESKTOP
+    };
+    assert!(image_dimensions_with_limits(&png_path, &exact_file).is_ok());
+    assert!(dhash_with_limits(&png_path, None, &exact_file).is_ok());
+    assert!(
+        thumbnail_with_dimensions_in_box_cancellable_with_limits(
+            &png_path,
+            32,
+            32,
+            85,
+            None,
+            &exact_file
+        )
+        .is_ok()
+    );
+    let always_cancel: CancelCallback = Arc::new(|| true);
+    assert!(matches!(
+        dhash_with_limits(&png_path, Some(&always_cancel), &ImageLimits::DESKTOP),
+        Err(ImageError::Cancelled)
+    ));
+    // 自定义小预算缩略图输出上限与取消。
+    let tiny_thumbnail = ImageLimits {
+        max_thumbnail_output_bytes: 16,
+        ..ImageLimits::DESKTOP
+    };
+    assert!(matches!(
+        thumbnail_with_dimensions_in_box_cancellable_with_limits(
+            &png_path,
+            32,
+            32,
+            85,
+            None,
+            &tiny_thumbnail
+        ),
+        Err(ImageError::TooLarge(_))
+    ));
+    assert!(matches!(
+        thumbnail_with_dimensions_in_box_cancellable_with_limits(
+            &png_path,
+            32,
+            32,
+            0,
+            None,
+            &ImageLimits::DESKTOP
+        ),
+        Err(ImageError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+        thumbnail_with_dimensions_in_box_cancellable_with_limits(
+            &png_path,
+            0,
+            32,
+            85,
+            None,
+            &ImageLimits::DESKTOP
+        ),
+        Err(ImageError::InvalidArgument(_))
+    ));
+    // 受支持扩展名但内容为垃圾：按 invalid_image（Decode）分类，不靠字符串。
+    let bogus = temp_path("bogus.png");
+    fs::write(&bogus, b"this is not an image at all").unwrap();
+    assert!(matches!(
+        image_dimensions(&bogus),
+        Err(ImageError::Decode(_))
+    ));
+    let _ = fs::remove_file(&png_path);
+    let _ = fs::remove_file(&bogus);
 }

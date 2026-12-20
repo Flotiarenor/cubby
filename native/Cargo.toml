@@ -1,5 +1,5 @@
 [workspace]
-members = ["core", "image", "cli"]
+members = ["core", "image", "image-ffi", "cli"]
 resolver = "3"
 
 [workspace.package]

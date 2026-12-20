@@ -20,7 +20,7 @@ use png::{BitDepth, ColorType, DeflateCompression, Filter, Transformations};
 
 use crate::decode::{CancelCallback, check_cancel};
 use crate::error::{ImageError, ImageResult};
-use crate::limits::check_dimensions;
+use crate::limits::ImageLimits;
 use crate::thumb::{resize_pixels, thumbnail_dimensions_in_box};
 
 /// PNG 缩略图先以 Level 1 快速编码：照片/复杂图落在这档（比旧 Fast 小约 10%，耗时增加有限）。
@@ -42,14 +42,32 @@ struct DecodedPng {
 }
 
 fn png_decode_error(error: png::DecodingError) -> ImageError {
-    ImageError::Decode(format!("png decode failed: {error}"))
+    match error {
+        png::DecodingError::IoError(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::InvalidData
+            ) =>
+        {
+            ImageError::Decode(format!("png decode failed: {error}"))
+        }
+        png::DecodingError::IoError(error) => ImageError::Io(error),
+        other => ImageError::Decode(format!("png decode failed: {other}")),
+    }
 }
 
 fn png_encode_error(error: png::EncodingError) -> ImageError {
-    ImageError::Encode(format!("png encode failed: {error}"))
+    match error {
+        png::EncodingError::IoError(error) => ImageError::Io(error),
+        other => ImageError::Encode(format!("png encode failed: {other}")),
+    }
 }
 
-fn decode_png(path: &Path, cancel: Option<&CancelCallback>) -> ImageResult<DecodedPng> {
+fn decode_png(
+    path: &Path,
+    cancel: Option<&CancelCallback>,
+    limits: &ImageLimits,
+) -> ImageResult<DecodedPng> {
     check_cancel(cancel)?;
     let file = File::open(path)?;
     let mut decoder =
@@ -59,7 +77,7 @@ fn decode_png(path: &Path, cancel: Option<&CancelCallback>) -> ImageResult<Decod
     // alpha 通道，使 4000×3000 解码多搬 12MB/像素缓冲区。
     let source_color = {
         let header = decoder.read_header_info().map_err(png_decode_error)?;
-        check_dimensions(header.width, header.height)?;
+        limits.check_dimensions(header.width, header.height)?;
         header.color_type
     };
     decoder.set_transformations(if source_color == ColorType::Indexed {
@@ -70,7 +88,7 @@ fn decode_png(path: &Path, cancel: Option<&CancelCallback>) -> ImageResult<Decod
     let mut reader = decoder.read_info().map_err(png_decode_error)?;
     let width = reader.info().width;
     let height = reader.info().height;
-    check_dimensions(width, height)?;
+    limits.check_dimensions(width, height)?;
     let palette = reader.info().palette.as_ref().map(|bytes| bytes.to_vec());
     let trns = reader.info().trns.as_ref().map(|bytes| bytes.to_vec());
     let (out_color, out_depth) = reader.output_color_type();
@@ -715,9 +733,10 @@ pub(crate) fn thumbnail_png(
     max_width: u32,
     max_height: u32,
     cancel: Option<&CancelCallback>,
+    limits: &ImageLimits,
 ) -> ImageResult<(Vec<u8>, u32, u32)> {
     check_cancel(cancel)?;
-    let decoded = decode_png(path, cancel)?;
+    let decoded = decode_png(path, cancel, limits)?;
     check_cancel(cancel)?;
     let (target_width, target_height) =
         thumbnail_dimensions_in_box(decoded.width, decoded.height, max_width, max_height);

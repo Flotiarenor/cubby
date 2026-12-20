@@ -15,7 +15,7 @@ use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::{DecoderOptions, JpegScale};
 
 use crate::error::{ImageError, ImageResult};
-use crate::limits::check_dimensions;
+use crate::limits::ImageLimits;
 
 /// 取消检查回调：返回 `true` 表示调用方已请求取消。
 pub type CancelCallback = Arc<dyn Fn() -> bool + Send + Sync>;
@@ -83,8 +83,13 @@ pub struct RasterImage {
 }
 
 impl RasterImage {
-    fn from_pixels(width: u32, height: u32, pixels: RasterPixels) -> ImageResult<Self> {
-        check_dimensions(width, height)?;
+    fn from_pixels(
+        width: u32,
+        height: u32,
+        pixels: RasterPixels,
+        limits: &ImageLimits,
+    ) -> ImageResult<Self> {
+        limits.check_dimensions(width, height)?;
         let layout = pixels.layout();
         let channels = layout.channels();
         let expected = (width as usize)
@@ -110,17 +115,45 @@ impl RasterImage {
 
     /// 由 RGBA8 像素缓冲区构造并校验尺寸与长度。
     pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> ImageResult<Self> {
-        Self::from_pixels(width, height, RasterPixels::Rgba(rgba))
+        Self::from_pixels(
+            width,
+            height,
+            RasterPixels::Rgba(rgba),
+            &ImageLimits::DESKTOP,
+        )
     }
 
     /// 由 RGB8 像素缓冲区构造并校验尺寸与长度。
     pub fn new_rgb(width: u32, height: u32, rgb: Vec<u8>) -> ImageResult<Self> {
-        Self::from_pixels(width, height, RasterPixels::Rgb(rgb))
+        Self::from_pixels(width, height, RasterPixels::Rgb(rgb), &ImageLimits::DESKTOP)
     }
 
     /// 由 RGBA8 像素缓冲区构造并校验尺寸与长度。
     pub fn new_rgba(width: u32, height: u32, rgba: Vec<u8>) -> ImageResult<Self> {
-        Self::from_pixels(width, height, RasterPixels::Rgba(rgba))
+        Self::from_pixels(
+            width,
+            height,
+            RasterPixels::Rgba(rgba),
+            &ImageLimits::DESKTOP,
+        )
+    }
+
+    pub(crate) fn new_rgb_with_limits(
+        width: u32,
+        height: u32,
+        rgb: Vec<u8>,
+        limits: &ImageLimits,
+    ) -> ImageResult<Self> {
+        Self::from_pixels(width, height, RasterPixels::Rgb(rgb), limits)
+    }
+
+    pub(crate) fn new_rgba_with_limits(
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+        limits: &ImageLimits,
+    ) -> ImageResult<Self> {
+        Self::from_pixels(width, height, RasterPixels::Rgba(rgba), limits)
     }
 
     /// 当前像素布局。
@@ -190,50 +223,62 @@ fn rgb_to_rgba(rgb: &[u8]) -> Vec<u8> {
     rgba
 }
 
-fn dynamic_to_raster(image: DynamicImage, layout: RasterLayout) -> ImageResult<RasterImage> {
+fn dynamic_to_raster(
+    image: DynamicImage,
+    layout: RasterLayout,
+    limits: &ImageLimits,
+) -> ImageResult<RasterImage> {
     let (width, height) = (image.width(), image.height());
     match layout {
         RasterLayout::Rgb => {
             let rgb = image.into_rgb8();
-            RasterImage::new_rgb(width, height, rgb.into_raw())
+            RasterImage::new_rgb_with_limits(width, height, rgb.into_raw(), limits)
         }
         RasterLayout::Rgba => {
             let rgba = image.into_rgba8();
-            RasterImage::new_rgba(width, height, rgba.into_raw())
+            RasterImage::new_rgba_with_limits(width, height, rgba.into_raw(), limits)
         }
     }
 }
 
-fn decode_dynamic_image(path: &Path) -> ImageResult<DynamicImage> {
+fn decode_dynamic_image(path: &Path, limits: &ImageLimits) -> ImageResult<DynamicImage> {
     let reader = ImageReader::open(path)?.with_guessed_format()?;
     let decoder = reader.into_decoder()?;
     let (width, height) = decoder.dimensions();
-    check_dimensions(width, height)?;
+    limits.check_dimensions(width, height)?;
     Ok(DynamicImage::from_decoder(decoder)?)
 }
 
-fn decode_dynamic_from_memory(data: &[u8]) -> ImageResult<DynamicImage> {
+fn decode_dynamic_from_memory(
+    data: &[u8],
+    limits: &ImageLimits,
+    cancel: Option<&CancelCallback>,
+) -> ImageResult<DynamicImage> {
+    check_cancel(cancel)?;
     let reader = ImageReader::new(Cursor::new(data)).with_guessed_format()?;
     let decoder = reader.into_decoder()?;
     let (width, height) = decoder.dimensions();
-    check_dimensions(width, height)?;
-    Ok(DynamicImage::from_decoder(decoder)?)
+    limits.check_dimensions(width, height)?;
+    let image = DynamicImage::from_decoder(decoder)?;
+    check_cancel(cancel)?;
+    Ok(image)
 }
 
 /// 从文件解码第一帧（动画格式取首帧），按指定布局产出 RGB8 或 RGBA8。
 pub fn decode_image_with_layout(path: &Path, layout: RasterLayout) -> ImageResult<RasterImage> {
-    decode_image_with_layout_checked(path, layout, None)
+    decode_image_with_layout_checked(path, layout, None, &ImageLimits::DESKTOP)
 }
 
 pub(crate) fn decode_image_with_layout_checked(
     path: &Path,
     layout: RasterLayout,
     cancel: Option<&CancelCallback>,
+    limits: &ImageLimits,
 ) -> ImageResult<RasterImage> {
     check_cancel(cancel)?;
-    let image = decode_dynamic_image(path)?;
+    let image = decode_dynamic_image(path, limits)?;
     check_cancel(cancel)?;
-    let raster = dynamic_to_raster(image, layout)?;
+    let raster = dynamic_to_raster(image, layout, limits)?;
     check_cancel(cancel)?;
     Ok(raster)
 }
@@ -242,20 +287,21 @@ pub(crate) fn decode_image_with_layout_checked(
 ///
 /// 与缩略图的 PNG 语义对齐：全不透明的 RGBA PNG 输出 RGB PNG，带透明度的 PNG 保留 alpha。
 pub fn decode_image_with_detected_alpha(path: &Path) -> ImageResult<RasterImage> {
-    decode_image_with_detected_alpha_checked(path, None)
+    decode_image_with_detected_alpha_checked(path, None, &ImageLimits::DESKTOP)
 }
 
 pub(crate) fn decode_image_with_detected_alpha_checked(
     path: &Path,
     cancel: Option<&CancelCallback>,
+    limits: &ImageLimits,
 ) -> ImageResult<RasterImage> {
     check_cancel(cancel)?;
-    let image = decode_dynamic_image(path)?;
+    let image = decode_dynamic_image(path, limits)?;
     check_cancel(cancel)?;
     let (width, height) = (image.width(), image.height());
     if !image.color().has_alpha() {
         let rgb = image.into_rgb8();
-        let raster = RasterImage::new_rgb(width, height, rgb.into_raw())?;
+        let raster = RasterImage::new_rgb_with_limits(width, height, rgb.into_raw(), limits)?;
         check_cancel(cancel)?;
         return Ok(raster);
     }
@@ -265,11 +311,11 @@ pub(crate) fn decode_image_with_detected_alpha_checked(
     };
     let non_opaque = rgba.as_raw().chunks_exact(4).any(|pixel| pixel[3] != 255);
     let raster = if non_opaque {
-        RasterImage::new_rgba(width, height, rgba.into_raw())
+        RasterImage::new_rgba_with_limits(width, height, rgba.into_raw(), limits)
     } else {
         let raw = rgba.into_raw();
         let rgb = rgba_to_rgb(&raw);
-        RasterImage::new_rgb(width, height, rgb)
+        RasterImage::new_rgb_with_limits(width, height, rgb, limits)
     }?;
     check_cancel(cancel)?;
     Ok(raster)
@@ -277,13 +323,57 @@ pub(crate) fn decode_image_with_detected_alpha_checked(
 
 /// 从文件解码第一帧（动画格式取首帧），按文件头尺寸先做资源上限校验，产出 RGBA8。
 pub fn decode_image(path: &Path) -> ImageResult<RasterImage> {
-    decode_image_with_layout(path, RasterLayout::Rgba)
+    decode_image_with_limits(path, &ImageLimits::DESKTOP)
+}
+
+/// 带资源上限与取消回调地从文件解码第一帧，产出 RGBA8。
+pub fn decode_image_with_limits(path: &Path, limits: &ImageLimits) -> ImageResult<RasterImage> {
+    decode_image_with_layout_checked(path, RasterLayout::Rgba, None, limits)
 }
 
 /// 从内存中的图像字节解码第一帧，产出 RGBA8。
 pub fn decode_from_memory(data: &[u8]) -> ImageResult<RasterImage> {
-    let image = decode_dynamic_from_memory(data)?;
-    dynamic_to_raster(image, RasterLayout::Rgba)
+    decode_from_memory_with_limits(data, &ImageLimits::DESKTOP)
+}
+
+/// 带资源上限地从内存图像字节解码第一帧，产出 RGBA8。
+pub fn decode_from_memory_with_limits(
+    data: &[u8],
+    limits: &ImageLimits,
+) -> ImageResult<RasterImage> {
+    let image = decode_dynamic_from_memory(data, limits, None)?;
+    dynamic_to_raster(image, RasterLayout::Rgba, limits)
+}
+
+/// 从内存压缩图像字节解码首帧为紧排 RGB8（丢弃 alpha，不做合成），返回 `(rgb, width, height)`。
+/// 文件头尺寸先按 `limits` 校验再解码；取消在解码前后检查。
+pub(crate) fn decode_rgb8_from_memory_checked(
+    data: &[u8],
+    cancel: Option<&CancelCallback>,
+    limits: &ImageLimits,
+) -> ImageResult<(Vec<u8>, u32, u32)> {
+    let image = decode_dynamic_from_memory(data, limits, cancel)?;
+    let (width, height) = (image.width(), image.height());
+    let rgb = image.into_rgb8();
+    check_cancel(cancel)?;
+    Ok((rgb.into_raw(), width, height))
+}
+
+/// 从内存压缩图像字节解码首帧为不透明 RGBA8（丢弃 alpha 像素值并写回 255，与 Pillow
+/// `convert("RGB")` 的 RGB 值一致），返回 `(rgba, width, height)`。
+pub(crate) fn decode_opaque_rgba_from_memory_checked(
+    data: &[u8],
+    cancel: Option<&CancelCallback>,
+    limits: &ImageLimits,
+) -> ImageResult<(Vec<u8>, u32, u32)> {
+    let image = decode_dynamic_from_memory(data, limits, cancel)?;
+    let (width, height) = (image.width(), image.height());
+    let mut rgba = image.into_rgba8();
+    for pixel in rgba.as_mut().chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+    check_cancel(cancel)?;
+    Ok((rgba.into_raw(), width, height))
 }
 
 /// reduced-IDCT 缩放档位：只保留 2 的幂（1/8、1/4、1/2），按缩小由强到弱排列。
@@ -333,6 +423,7 @@ fn decode_jpeg_pixels<T: ZByteReaderTrait>(
     width: u32,
     height: u32,
     cancel: Option<&CancelCallback>,
+    limits: &ImageLimits,
 ) -> ImageResult<RasterImage> {
     check_cancel(cancel)?;
     let buffer_size = match scale {
@@ -347,7 +438,7 @@ fn decode_jpeg_pixels<T: ZByteReaderTrait>(
     }
     .map_err(jpeg_error)?;
     check_cancel(cancel)?;
-    RasterImage::new_rgb(width, height, pixels)
+    RasterImage::new_rgb_with_limits(width, height, pixels, limits)
 }
 
 /// 解码 JPEG 缩略图源图：输出恒为 RGB8，同时返回按包围盒计算的目标尺寸。
@@ -361,6 +452,7 @@ pub(crate) fn decode_jpeg_for_thumbnail(
     max_width: u32,
     max_height: u32,
     cancel: Option<&CancelCallback>,
+    limits: &ImageLimits,
 ) -> ImageResult<(RasterImage, u32, u32)> {
     check_cancel(cancel)?;
     let data = std::fs::read(path)?;
@@ -384,7 +476,7 @@ pub(crate) fn decode_jpeg_for_thumbnail(
         .map_err(|_| ImageError::TooLarge(format!("image width {width} overflows")))?;
     let height = u32::try_from(height)
         .map_err(|_| ImageError::TooLarge(format!("image height {height} overflows")))?;
-    check_dimensions(width, height)?;
+    limits.check_dimensions(width, height)?;
     let (target_width, target_height) =
         crate::thumb::thumbnail_dimensions_in_box(width, height, max_width, max_height);
     let chosen = select_jpeg_scale(width, height, target_width, target_height)
@@ -401,14 +493,21 @@ pub(crate) fn decode_jpeg_for_thumbnail(
         }
         None => (None, width, height),
     };
-    match decode_jpeg_pixels(&mut decoder, scale, decoded_width, decoded_height, cancel) {
+    match decode_jpeg_pixels(
+        &mut decoder,
+        scale,
+        decoded_width,
+        decoded_height,
+        cancel,
+        limits,
+    ) {
         Ok(raster) => {
             check_cancel(cancel)?;
             Ok((raster, target_width, target_height))
         }
         Err(ImageError::Cancelled) => Err(ImageError::Cancelled),
         Err(_) => {
-            let raster = decode_image_with_layout_checked(path, RasterLayout::Rgb, cancel)?;
+            let raster = decode_image_with_layout_checked(path, RasterLayout::Rgb, cancel, limits)?;
             check_cancel(cancel)?;
             Ok((raster, target_width, target_height))
         }

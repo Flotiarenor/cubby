@@ -11,16 +11,20 @@
 5 种内嵌封面）不变；Windows 构建注册 Media Foundation 与 Shell 缩略图，Linux 构建在运行时
 动态加载 GStreamer（`gstreamer`，无构建期链接）；`decoders.video_frame` 为运行期探测结果，
 其它平台为空数组。S4 适配层与 S5 插件侧（`cover_generator` / 后台预热 / 封面世代）已合入；
-Android 执行路径未实现（库形态保留）。后续步骤在各自段落后追加，不推翻已冻结的协议与 trait。
+Android 进程内 `libcubby_image.so`（`native/image-ffi` 的 C ABI 动态库）已可交叉编译；
+Python/Android 壳的适配接线尚未包含在 Rust 侧改动中。后续步骤在各自段落后追加，不推翻
+已冻结的协议与 trait。
 
 ## 目录
 
 ```
 native/
-├── Cargo.toml            # workspace：成员 core、image 与 cli
+├── Cargo.toml            # workspace：成员 core、image、image-ffi 与 cli
 ├── Cargo.lock            # 入库；构建与发布统一 --locked
 ├── rust-toolchain.toml   # 只固定 channel 与 components（rustfmt、clippy）
 ├── core/                 # cubby-kernel-core：库（协议、解析、抽帧公共路径、解码器 trait）
+├── image/                # cubby-image：图像能力库（无协议依赖、可配置 ImageLimits）
+├── image-ffi/            # cubby-image-ffi：稳定 C ABI cdylib（Android libcubby_image.so / 主机 DLL）
 ├── cli/                  # cubby-kernel-cli：二进制 cubby-kernel 的协议循环与进程入口
 ├── bin/                  # 构建产物复制目标（.gitignore；由 tools/build_native.py 写）
 ├── target/               # cargo 输出（.gitignore）
@@ -45,11 +49,16 @@ $ cargo clippy --version
 clippy 0.1.100 (20ddd01716 2026-11-25)
 ```
 
-`rustup` 只承担按 `rust-toolchain.toml` 取工具链与补目标；当前构建与测试只针对宿主
-x86_64 目标（Windows 的 `x86_64-pc-windows-msvc`、Linux 的 `x86_64-unknown-linux-gnu`），
-由宿主工具链默认携带。CI 若需要显式声明，按 job 的平台执行
-`rustup target add x86_64-pc-windows-msvc` 或 `rustup target add x86_64-unknown-linux-gnu`；
-不做交叉编译。
+`rustup` 只承担按 `rust-toolchain.toml` 取工具链与补目标；桌面内核与主机 DLL 构建使用
+宿主 x86_64 目标（Windows 的 `x86_64-pc-windows-msvc`、Linux 的 `x86_64-unknown-linux-gnu`）。
+Android 进程内图像库额外交叉编译到 `aarch64-linux-android` 与 `x86_64-linux-android`：
+
+```powershell
+rustup target add --toolchain 1.100.1 aarch64-linux-android x86_64-linux-android
+venv/Scripts/python.exe native/image-ffi/build_android.py --ndk <NDK r28+ 目录>
+```
+
+脚本与产物细节见 [image-ffi/README.md](image-ffi/README.md)。
 
 ## 构建与检查
 
@@ -104,6 +113,21 @@ cargo test --locked
   抽帧命令应改用 `--expect-frame --no-generate` 并先把 `sample.mp4` 换成 ffmpeg 生成的
   真实 H.264 MP4（上面的 `--expect-no-decoder` 示例适用于没有可用解码器的平台；Windows
   上验证降级时不再断言"无解码器"）。
+
+- 图像 C ABI（不扩展桌面 JSON 协议）：
+
+  ```powershell
+  cd native
+  cargo test --locked -p cubby-image -p cubby-image-ffi
+  cargo build --release -p cubby-image-ffi      # native/target/release/cubby_image_ffi.dll（Linux: libcubby_image_ffi.so）
+  cd ..
+  venv/Scripts/python.exe native/image-ffi/tests/ctypes_smoke.py
+  ```
+
+  C ABI v1 的六类操作、错误码、内存所有权、取消句柄、limits 默认值与 Android `.so`
+  交叉编译/ELF 16 KB 页对齐校验见 [image-ffi/README.md](image-ffi/README.md) 与
+  [image-ffi/include/cubby_image.h](image-ffi/include/cubby_image.h)。桌面 sidecar 的
+  JSON 方法集不变，`image_thumbnail` 仍是唯一图像协议方法。
 
 ## 协议与进程行为
 
@@ -526,7 +550,7 @@ EBML 字符串 1 KiB、短请求池 4、抽帧池 2、图像缩略图池 6。
   壳侧固定为系统临时目录、`stdin`/`stdout`/`stderr` 为二进制管道（S3 落地，本仓库不
   在 Rust 侧设置这些进程属性）。
 
-## 原生后端定位与图像能力方向（设计稿，尚未实装）
+## 原生后端定位与图像能力（库与 C ABI 已实装，Python 接线待做）
 
 Cubby 的后端由 Python 与 Rust 两个并列的后端构成，不是“Python 主后端 + 若干原生解析
 小部件”。Python 后端负责插件宿主与业务编排：Flask 路由、插件加载、设置与用户配置、
@@ -536,7 +560,8 @@ Cubby 的后端由 Python 与 Rust 两个并列的后端构成，不是“Python
 前文描述的 `cubby-kernel` v1——只读媒体文件、只经 stdin/stdout 说 JSON 行协议、不持有
 用户状态与缓存——是协议 v1 这一阶段的服务边界，不是 Rust 的职责上限。后续原生能力可以
 持有缓存与内存；数据放哪一侧由所有权与性能决定。形态保持“一个共享原生核心，多种承载”：
-桌面为 sidecar 进程，Android 为进程内原生库（执行路径未实装），不按插件各自启动原生进程。
+桌面为 sidecar 进程，Android 为进程内原生库（`native/image-ffi` 的 C ABI `cdylib` 已可
+交叉编译，Python/Android 壳接线未在本次 Rust 侧改动范围内），不按插件各自启动原生进程。
 
 ### 图像能力（替换 Pillow 的运行时调用）
 
@@ -551,7 +576,11 @@ Cubby 的后端由 Python 与 Rust 两个并列的后端构成，不是“Python
 | `plugins/pixiv-sync/backend/pixiv_sync/ugoira.py` | zip 内 PNG 帧解码转 RGB，编码有损动画 WebP，带帧时长、循环与帧数/像素上限 |
 | `plugins/manga-library/backend/libs/jm_mini.py` | 解码、转 RGB、按条带公式重排行、编码 JPEG |
 
-开发工具与测试继续可以依赖 Pillow（`requirements-dev.txt`），Android 运行时不安装它。
+状态：`native/image` 的六类图像能力（缩略图、尺寸、dHash、GIF→无损 WebP、ugoira 帧序列→
+有损 WebP、漫画条带重排）与 `native/image-ffi` 的稳定 C ABI 已实装并通过主机 ctypes 冒烟与
+Android 交叉编译；Python 侧的回退/缓存版本/插件接线由用户侧另行完成，本次不改
+`requirements*.txt` 与桌面 JSON 协议。开发工具与测试继续可以依赖 Pillow
+（`requirements-dev.txt`），Android 运行时不安装它。
 `main.py` 的 Linux 窗口图标 ICO 转 PNG 只在桌面 Linux 路径触发，可改用 `image` 的 ICO
 解码或在构建期预生成 PNG。
 
@@ -591,12 +620,16 @@ Cubby 的后端由 Python 与 Rust 两个并列的后端构成，不是“Python
 
 ### 落点、所有权与 Android
 
-- 新增 `native/image` 库 crate（不依赖协议层），承载文件头尺寸、解码适配、缩略图、
-  dHash、动画 WebP 编码与条带重排；`native/cli` 同时依赖 `core` 与 `image`。桌面图像
-  方法需先写协议设计（v1 已冻结，不在原方法集上追加），批量载荷要评估 JSON 行 + base64
-  的膨胀。Android 将同一库编译为 `cdylib`，经 C ABI 由 Python ctypes 或 Kotlin JNI
-  加载；Android 目标排除桌面平台解码器，NDK 交叉编译 `aarch64-linux-android`，`libwebp`
-  由 NDK clang 静态编译。
+- `native/image` 库 crate（不依赖协议层）承载文件头尺寸、解码适配、缩略图、dHash、
+  流式动画 WebP 编码（GIF 无损/ugoira 有损不透明）与条带重排，资源上限通过 `ImageLimits`
+  按调用传入（`DESKTOP` 保持桌面 sidecar 既有阈值，`MOBILE` 为 Android 保守预算）；桌面
+  JSON 协议不追加方法，`image_thumbnail` 仍经 sidecar 使用该库。独立 crate
+`native/image-ffi`（包名 `cubby-image-ffi`，库名 `cubby_image_ffi`，`cdylib`+`rlib`）把六类
+  操作暴露为稳定 C ABI，不依赖 `cubby-kernel-core`、不带 GStreamer/Windows 解码器，由
+  Python ctypes 或 Kotlin JNI 进程内加载（Android 脚本把 Cargo 产物
+  `libcubby_image_ffi.so` 复制为 `native/bin/android/<abi>/libcubby_image.so`）；`libwebp`
+  由 NDK clang 静态编译。`native/cli`
+  不依赖 `image-ffi`。
 - 缓存与内存遵守“同一份数据只有一个写入者”：派生、可重建、计算密集的缓存（缩略图
   字节、dHash 条目、图像尺寸元数据）适合归 Rust 持有；插件配置与业务对象留 Python；
   持久共享状态用单一写入者。迁移先走“Rust 计算返回字节、Python 现有缓存不动”，基准
@@ -621,16 +654,27 @@ M5（可选，按基准）缓存归 Rust。完整设计稿（背景、取舍与�
 尺寸全部一致，与 Pillow 结果的平均绝对差 0.3–3.0（0–255 标度）；GIF 转无损 WebP 的
 帧数、循环次数、逐帧时长与首帧像素均一致；条带重排输出可正常解码。
 
-图像库上限集中在 `native/image/src/limits.rs`：单边 32768 像素、解码总像素 1 亿、
-单张输出 8 MiB、动画 2000 帧与累计 4 亿像素。M0 新增 41 个第三方 crate，后续缩略图编码
-优化新增 `jpeg-encoder` 0.7.1（`Cargo.lock` 现共 65 个），许可文本与两张清单表已同步；
-其中 `jpeg-encoder` 的 IJG 条款经用户明确确认，原文在 `licenses/rust/jpeg-encoder-0.7.1/`。
+图像库上限集中在 `native/image/src/limits.rs`，全部由 `ImageLimits` 按调用传入、无全局
+可变状态：桌面默认 `DESKTOP` 保持单边 32768 像素、解码总像素 1 亿、缩略图输出 8 MiB、
+条带输出 8 MiB、动画 2000 帧与累计 4 亿像素、源文件 512 MiB 与单帧压缩输入 64 MiB；
+**动画输出上限从旧实现复用缩略图的 8 MiB 有意改为独立 16 MiB**（桌面 JSON 协议只暴露
+`image_thumbnail`，不暴露动画路径，因此桌面协议行为不变）。动画输出上限是
+`Encoder::finalize` 之后的编码后检查，不是峰值内存上限：编码器内部累计已编码帧数据，
+输出还会再复制一份。移动端建议 `MOBILE` 为单边 16384、解码 4000 万像素、缩略图 4 MiB、
+条带 6 MiB、动画 1000 帧/1.2 亿累计像素/输出 8 MiB、单帧 32 MiB、源文件 256 MiB；ugoira
+帧路径只按 `max_animation_frame_bytes` 逐帧约束，不使用 `max_file_bytes`。
+`native/image-ffi` 的 C ABI 在 `limits=NULL` 时按目标选择默认（`target_os="android"` 用
+`MOBILE`，其余用 `DESKTOP`）。M0 新增 41 个第三方 crate，后续缩略图编码优化新增
+`jpeg-encoder` 0.7.1（`Cargo.lock` 现共 65 个第三方 crate，本次新增的 `cubby-image-ffi`
+只用已有依赖、未新增 crate），许可文本与两张清单表已同步；其中 `jpeg-encoder` 的 IJG
+条款经用户明确确认，原文在 `licenses/rust/jpeg-encoder-0.7.1/`。
 
 ## 步骤取舍与未做事项
 
 - S6 原生侧已完成（Linux GStreamer 运行时动态加载、能力探测、容器矩阵与真实抽帧验证）；
-  S4 适配层与 S5 插件侧（`cover_generator`、后台预热、封面世代）也已合入。Android 执行路径
-  本轮未实现（库形态与 JNI 接口保留）；性能基准（Linux 冷启动含 GStreamer 插件扫描、各容器
+  S4 适配层与 S5 插件侧（`cover_generator`、后台预热、封面世代）也已合入。Android 进程内
+  图像库 C ABI 与 aarch64/x86_64 ELF 产物已实装并通过交叉编译校验；Python/Android 壳接线与
+  真机加载未完成。性能基准（Linux 冷启动含 GStreamer 插件扫描、各容器
   抽帧耗时）由 S8 写入 `native/BENCHMARKS.md` 的对应段落，
   本 README 的 Linux 段只记录本机一次性实测数据。
 - S2b 未做性能基准；冷启动、解析耗时、内存与抽帧基准由 S8 的基准工具写入

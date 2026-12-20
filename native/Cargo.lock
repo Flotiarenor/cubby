@@ -85,6 +85,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cubby-image-ffi"
+version = "0.1.0"
+dependencies = [
+ "cubby-image",
+ "image",
+ "webp-animation",
+]
+
+[[package]]
 name = "cubby-kernel-cli"
 version = "0.1.0"
 dependencies = [

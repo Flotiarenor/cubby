@@ -1,6 +1,7 @@
 # native
 
-Rust 原生内核 sidecar（cubby-kernel）的源码、工具链固定、许可文本与验收脚本入口。
+Rust 原生内核 sidecar（cubby-kernel）、图像库（cubby-image）与进程内 C ABI 动态库
+（cubby-image-ffi）的源码、工具链固定、许可文本与验收脚本入口。
 根 [AGENTS.md](../AGENTS.md) 的全局约定仍然适用；构建命令、格式覆盖矩阵、crate 选型、
 平台缓存行为与已知缺口以 [README.md](README.md) 为准，资源阈值与基准数据以
 [BENCHMARKS.md](BENCHMARKS.md) 为准。本文件只写在该目录成立、且改这里时必须遵守的约定。
@@ -54,6 +55,22 @@ venv/Scripts/python.exe tools/debug/kernel_session.py --bin native/bin/windows-x
 （真实样本目录里放 ffmpeg 生成的真实 H.264 `sample.mp4` 与其余 16 个同名样本；合成样本
 用默认生成方式构造，用于解析能力与字段断言，不用于真实抽帧。）
 
+图像 C ABI（`native/image-ffi`，不扩展桌面 JSON 协议）：
+
+```powershell
+$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+cd native
+cargo build --release -p cubby-image-ffi   # 主机动态库 native/target/release/cubby_image_ffi.dll（Linux: libcubby_image_ffi.so）
+cd ..
+venv/Scripts/python.exe native/image-ffi/tests/ctypes_smoke.py
+venv/Scripts/python.exe native/image-ffi/build_android.py --ndk <NDK r28+ 目录>  # Android aarch64/x86_64 .so 与 ELF 校验
+```
+
+Android 交叉编译需要固定工具链的 Android 目标（`rustup target add --toolchain 1.100.1
+aarch64-linux-android x86_64-linux-android`）与 NDK r26+（推荐 r28c）；细节、C ABI 签名、
+错误码、内存所有权与 limits 默认值见 [image-ffi/README.md](image-ffi/README.md) 与
+[image-ffi/include/cubby_image.h](image-ffi/include/cubby_image.h)。
+
 Linux 用 `venv/bin/python` 与 `native/bin/linux-x86_64/cubby-kernel`。提交前清单不含
 `build_native.py` 与 `kernel_session.py`：它们是构建 / 验收工具，由打包流水线、
 kernel-e2e 与需要验证 Rust 产物的本地提交前调用（登记见 [tools/AGENTS.md](../tools/AGENTS.md)）。
@@ -62,11 +79,16 @@ kernel-e2e 与需要验证 Rust 产物的本地提交前调用（登记见 [tool
 
 | 路径 | 职责 | 关键符号 |
 | --- | --- | --- |
-| `native/Cargo.toml` | workspace 根：成员 `core`、`image` 与 `cli`、共享版本、依赖与 release profile | `workspace` |
+| `native/Cargo.toml` | workspace 根：成员 `core`、`image`、`image-ffi` 与 `cli`、共享版本、依赖与 release profile | `workspace` |
 | `native/core/src/lib.rs` | 版本常量、平台键、`--version` 行格式与公开导出 | `VERSION`、`PROTOCOL_MAJOR`、`PROTOCOL_MINOR`、`platform_key`、`version_line` |
-| `native/image/` | 图像能力库（workspace 成员，cargo 包名 cubby-image）：按需解码为 RGB8/RGBA8（JPEG 缩略图走 reduced-IDCT 缩放解码）、文件头尺寸、按源格式编码的缩略图、dHash、动画 WebP 编码、漫画条带重排；不依赖协议层 | `decode_image`、`decode_image_with_layout`、`decode_image_with_detected_alpha`、`RasterImage`、`RasterLayout`、`CancelCallback`、`image_dimensions`、`thumbnail_with_dimensions`、`thumbnail_with_dimensions_in_box`、`thumbnail_with_dimensions_in_box_cancellable`、`thumbnail_jpeg`、`thumbnail_dimensions`、`thumbnail_dimensions_in_box`、`resize_rgb`、`resize_rgba`、`dhash`、`gif_to_webp_lossless`、`frames_to_webp_lossy`、`reorder_strips_jpeg`、`reorder_rgb_rows`、`MAX_DECODE_PIXELS` |
+| `native/image/` | 图像能力库（workspace 成员，cargo 包名 cubby-image）：按需解码为 RGB8/RGBA8（JPEG 缩略图走 reduced-IDCT 缩放解码）、文件头尺寸、按源格式编码的缩略图、dHash、流式动画 WebP 编码（GIF 无损/ugoira 有损不透明）、漫画条带重排；不依赖协议层；`ImageLimits` 按调用配置桌面/移动端预算 | `decode_image`、`decode_image_with_layout`、`decode_image_with_detected_alpha`、`RasterImage`、`RasterLayout`、`CancelCallback`、`ImageLimits`、`ImageError`、`image_dimensions`、`image_dimensions_with_limits`、`thumbnail_with_dimensions`、`thumbnail_with_dimensions_in_box`、`thumbnail_with_dimensions_in_box_cancellable`、`thumbnail_with_dimensions_in_box_cancellable_with_limits`、`thumbnail_jpeg`、`thumbnail_dimensions`、`thumbnail_dimensions_in_box`、`resize_rgb`、`resize_rgba`、`dhash`、`dhash_with_limits`、`gif_to_webp_lossless`、`gif_to_webp_lossless_with_limits`、`gif_to_webp_lossless_with_info`、`AnimationWebp`、`frames_to_webp_lossy`、`frames_to_webp_lossy_paths`、`frames_to_webp_lossy_paths_with_info`、`frames_to_webp_lossy_with_limits`、`reorder_strips_jpeg`、`reorder_strips_jpeg_with_limits`、`reorder_strips_jpeg_with_info_with_limits`、`reorder_rgb_rows`、`MAX_DECODE_PIXELS`、`MAX_ANIMATION_OUTPUT_BYTES` |
 | `native/image/src/png_thumb.rs` | PNG 缩略图专用编码路径：灰度保留 8/16-bit，RGB/RGBA 16-bit 四舍五入降 8-bit，不透明 RGBA 仍丢弃 alpha；调色板按原始 1/2/4/8-bit 索引解码，经 `fast_image_resize` 的 `Nearest` 缩放索引，线性压缩未用 PLTE/tRNS 项并按最小位深重打包，不透明不写 tRNS；Level 1 快速编码，高度可压缩图再以 Level 6 精编 | `thumbnail_png`、`decode_png`、`palette_thumbnail`、`resize_indices_nearest`、`encode_png_output` |
 | `native/image/src/strips.rs` | 漫画条带重排；JPEG 编码固定为 `image` crate 的 `JpegEncoder`（4:4:4 baseline、标准 Huffman），不使用缩略图的 jpeg-encoder 路径 | `reorder_strips_jpeg`、`reorder_rgb_rows` |
+| `native/image/src/animation.rs` | 流式动画 WebP：GIF 逐帧无损、ugoira 路径/字节帧逐帧有损（丢 alpha 写不透明）；逐帧检查帧数/累计像素/取消/尺寸一致，独立动画输出上限；保留旧 `frames_to_webp_lossy` 兼容包装 | `gif_to_webp_lossless_with_info`、`frames_to_webp_lossy_paths_with_info`、`frames_to_webp_lossy_with_limits`、`AnimationWebp` |
+| `native/image/src/limits.rs` | 按调用传入的资源上限：`ImageLimits::DESKTOP` 保持桌面缩略图协议与解码/缩略图/条带阈值，动画输出有意改为独立 16 MiB（旧实现复用缩略图 8 MiB）；`ImageLimits::MOBILE` 为 Android 保守预算；动画与缩略图/条带输出上限独立，动画上限是编码后检查而非峰值内存上限 | `ImageLimits`、`MAX_IMAGE_SIDE`、`MAX_THUMBNAIL_BYTES`、`MAX_STRIP_OUTPUT_BYTES`、`MAX_ANIMATION_FRAMES`、`MAX_ANIMATION_TOTAL_PIXELS`、`MAX_ANIMATION_OUTPUT_BYTES`、`MAX_ANIMATION_FRAME_BYTES` |
+| `native/image-ffi/` | 独立 cdylib/rlib crate（包名 cubby-image-ffi，库名 cubby_image_ffi）：稳定 C ABI，不依赖 cubby-kernel-core、不带 GStreamer/Windows 解码器；Cargo 输出 `cubby_image_ffi.dll`/`libcubby_image_ffi.so`，Android 脚本复制为 `libcubby_image.so`；全部入口 `catch_unwind`，无全局锁/全局可变解码器 | `cubby_image_thumbnail`、`cubby_image_dimensions`、`cubby_image_dhash`、`cubby_image_gif_to_webp`、`cubby_image_ugoira_to_webp`、`cubby_image_reorder_strips`、`cubby_image_cancel_create`、`cubby_image_buffer_free`、`CubbyImageBuffer`、`CubbyImageLimits`、`CubbyImageCancel` |
+| `native/image-ffi/include/cubby_image.h` | ABI v1 稳定头文件：错误码、格式枚举、limits/buffer 结构、取消/释放与六类函数声明 | `CUBBY_IMAGE_ERR_*`、`CubbyImageBuffer`、`CubbyImageLimits`、`CubbyImageCancel` |
+| `native/image-ffi/build_android.py` | 可复用 Android 交叉编译脚本：发现 NDK、设 linker/CC、传 `-Wl,-z,max-page-size=16384`、llvm-readelf 校验 `PT_LOAD` 16 KB 页对齐与 `NEEDED`、llvm-nm 校验导出符号、复制到 `native/bin/android/<abi>/` | `find_ndk`、`verify_elf`、`TARGETS` |
 | `native/image/examples/probe.rs` | 试验用命令行入口：逐项调用图像库供与 Pillow 的样本对拍 | `info`、`dhash`、`thumb`、`strips` |
 | `native/core/src/protocol.rs` | 请求 / 响应信封、行级解析与校验、响应行长度上限改写 | `Request`、`Response`、`parse_request_line`、`encode_response_line`、`best_effort_id` |
 | `native/core/src/capabilities.rs` | `hello` 与 `capabilities` 的同构负载、方法 / 特性 / 解析矩阵常量 | `hello_payload`、`capabilities_payload`、`METHODS`、`FEATURES`、`AUDIO_EXTS`、`VIDEO_EXTS`、`EMBEDDED_COVER_EXTS` |
@@ -101,6 +123,26 @@ kernel-e2e 与需要验证 Rust 产物的本地提交前调用（登记见 [tool
 - **取消检查点边界**：`image_thumbnail` 在解码前后、缩放前后、编码前后检查取消，JPEG
   缩放解码还通过 zune-jpeg 协作取消；单次底层 PNG/WebP 解码或各编码器调用内部不可抢占，
   PNG 快速/精编两遍之间也检查取消；文档不宣称能在调用中途立即停止。
+- **图像 C ABI 不扩展桌面 JSON 协议**：`image_thumbnail` 仍是 sidecar 唯一图像方法；
+  尺寸、dHash、动画与条带能力只经 cubby-image 库与 `native/image-ffi` 的 C ABI 暴露。
+  C ABI 保持 `#[repr(C)]` + `extern "C"`，不跨边界传 Rust 类型/`Result`/`String`/serde；
+  输出缓冲必须经 `cubby_image_buffer_free` 释放；错误码固定为 `ok`/`unsupported`/
+  `invalid_image`/`too_large`/`io`/`cancelled`/`internal` 与参数类 `invalid_argument`；
+  取消句柄为原子标志、可跨线程 `trigger`；调用方必须保持句柄存活到所有使用它的调用返回，
+  `cubby_image_cancel_free` 不得与 `trigger` 或任何使用该句柄的调用并发，且每个非空句柄
+  只能释放一次（禁止二次释放）；各入口在参数/路径/文件校验前尽早复制取消标志的 `Arc` 并持有到返回，
+  仅为内部加固、不改变调用方存活义务。新增外部依赖仍按许可规则登记（本 crate 无新增
+  第三方依赖）。
+- **`ImageLimits` 按值传入，禁止全局可变状态**：旧的无 limits Rust 入口保持 `DESKTOP`
+  默认，C ABI 的 `NULL` limits 在 Android 目标取 `MOBILE`、其余取 `DESKTOP`；修改默认
+  阈值时同步 `native/README.md`、`native/BENCHMARKS.md` 与 `native/image-ffi/README.md`。
+  动画输出上限与缩略图/条带输出上限相互独立，不能互相复用；动画输出上限是 `finalize`
+  之后的编码后检查，不是峰值内存上限（编码器内部累计帧数据，随后还会复制输出）。
+- **动画流式约束**：GIF 与 ugoira 逐帧解码后立即送入 `webp_animation::Encoder`，不得
+  `collect_frames()` 或保留全部 RGBA 帧；ugoira 默认丢 alpha（RGB 保留、alpha 写 255），
+  与旧 Pillow `convert("RGB")` 兼容；GIF 单帧输出静态无损 WebP（VP8L，无 ANIM），多帧才
+  是带 ANIM 的动画容器；`animation.rs` 单测用带 Drop 计数的假帧迭代器证明任意时刻只保留
+  当前帧缓冲。
 - **能力表与实现一一对应**：`METHODS`、`FEATURES` 与 `parsers` 矩阵随实现更新，不预先
   申报尚未实现的格式；S2b 起由 `matrix_tests.rs` 的自检用例遍历声明矩阵（每个扩展名
   必须能解析出声明的字段形状，未声明的操作返回 `unsupported_format`）。新增格式时同时
@@ -166,6 +208,8 @@ kernel-e2e 与需要验证 Rust 产物的本地提交前调用（登记见 [tool
 
 - [README.md](README.md)：构建命令、格式覆盖、平台缓存行为、crate 与许可边界、已知缺口
 - [BENCHMARKS.md](BENCHMARKS.md)：资源阈值与依据、S2a / S2b / S4 / S5 / S6 / S8 基准段
+- [image-ffi/README.md](image-ffi/README.md)：C ABI v1、错误码/所有权/取消、limits 桌面与移动端默认值、主机 ctypes 冒烟与 Android 交叉编译说明
+- [image-ffi/include/cubby_image.h](image-ffi/include/cubby_image.h)：C ABI 稳定头文件
 - [../licenses/rust/README.md](../licenses/rust/README.md)：crate 的许可文本布局与清单
 - [../THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)：第三方作品声明（单一来源）
 - [../shell/backend/native_platform.py](../shell/backend/native_platform.py)：平台键与内核相对路径的唯一实现
