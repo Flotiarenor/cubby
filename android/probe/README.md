@@ -59,7 +59,7 @@ $serial = '<设备序列号>'
 
 ### 手机内运行现有后端
 
-把运行所需的工作区放到手机的 `/sdcard/Documents/Cubby`，然后显式以嵌入模式启动，不需要 `adb reverse`：
+把运行所需的工作区放到手机的 `/sdcard/Documents/Cubby`，之后从桌面图标正常打开即可。默认在第一帧启动流程里拉起 APK 内的 Python 后端；下面的命令只是显式传递同一组默认值，不需要 `adb reverse`：
 
 ```powershell
 & $adb -s $serial shell am start -W -n dev.cubby.probe/.ProbeActivity `
@@ -68,7 +68,7 @@ $serial = '<设备序列号>'
     --es workspace '/sdcard/Documents/Cubby'
 ```
 
-工作区至少要有 `main.py`、`shell/backend`、`shell/groupmesh`、`shell/frontend/dist`、`plugins` 和运行时使用的 `res/icons`。`CUBBY_HOME` 使用应用私有目录 `files/cubby-home`，引导器首次运行会在其中生成监听 `127.0.0.1:18083` 的初始配置。原生后台线程调用引导器，Flask 健康检查通过后，WebView 才加载手机本地地址。未传 `--es backend embedded` 时仍保持电脑后端探测模式。
+工作区至少要有 `main.py`、`shell/backend`、`shell/groupmesh`、`shell/frontend/dist`、`plugins` 和运行时使用的 `res/icons`。`CUBBY_HOME` 使用应用私有目录 `files/cubby-home`，引导器首次运行会在其中生成监听 `127.0.0.1:18083` 的初始配置。原生后台线程调用引导器，Flask 健康检查通过后，WebView 才加载手机本地地址。只有显式传入回环 `url` 且不指定 backend 时，才进入原来的电脑后端探测模式。
 
 ## 已验证
 

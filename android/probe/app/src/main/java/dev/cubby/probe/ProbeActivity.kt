@@ -65,8 +65,8 @@ class ProbeActivity : AppCompatActivity() {
 
     private var pendingFileChooser: ValueCallback<Array<Uri>>? = null
     private var morePopup: PopupMenu? = null
-    private var startUrl: String = DEFAULT_URL
-    private var allowedOrigin: String = DEFAULT_ORIGIN
+    private var startUrl: String = DEFAULT_EMBEDDED_URL
+    private var allowedOrigin: String = DEFAULT_EMBEDDED_ORIGIN
     private var drawerInitialized = false
     private var updatingTabs = false
     private var awaitingBack = false
@@ -78,7 +78,10 @@ class ProbeActivity : AppCompatActivity() {
             showStorageProbe()
             return
         }
-        startUrl = intent.getStringExtra("url")?.takeIf { it.isNotBlank() } ?: DEFAULT_URL
+        val explicitUrl = intent.getStringExtra("url")?.takeIf { it.isNotBlank() }
+        val backendMode = intent.getStringExtra("backend")?.takeIf { it.isNotBlank() }
+            ?: if (explicitUrl == null) "embedded" else "hello"
+        startUrl = explicitUrl ?: if (backendMode == "embedded") DEFAULT_EMBEDDED_URL else DEFAULT_REMOTE_URL
         if (!isLoopback(Uri.parse(startUrl))) {
             showFatalScreen("只允许回环地址", "探测宿主只加载 http://127.0.0.1:<端口>/")
             return
@@ -86,7 +89,7 @@ class ProbeActivity : AppCompatActivity() {
         allowedOrigin = originOf(Uri.parse(startUrl))
         buildShell()
         registerBack()
-        val embedded = intent.getStringExtra("backend") == "embedded"
+        val embedded = backendMode == "embedded"
         startEmbeddedPythonProbe(embedded)
         if (!embedded) loadStartUrl()
     }
@@ -797,8 +800,9 @@ class ProbeActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "CubbyProbe"
-        private const val DEFAULT_URL = "http://127.0.0.1:18080/"
-        private const val DEFAULT_ORIGIN = "http://127.0.0.1:18080"
+        private const val DEFAULT_EMBEDDED_URL = "http://127.0.0.1:18083/"
+        private const val DEFAULT_EMBEDDED_ORIGIN = "http://127.0.0.1:18083"
+        private const val DEFAULT_REMOTE_URL = "http://127.0.0.1:18080/"
         private const val FILE_CHOOSER_REQUEST = 4101
         private const val NATIVE_OBJECT = "cubbyNative"
         private const val CONTENT_SCALE = 0.85f
