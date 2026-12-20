@@ -58,8 +58,15 @@
 
 ## 4. `scope` 取值
 
-- 模块名或插件名，**小写、连字符分隔**：`shell`、`file-server`、`media-player`、
-  `pixiv-sync`、`image-viewer`、`release`、`packaging`、`security`、`deps`、`logging`。
+- 顶层使用平台、模块或插件名，**小写、连字符分隔**：`android`、`shell`、`native`、
+  `image-viewer`、`media-player`、`pixiv-sync`、`release`、`deps`、`logging`。
+- 平台特有的适配或用户面问题使用两级 `<平台>/<组件或插件>`，最多两级，不按源码目录
+  逐层展开。平台表达问题实际发生的运行环境，后段表达直接归属的壳组件或插件，即使改动
+  同时落在共享资源中也一样：`android/image-viewer` 表示 Android 宿主下的图片灯箱手感，
+  `android/image` 表示 Android 进程内图像能力与预算，`android/app` 表示启动、生命周期与
+  内嵌后端；`native/image`、`native/core` 表示对应的 Rust crate。单独使用 `android`、`shell`
+  或 `native` 表示确实横跨该顶层下多个组件。插件自身的跨平台行为仍用扁平的插件名；
+  不因为改动文件位于共享壳就改记成 `shell`。
 - 跨模块或全局改动**省略 scope**（最近 120 条中 7 条省略），不必仅为满足格式补写。
 - 不使用中文 scope，不自造缩写（`mp`、`iv` 之类）。
 
