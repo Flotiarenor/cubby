@@ -15,8 +15,10 @@ ALLOWED_EXTENSIONS = IMAGE_EXTENSIONS
 
 #: dHash 缓存条目的版本标记（`DHashStore` 写入的 `'v'`）。改哈希算法或归一化规则时 +1：
 #: 旧条目一律重算，同时作为统一刷新的 `content_version` 整体作废指纹库。
-# 3：Android 运行时切到 Rust dHash；与 Pillow 的 9×8 缩放存在少量位差，旧缓存作废。
-DHASH_VERSION = 3
+# 4：运行时统一走 Rust dHash 后再升一版，彻底作废任何旧 Pillow 算法缓存。正式旧版 v2 与
+# a1e6d9e..f0beb3f 中间构建可能由 Pillow 写入的 v3 均可能和 Rust 的 9×8 缩放存在 1–4 bit
+# 位差（历史样本实测汉明距离 5），不能混用；旧条目一律重算。
+DHASH_VERSION = 4
 
 #: 结果缓存的两个模式：分组结果按它分键，`get_cached_scan` 也按它取值。
 SCAN_MODES = ('dupe', 'similar')

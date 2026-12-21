@@ -29,6 +29,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 EMPTY_MD5 = 'd41d8cd98f00b204e9800998ecf8427e'
 BACKEND = PROJECT_ROOT / 'plugins' / 'image-cleaner' / 'backend'
+from shell.backend import image_native
 
 
 def _load(name: str):
@@ -145,8 +146,18 @@ class DHashTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.dir = Path(self._tmp.name)
-        self.store = hashes.DHashStore(lambda: self.dir, 2)
+        self._native = mock.patch.object(
+            image_native, 'dhash', side_effect=self._fake_dhash,
+        )
+        self._native.start()
+        self.addCleanup(self._native.stop)
+        self.store = hashes.DHashStore(lambda: self.dir, 4)
         self.finder = similar.SimilarFinder(_Settings(), self.store, cancel.check_cancel)
+
+    def _fake_dhash(self, abs_path: str) -> int:
+        if Path(abs_path).name == 'broken.jpg':
+            raise image_native.NativeImageError('dhash', 2)
+        return 0
 
     def _write_images(self):
         from PIL import Image
@@ -177,7 +188,27 @@ class DHashTests(unittest.TestCase):
         self.store.entries[key] = {'mtime': 0.0, 'hash': 12345}   # 旧格式（无 'v'）
         self.assertEqual(self.store.get(str(self.dir / 'a.jpg'), 0.0), 0,
                          '旧的 0 不能被当成合法哈希沿用')
-        self.assertEqual(self.store.entries[key]['v'], 2, '重算后写成新格式')
+        self.assertEqual(self.store.entries[key]['v'], 4, '重算后写成新格式')
+
+    def test_old_versions_are_recomputed_with_version_4(self):
+        self._write_images()
+        import hashlib
+        path = str(self.dir / 'a.jpg')
+        key = 'dhash:' + hashlib.md5(path.encode()).hexdigest()
+        for old_version in (2, 3):
+            self.store.entries[key] = {'v': old_version, 'mtime': 0.0, 'hash': 12345}
+            self.assertEqual(self.store.get(path, 0.0), 0)
+            self.assertEqual(self.store.entries[key], {'v': 4, 'mtime': 0.0, 'hash': 0})
+
+    def test_unavailable_native_library_returns_none_and_does_not_cache(self):
+        self._write_images()
+        path = str(self.dir / 'a.jpg')
+        with mock.patch.object(
+            image_native, 'dhash',
+            side_effect=image_native.NativeImageUnavailable('no library'),
+        ):
+            self.assertIsNone(self.store.get(path, 0.0))
+        self.assertEqual(self.store.entries, {})
 
     def test_uniform_images_are_grouped_as_similar(self):
         """端到端：两张纯色图必须进相似组（旧实现里它们永远被丢掉）。"""
@@ -236,9 +267,14 @@ class DHashPersistenceTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.dir = Path(self._tmp.name)
+        self._native = mock.patch.object(
+            image_native, 'dhash', side_effect=lambda path: 0x1234 if Path(path).exists() else 0,
+        )
+        self._native.start()
+        self.addCleanup(self._native.stop)
 
     def _store(self):
-        return hashes.DHashStore(lambda: self.dir, 2)
+        return hashes.DHashStore(lambda: self.dir, 4)
 
     def _image(self, name: str = 'a.jpg') -> str:
         from PIL import Image
@@ -286,6 +322,64 @@ class DHashPersistenceTests(unittest.TestCase):
         with mock.patch.object(hashes, 'write_json', wraps=hashes.write_json) as writer:
             store.save()
             self.assertEqual(writer.call_count, 1, '上次没写成功，下一次收尾要重试')
+
+
+@unittest.skipUnless(image_native.available(),
+                     '宿主 cubby_image 动态库不可用（开发态先运行 tools/build_native.py）')
+class RealDHashVersionTests(unittest.TestCase):
+    """真实 Rust dHash：中间构建可能写入的 v3 Pillow 缓存必须被 v4 重算覆盖。"""
+
+    def test_version_3_pillow_cache_is_not_served_by_version_4_store(self):
+        import json
+        import random
+
+        from PIL import Image
+
+        const = _load('const')
+        self.assertEqual(const.DHASH_VERSION, 4)
+
+        def pillow_dhash(path: Path) -> int:
+            with Image.open(path) as img:
+                small = img.convert('L').resize((9, 8))
+            pixels = list(small.getdata())
+            value = 0
+            for row in range(8):
+                for col in range(8):
+                    value <<= 1
+                    if pixels[row * 9 + col] > pixels[row * 9 + col + 1]:
+                        value |= 1
+            return value
+
+        with tempfile.TemporaryDirectory() as td:
+            directory = Path(td)
+            rng = random.Random(1234)
+            chosen = None
+            for attempt in range(50):
+                path = directory / f'img{attempt}.png'
+                image = Image.new('RGB', (64, 48))
+                image.putdata([(rng.randrange(256), rng.randrange(256), rng.randrange(256))
+                               for _ in range(64 * 48)])
+                image.save(path)
+                old = pillow_dhash(path)
+                new = image_native.dhash(path)
+                if (old ^ new).bit_count() >= 2:
+                    chosen = (path, old, new)
+                    break
+            self.assertIsNotNone(chosen, '样本应能找到 Pillow 与 Rust 有差异的图像')
+            assert chosen is not None
+            path, old, new = chosen
+            stat_result = path.stat()
+            store = hashes.DHashStore(lambda: directory, const.DHASH_VERSION)
+            key = store.key_for_abs(str(path))
+            (directory / hashes.DHASH_CACHE_FILE).write_text(
+                json.dumps({key: {'v': 3, 'mtime': stat_result.st_mtime, 'hash': old}}),
+                encoding='utf-8',
+            )
+            reloaded = hashes.DHashStore(lambda: directory, const.DHASH_VERSION)
+            got = reloaded.get(str(path), stat_result.st_mtime)
+            self.assertEqual(got, new)
+            self.assertNotEqual(got, old)
+            self.assertEqual(reloaded.entries[key]['v'], 4)
 
 
 if __name__ == '__main__':
