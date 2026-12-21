@@ -17,7 +17,7 @@
 | `plugins/image-cleaner/backend/const.py` | 设置项 schema、扫描扩展名、dHash 版本、扩展入口条目（纯数据，只有入口加载） | `SETTINGS_SCHEMA`、`ALLOWED_EXTENSIONS`、`DHASH_VERSION`、`SCAN_MODES`、`EXTENSION_ENTRIES`、`extension_entries` |
 | `plugins/image-cleaner/backend/cancel.py` | 后台扫描的取消点（分组与后台任务共用） | `ScanCancelled`、`check_cancel` |
 | `plugins/image-cleaner/backend/host.py` | 宿主适配：根清单与虚拟路径前缀、数据根 / 文件根、缩略图转发 | `HostBridge`、`roots`、`abs_for_rel`、`data_root`、`file_roots`、`name`、`ensure_thumb`、`thumb_data` |
-| `plugins/image-cleaner/backend/hashes.py` | 逐图 dHash 指纹库：条目缓存、计算与原子落盘（脏标记，无改动不重写）、幽灵清理 | `DHashStore`、`DHASH_CACHE_FILE`、`path`、`entries`、`key_for_abs`、`get`、`save`、`drop`、`prune`、`clear` |
+| `plugins/image-cleaner/backend/hashes.py` | 逐图 dHash 指纹库：经 `shell.backend.image_native.dhash`（Rust C ABI）计算，库不可用/读图失败返回 None 且不缓存；条目缓存、原子落盘（脏标记，无改动不重写）、幽灵清理；`DHASH_VERSION=4` 使正式旧版 v2 与中间构建可能由 Pillow 写入的 v3 缓存全部失效重算，哈希 0 是合法值 | `DHashStore`、`DHASH_CACHE_FILE`、`path`、`entries`、`key_for_abs`、`get`、`save`、`drop`、`prune`、`clear` |
 | `plugins/image-cleaner/backend/scanner.py` | 全库递归收集图片（跳过隐藏目录、同一物理文件只收一条、带虚拟前缀） | `AlbumScanner`、`all_files` |
 | `plugins/image-cleaner/backend/duplicates.py` | 完全重复分组：尺寸分桶 → 首尾 64KB 快速指纹 → 整文件 MD5 | `DuplicateFinder`、`groups`、`_file_quick_hash`、`_file_full_hash` |
 | `plugins/image-cleaner/backend/similar.py` | 视觉相似分组：dHash 与汉明距离并查集、阈值解析 | `SimilarFinder`、`resolve_threshold`、`dhash_all`、`groups` |

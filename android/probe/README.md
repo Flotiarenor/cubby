@@ -105,7 +105,7 @@ Chaquopy 17.2.0、CPython 3.15.0、Flask 3.1.3 和 requests 2.34.2 已打进探�
 
 当前只安装了核心 Web 框架与 HTTP 客户端，不能据此认为所有媒体与文档功能可用。实际依赖核对时发现：
 
-- Chaquopy 的 Python 3.15 包仓库没有可用 Pillow，切换到 Python 3.13 后只列出 Pillow 11.0.0，而桌面依赖声明为 13.0.0；没有采用降级组合，APK 暂时不包含 Pillow。
+- Chaquopy 的 Python 3.15 包仓库没有可用 Pillow，切换到 Python 3.13 后只列出 Pillow 11.0.0，而开发依赖声明为 13.0.0；没有采用降级组合，APK 不包含 Pillow（它只保留在 `requirements-dev.txt` 供桌面测试夹具/对拍）。
 - PyCryptodome 在仓库中只有 3.21.0，桌面依赖声明为 4.8.0；没有强装，团体组网因此缺少 `Crypto`。
 - 加密、编码探测、Markdown 等其他依赖还没有纳入 Android 运行清单。Pillow 不属于 Android 运行清单，图像路径已改由下面的 Rust 库承担。
 
@@ -121,13 +121,14 @@ Chaquopy 17.2.0、CPython 3.15.0、Flask 3.1.3 和 requests 2.34.2 已打进探�
 - 3 帧 64×48 ugoira PNG 序列转出 3 帧 WebP，帧时长按传入的 100/120/140 ms 编码。
 - 直接调用返回的缓冲都由适配层复制后调用 `cubby_image_buffer_free` 释放。
 
-Python 调用点已按“进程内 Rust 优先、桌面无库时保留原回退”接入：
+Python 调用点已全部接入共享 ctypes 适配层 `shell/backend/image_native.py`，桌面与 Android 运行时均不再导入或回退 Pillow（桌面随包分发 `cubby_image_ffi.dll` / `libcubby_image_ffi.so`，sidecar `image_thumbnail` 协议保留）：
 
-- `ThumbCache` 默认生成走 Rust；进程内库可用时失败不回退 Pillow。
+- `ThumbCache` 默认生成走 Rust（进程内库优先，否则桌面 sidecar `image_thumbnail`）；失败只记结构化日志/计数并返回 None，不写缓存，无 Pillow 回退；`THUMBNAIL_RENDER_VERSION=2`。
 - 相册图片尺寸与旧散文件缩略图走 `dimensions` / `thumbnail`。
-- 图片清理器 dHash 走 Rust，缓存版本从 2 升到 3，避免混用两种缩放算法。
+- 图片清理器 dHash 走 Rust，缓存版本从 2 经中间 3 升到 4，正式旧版 v2 与中间 Pillow/Rust 可能混用的 v3 缓存全部失效重算。
 - Pixiv GIF 与 ugoira 转换使用 Rust；ugoira 的 C ABI 按帧路径输入，因此先把 ZIP 帧落到应用临时目录再编码。
-- 漫画条带重排走 `reorder_strips`，不再先解码成 Pillow 图像。
+- 漫画条带重排走 `reorder_strips`，不再先解码成 Pillow 图像；`save_image` 只把原始字节交给适配层并原子写 JPEG，GIF 仍原样写。
+- Linux 窗口图标直接使用 `res/brand/png/cubby-blue-256.png`（冻结时在 `_MEIPASS` 下），不再运行时转码；pixiv 清理脚本改为纯标准库读文件头。
 
 真机通过手机本地 Flask 的相册接口重新读取测试目录：5 张图片的尺寸均由 Rust 返回，`get_image_info` 返回 320×200，按需生成 GIF/PNG 缩略图成功，图片清理器 `similar_scan` 扫描 5 张且没有触发 Pillow 导入错误。完整的 Pixiv 下载、ugoira 网络流程和禁漫下载 E2E 尚未在手机上执行。
 

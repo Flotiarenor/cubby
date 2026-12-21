@@ -13,6 +13,11 @@
   桌面 sidecar 的 JSON 协议不扩展，`image_thumbnail` 仍是唯一图像协议方法。
 - 头文件：[include/cubby_image.h](include/cubby_image.h)（ABI v1，`#[repr(C)]` 结构 +
   `extern "C"` 函数，不跨边界传 Rust 类型 / `Result` / `String` / serde）。
+- Python 运行时统一经 `shell/backend/image_native.py` 调用（纯标准库 ctypes）：桌面库由
+  `tools/build_native.py` 与内核一起复制到 `native/bin/<platform-key>/` 并由
+  `docs/Releases/spec_common.py` 收集；Android 由 Gradle 打包并由引导器设置
+  `CUBBY_IMAGE_LIBRARY` 指向应用 native library 目录中的 `libcubby_image.so`。
+  环境变量 `CUBBY_IMAGE_LIBRARY`/`CUBBY_IMAGE_LIB` 可传完整库路径或 `off`（测试/诊断）。
 
 ## 构建与测试
 
@@ -166,7 +171,7 @@ limits 参数 Rust 入口等价于 `DESKTOP`。C ABI 的 `limits` 传 `NULL` 使
 | `max_strip_output_bytes` | 8 MiB | 6 MiB | 漫画条带 JPEG 输出上限（独立于缩略图） |
 | `max_animation_frames` | 2000 | 1000 | 动画帧数上限（Pixiv 业务侧另有 1000 帧上限） |
 | `max_animation_total_pixels` | 400,000,000 | 120,000,000 | 动画累计解码像素上限，逐帧累加 |
-| `max_animation_output_bytes` | 16 MiB | 8 MiB | 动画 WebP 输出上限，**不复用缩略图 8 MiB**；桌面值从旧实现复用缩略图的 8 MiB 有意改为 16 MiB（桌面 JSON 协议只暴露 thumbnail，协议行为不变）；是 `finalize` 之后的**编码后检查**，不是峰值内存上限 |
+| `max_animation_output_bytes` | 64 MiB | 8 MiB | 动画 WebP 输出上限，**不复用缩略图 8 MiB**；桌面值从旧实现复用缩略图的 8 MiB 有意改为 64 MiB（覆盖旧 Pillow 可转换的约 17.6 MB 大型 GIF/ugoira；桌面 JSON 协议只暴露 thumbnail，协议行为不变；移动端保持 8 MiB）；是 `finalize` 之后的**编码后检查**，不是峰值内存上限 |
 | `max_animation_frame_bytes` | 64 MiB | 32 MiB | 单帧压缩文件/字节缓冲上限（ugoira 路径逐帧预检） |
 
 移动端默认更保守的原因是进程内调用与 Python/WebView 共享同一进程地址空间、设备内存与

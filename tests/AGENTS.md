@@ -45,6 +45,7 @@ S3 起协议级用例以 `KernelProcess(argv=kernel_env.fake_kernel_argv(...))` 
 - **node 缺失时 `tests/js/*.mjs` 静默跳过**：驱动都带 `@unittest.skipUnless(shutil.which('node'), …)`，"全绿"不代表前端逻辑被测过。
 - **e2e 需要单装依赖**：`venv/Scripts/pip install -r requirements-e2e.txt`（selenium）；未安装时其余 7 个 e2e 自动跳过。壳整体链路（`test_shell_browser_e2e.py`）与分隔条（`test_splitter_browser_e2e.py`）是例外：`tools/shell_e2e_smoke.py` 在 CI 的 shell-e2e job 里跑它们，入口把"用例被跳过""用例数少于预期"都判为失败，所以缺 selenium / Chrome / 前端产物会红，而不是绿着什么都没测。Selenium Manager 会把驱动解到当前工作目录，所以 `chromedriver/` 与 `se-metadata.json` 在 `.gitignore` 中。
 - **新增 `test_*.py` 必须真的产出用例**：`unittest discover` 会导入文件名匹配的文件，一个没有 `TestCase` 的 `test_*.py` 会静默地什么都不测；门禁是 `python tools/check_tests.py`。
+- **运行时禁止 Pillow**：`tests/test_no_pillow_runtime.py` 用 AST 检查 `main.py`、`shell/**`、`plugins/**/*.py`（含随包 tool 脚本）不导入 `PIL`，并检查 `requirements.txt`、`HIDDEN_IMPORTS` 与运行时许可清单；另起子进程屏蔽 `PIL` 导入并实际调用运行时图像/图标/哈希/转换接线。Pillow 仅可作开发/测试夹具或对拍 oracle（`requirements-dev.txt`），测试里用 `mock`/假适配器或在已构建宿主 FFI 库时做真实对拍；不得在运行时模块加 Pillow 回退。
 
 ## 门禁
 

@@ -560,10 +560,12 @@ Cubby 的后端由 Python 与 Rust 两个并列的后端构成，不是“Python
 前文描述的 `cubby-kernel` v1——只读媒体文件、只经 stdin/stdout 说 JSON 行协议、不持有
 用户状态与缓存——是协议 v1 这一阶段的服务边界，不是 Rust 的职责上限。后续原生能力可以
 持有缓存与内存；数据放哪一侧由所有权与性能决定。形态保持“一个共享原生核心，多种承载”：
-桌面为 sidecar 进程，Android 为进程内原生库（`native/image-ffi` 的 C ABI `cdylib` 已可
-交叉编译，Python/Android 壳接线未在本次 Rust 侧改动范围内），不按插件各自启动原生进程。
+桌面为 sidecar 进程，Android 为进程内原生库（`native/image-ffi` 的 C ABI `cdylib`）；
+共享 Python ctypes 适配层 `shell/backend/image_native.py` 在桌面随包加载
+`cubby_image_ffi.dll`/`libcubby_image_ffi.so`、在 Android 加载 `libcubby_image.so`，
+不按插件各自启动原生进程。桌面 `image_thumbnail` 的 sidecar 协议路径继续保留且协议不扩展。
 
-### 图像能力（替换 Pillow 的运行时调用）
+### 图像能力（运行时已完全移出 Pillow）
 
 需要替换的运行时调用点：
 
@@ -577,12 +579,19 @@ Cubby 的后端由 Python 与 Rust 两个并列的后端构成，不是“Python
 | `plugins/manga-library/backend/libs/jm_mini.py` | 解码、转 RGB、按条带公式重排行、编码 JPEG |
 
 状态：`native/image` 的六类图像能力（缩略图、尺寸、dHash、GIF→无损 WebP、ugoira 帧序列→
-有损 WebP、漫画条带重排）与 `native/image-ffi` 的稳定 C ABI 已实装并通过主机 ctypes 冒烟与
-Android 交叉编译；Python 侧的回退/缓存版本/插件接线由用户侧另行完成，本次不改
-`requirements*.txt` 与桌面 JSON 协议。开发工具与测试继续可以依赖 Pillow
-（`requirements-dev.txt`），Android 运行时不安装它。
-`main.py` 的 Linux 窗口图标 ICO 转 PNG 只在桌面 Linux 路径触发，可改用 `image` 的 ICO
-解码或在构建期预生成 PNG。
+有损 WebP、漫画条带重排）与 `native/image-ffi` 的稳定 C ABI 已通过独立评审、主机 ctypes
+冒烟与 Android 交叉编译。Python 侧统一经 `shell/backend/image_native.py` 调用：桌面随包
+动态库由 `tools/build_native.py` 复制到 `native/bin/<platform-key>/` 并由打包收集；
+Android 由 Chaquopy 加载 `libcubby_image.so`。`thumb_cache` 默认生成器、image-viewer 尺寸与
+旧散文件缩略图、image-cleaner dHash、pixiv-sync GIF/ugoira、manga-library 条带重排及
+pixiv 清理脚本均已移除 Pillow 运行时调用或改为纯标准库；桌面 `ThumbCache` 删除 Pillow
+回退（`THUMBNAIL_RENDER_VERSION=2`），`DHASH_VERSION=4`（正式旧版 v2 与中间 Pillow/Rust
+混用阶段可能写入的 v3 缓存全部失效）。`main.py` 的 Linux 窗口图标
+直接使用仓库 `res/brand/png/cubby-blue-256.png`（冻结时在 `_MEIPASS` 下查找），不再在运行时
+转码或写用户配置目录。桌面 JSON 协议仍只有 `image_thumbnail` 一个图像方法，未扩展。
+Pillow 仅保留在 `requirements-dev.txt` 供开发/测试夹具与对拍 oracle，不进 `requirements.txt`、
+安装包、APK、`HIDDEN_IMPORTS` 或运行时许可清单；`tests/test_no_pillow_runtime.py` 以 AST
+与屏蔽 PIL 导入的子进程动态校验阻断回退。
 
 选型（2026-12-20 调研，版本以实施时入库的锁定值为准）：
 
@@ -622,8 +631,10 @@ Android 交叉编译；Python 侧的回退/缓存版本/插件接线由用户侧
 
 - `native/image` 库 crate（不依赖协议层）承载文件头尺寸、解码适配、缩略图、dHash、
   流式动画 WebP 编码（GIF 无损/ugoira 有损不透明）与条带重排，资源上限通过 `ImageLimits`
-  按调用传入（`DESKTOP` 保持桌面 sidecar 既有阈值，`MOBILE` 为 Android 保守预算）；桌面
-  JSON 协议不追加方法，`image_thumbnail` 仍经 sidecar 使用该库。独立 crate
+  按调用传入（`DESKTOP` 保持桌面缩略图协议与解码/缩略图/条带阈值，动画输出上限有意由旧实现
+  复用缩略图的 8 MiB 改为独立 64 MiB，覆盖旧 Pillow 可转换的约 17.6 MB 大型 GIF；`MOBILE`
+  为 Android 保守预算且动画输出保持 8 MiB）；桌面 JSON 协议不追加
+  方法，`image_thumbnail` 仍经 sidecar 使用该库。独立 crate
 `native/image-ffi`（包名 `cubby-image-ffi`，库名 `cubby_image_ffi`，`cdylib`+`rlib`）把六类
   操作暴露为稳定 C ABI，不依赖 `cubby-kernel-core`、不带 GStreamer/Windows 解码器，由
   Python ctypes 或 Kotlin JNI 进程内加载（Android 脚本把 Cargo 产物
@@ -636,7 +647,8 @@ Android 交叉编译；Python 侧的回退/缓存版本/插件接线由用户侧
   证明全量物化是瓶颈后再把缓存所有权交 Rust，不做双写。
 - 验证：真实语料对拍（渐进式 JPEG、CMYK、EXIF 方向、隔行与 16 位 PNG、透明图、
   有损/无损/动画 WebP、带 disposal 的 GIF、截断与超大样本）；dHash 不假设逐位一致；
-  在卸载 Pillow 的环境跑相关插件与壳测试；新增 crate 按 `native/AGENTS.md` 登记许可
+  以 `tests/test_no_pillow_runtime.py` 和屏蔽 PIL 导入的子进程验证运行时无 Pillow 依赖；
+  新增 crate 按 `native/AGENTS.md` 登记许可
   文本与 `THIRD_PARTY_NOTICES.md`；基准先证明功能等价再写入 `native/BENCHMARKS.md`。
 
 ### 里程碑
@@ -657,8 +669,9 @@ M5（可选，按基准）缓存归 Rust。完整设计稿（背景、取舍与�
 图像库上限集中在 `native/image/src/limits.rs`，全部由 `ImageLimits` 按调用传入、无全局
 可变状态：桌面默认 `DESKTOP` 保持单边 32768 像素、解码总像素 1 亿、缩略图输出 8 MiB、
 条带输出 8 MiB、动画 2000 帧与累计 4 亿像素、源文件 512 MiB 与单帧压缩输入 64 MiB；
-**动画输出上限从旧实现复用缩略图的 8 MiB 有意改为独立 16 MiB**（桌面 JSON 协议只暴露
-`image_thumbnail`，不暴露动画路径，因此桌面协议行为不变）。动画输出上限是
+**动画输出上限从旧实现复用缩略图的 8 MiB 有意改为独立 64 MiB**（16 MiB 曾使旧 Pillow
+桌面路径可转换的约 17.6 MB 大型 GIF 失败，提高到 64 MiB；移动端保持 8 MiB；桌面 JSON
+协议只暴露 `image_thumbnail`，不暴露动画路径，因此桌面协议行为不变）。动画输出上限是
 `Encoder::finalize` 之后的编码后检查，不是峰值内存上限：编码器内部累计已编码帧数据，
 输出还会再复制一份。移动端建议 `MOBILE` 为单边 16384、解码 4000 万像素、缩略图 4 MiB、
 条带 6 MiB、动画 1000 帧/1.2 亿累计像素/输出 8 MiB、单帧 32 MiB、源文件 256 MiB；ugoira

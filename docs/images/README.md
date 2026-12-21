@@ -69,7 +69,8 @@ python tools/shoot_readme.py
 - **只抓视口**：图里没有地址栏，**也没有桌面窗口的标题栏**——这是刻意的取舍。
 - **有头浏览器**：无头会跳过 GPU 合成与光栅化，与 WebView2 差距过大。
 - **格式**：WebP，`ffmpeg -c:v libwebp -quality 90 -compression_level 6 -preset text`；
-  没有 ffmpeg 时退回 Pillow（拿不到 `preset text`）。
+  没有 ffmpeg 时开发截图工具可退回 `requirements-dev.txt` 的 Pillow（拿不到 `preset text`）；
+  这只是开发工具，不是应用运行时依赖。
 - **体积**：单张 200 KB 以内，`readme/` 合计约 1 MB。转换前不落 PNG 进仓库。
 
 需要人在配置台里定的部分：

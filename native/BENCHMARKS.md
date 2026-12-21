@@ -45,7 +45,7 @@
 | 图像缩略图 `max_width`/`max_height` | 各 1–4096，必须成对，默认不发送 | 协议 1.2 非方形包围盒；提供时覆盖 `max_size`；取整与 Pillow `thumbnail((w, h))` 一致 |
 | 图像缩略图 `quality` | 1–100，默认 85 | 与 `ThumbCache` 既有 JPEG 质量一致；来自 `native/core/src/limits.rs` |
 | `ImageLimits`（`cubby-image` / C ABI）单边与解码像素 | 桌面 `DESKTOP`：32768 / 1 亿；移动端 `MOBILE`：16384 / 4000 万 | 按调用传入的资源预算，无全局可变状态；桌面解码/缩略图/条带阈值与既有行为一致（桌面协议只暴露 `image_thumbnail`），移动端在同进程场景更保守（RGBA 最坏约 400 MiB / 160 MiB） |
-| 图像输出上限（缩略图/条带/动画） | 桌面：缩略图 8 MiB、条带 8 MiB、动画 16 MiB；移动端：4 / 6 / 8 MiB | 三个输出预算相互独立；动画上限从旧实现复用缩略图 8 MiB 有意改为独立 16 MiB（仅影响 C ABI/库动画路径，桌面协议无动画方法）。动画上限是 `Encoder::finalize` 之后的编码后检查，不是峰值内存上限：编码器内部累计已编码帧数据，随后还会 `to_vec()` 复制输出；流式约束只保证已解码 RGBA 帧同一时刻仅保留当前一帧（Drop 计数测试验证） |
+| 图像输出上限（缩略图/条带/动画） | 桌面：缩略图 8 MiB、条带 8 MiB、动画 64 MiB；移动端：4 / 6 / 8 MiB | 三个输出预算相互独立；动画上限从旧实现复用缩略图 8 MiB 有意改为独立 64 MiB（仅影响 C ABI/库动画路径，桌面协议无动画方法；16 MiB 曾使旧 Pillow 桌面路径可转换的 4400×4000 随机 GIF 约 17.6 MB 输出失败，故提高到 64 MiB，移动端保持 8 MiB）。动画上限是 `Encoder::finalize` 之后的编码后检查，不是峰值内存上限：编码器内部累计已编码帧数据，随后还会 `to_vec()` 复制输出；流式约束只保证已解码 RGBA 帧同一时刻仅保留当前一帧（Drop 计数测试验证） |
 | 动画帧数与累计像素 | 桌面 2000 帧 / 4 亿累计像素；移动端 1000 帧 / 1.2 亿累计像素 | 逐帧累加并在解码后立即编码（`encode_stream`，不保留全部 RGBA 帧）；累计像素约束总解码工作量，帧缓冲峰值约为一帧 RGBA |
 | 图像源文件与动画单帧输入 | 桌面源文件 512 MiB、单帧 64 MiB；移动端 256 MiB / 32 MiB | `max_file_bytes` 在核心 `thumbnail`/`dhash`/`dimensions`（with_limits 路径）、GIF 与条带字节输入上预检；`max_animation_frame_bytes` 约束 ugoira 帧路径与字节数组入口的单帧压缩大小（ugoira 不看 `max_file_bytes`） |
 
@@ -147,7 +147,7 @@
 
 - 非方形包围盒（协议 1.2）：真实内核与 Pillow 对 2000×1500 源图在 `max_width=300, max_height=200` 下均输出 267×200，在 `max_size=300` 下均输出 300×225；单边缺省、0、超 4096、非整数与 `max_size` 越界均返回 `bad_request`。
 - 收紧为 2 的幂档位后的 33 图复测（5 轮）：300px 内核均值 / 中位 28.14 / 9.73 ms（同轮 Pillow 28.83 / 12.58 ms），600px 33.49 / 15.41 ms（Pillow 42.36 / 22.61 ms）；4000×3000 JPEG 缩到 300px 为 41.14 ms、600px 为 51.34 ms。相对首轮七档实测耗时基本持平（均值 +0.65 ms / -0.36 ms，在负载波动范围内），600px 质量明显回收（平均 PSNR 35.91 → 36.26 dB、SSIM 0.928 → 0.929）。
-- 资源上限：32769×100 的 PNG 经内核返回 `too_large`；`ThumbCache(size=(300,200))` 对该文件返回 `None`、不写缓存，`fallback_stats()` 记录 `fallback_blocked={'failed:too_large': 1}`；普通不支持格式（如 `.ico`）经 `unsupported_format` 回退 Pillow 并计数。Pillow 回退自身对单边、像素、文件字节与输出字节超限分别拒绝。
+- 资源上限（以下为当时历史实测）：32769×100 的 PNG 经内核返回 `too_large`；`ThumbCache(size=(300,200))` 对该文件返回 `None`、不写缓存，`fallback_stats()` 记录 `fallback_blocked={'failed:too_large': 1}`；普通不支持格式（如 `.ico`）经 `unsupported_format` 回退 Pillow 并计数。Pillow 回退自身对单边、像素、文件字节与输出字节超限分别拒绝。**当前实现已完全移除 Pillow 回退**：失败只写结构化日志并计 `kernel_failed`，`fallback_stats()` 的 `fallback_*` 仅为兼容保留且恒空/0。
 - 取消检查点（真实内核，发请求后延时 `cancel`，量 cancel→cancelled 应答）：4000×3000 JPEG 在 20/40 ms 取消后 0.7/1.0 ms 收到 `cancelled`（zune-jpeg 协作取消）；同尺寸 PNG 在 20/40 ms 取消后 51.0/29.3 ms 返回（PNG 单次解码约 60 ms 不可抢占，解码后检查点生效）；同尺寸 WebP 为 303.5/280.4 ms（libwebp 单次解码不可抢占）；GIF 约 4.3 ms。客户端 50 ms 超时实测 68.7 ms 返回（改动前 76.2 ms），剩余时间主要是不可抢占的 PNG 解码。
 - Python 客户端后台并发限额（`image_thumbnail` 默认最多占 6/8 个通用槽）：`extract_frame` 在 8 个重缩略图在途时延迟 0.56 ms（改动前 76.62 ms，6 个在途时 0.37 ms）；100 图 8 并发吞吐实测约 243–262 张/s（同轮 Pillow 281–290 张/s），`ThumbCache.generate_bulk` 422 ms（Pillow 432 ms）。
 

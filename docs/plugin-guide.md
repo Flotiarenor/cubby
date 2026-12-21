@@ -551,13 +551,11 @@ ok = self.thumb_cache.put(rel, jpeg_bytes, 'image/jpeg', self.root_dir / rel)
 
 ```python
 def video_frame_generator(src_path: Path):
-    """视频抽帧（平台解码器等）：失败返回 None 即不缓存。"""
+    """视频抽帧（插件自己的适配器/原生内核）：返回 (bytes, mime)，失败返回 None 即不缓存。"""
     if src_path.suffix.lower() not in ('.mp4', '.mkv', ...):
         return None
-    frame = extract_frame(src_path)          # → PIL Image / bytes
-    out = io.BytesIO()
-    frame.save(out, format='JPEG', quality=80)
-    return out.getvalue(), 'image/jpeg'
+    frame_bytes, mime = extract_frame_bytes(src_path)   # 例如原生内核抽出的 JPEG 字节
+    return frame_bytes, mime
 
 video_cache = ThumbCache(root / '.cache' / 'thumbs.db',
                          size=(320, 180), generator=video_frame_generator)
@@ -575,10 +573,12 @@ class AudioCoverCache(ThumbCache):
             return None
 ```
 
-3. **默认**：Pillow 图片缩放（`size` 可配），图片类插件无需任何额外配置。
+3. **默认**：Rust 图片缩略图（进程内 `shell.backend.image_native` 可用时优先，否则桌面
+   sidecar 的 `media_kernel.image_thumbnail`；`size` 可配），图片类插件无需任何额外配置。
+   失败只写结构化日志与计数并返回 None（不写缓存），不回退 Pillow。
 
 > 生成器返回的 MIME 由生成器自行决定（视频帧 `image/jpeg`、内嵌封面按实际格式）；
-> `mime_map` 仅用于默认 Pillow 路径的扩展名推断。
+> `mime_map` 只用于 `mime_for()` 的扩展名 MIME 推断，不参与原生缩略图生成。
 
 #### 统一刷新（同步 / 校验）
 
@@ -1560,12 +1560,12 @@ def _get_thumb(self, rel_path: str) -> Path:
  return thumb_path
  thumb_path.parent.mkdir(parents=True, exist_ok=True)
  try:
- from PIL import Image
- img = Image.open(self.root_dir / rel_path)
- img.thumbnail((300, 300))
- img.save(thumb_path)
+  from shell.backend import image_native
+  from shell.backend.atomic_write import atomic_write_bytes
+  thumb = image_native.thumbnail(self.root_dir / rel_path, 300, 300, 85)
+  atomic_write_bytes(thumb_path, thumb.data)
  except Exception:
- shutil.copy(self.root_dir / rel_path, thumb_path)
+  shutil.copy(self.root_dir / rel_path, thumb_path)
  return thumb_path
 ```
 

@@ -211,7 +211,7 @@ volumes: {cubby-data: {}}
 ### 4.5 多架构
 
 - **amd64**：与现有 tar.gz 一致，本期就做。**arm64 不走 PyInstaller**：那要在 `buildx` + QEMU 里跑一遍完整 PyInstaller（分析 + 打包），耗时无实用价值，且产物的 glibc 基线跟着模拟环境走。
-- **arm64 走源码镜像**：`docker buildx build --platform linux/amd64,linux/arm64 --push`。风险在 wheel 覆盖：`pillow` / `cryptography` / `pycryptodome` 有 aarch64 wheel，`pythonnet` 在 Linux/arm64 是否可用要实测（没有就走源码构建，需要 .NET 工具链）。更好的位置是 GitHub 的 arm64 托管 runner（`ubuntu-24.04-arm`）native 跑同一条 Dockerfile，比 QEMU 快且无模拟误差，启用前先确认它对公开仓库可用。
+- **arm64 走源码镜像**：`docker buildx build --platform linux/amd64,linux/arm64 --push`。运行时依赖中的 `cryptography` / `pycryptodome` 有 aarch64 wheel，`pythonnet` 在 Linux/arm64 是否可用要实测（没有就走源码构建，需要 .NET 工具链）；Pillow 仅属 `requirements-dev.txt`，不进运行时镜像，arm64 构建若需测试 oracle 才需另行安装。更好的位置是 GitHub 的 arm64 托管 runner（`ubuntu-24.04-arm`）native 跑同一条 Dockerfile，比 QEMU 快且无模拟误差，启用前先确认它对公开仓库可用。
 - **推荐：本期只发 amd64 镜像**，arm64 单独立项，前置条件是"依赖在 arm64 上全部有 wheel"与"CI 有 arm64 runner"。
 
 ## 5. ghcr 发布
@@ -277,7 +277,7 @@ docker inspect --format '{{.State.Health.Status}}' cubby-test      # 通过：he
 curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:18080/api/system_get_config   # 通过：401
 docker exec cubby-test cat /data/.config/auth_token.txt            # 通过：有内容
 
-# F. arm64（仅在本期决定做时）：构建日志里 pythonnet / pillow / pycryptodome 都必须来自 wheel
+# F. arm64（仅在本期决定做时）：运行时依赖日志里 pythonnet / pycryptodome 都必须来自 wheel（Pillow 不进运行时）
 docker buildx build --platform linux/arm64 -t cubby:arm64 .
 docker run --rm --platform linux/arm64 cubby:arm64 python -c "import webview, flask; print('ok')"
 

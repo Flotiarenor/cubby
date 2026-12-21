@@ -117,8 +117,8 @@ node tools/check_frontend_escape.cjs
 | `docs` | ubuntu | **只在变更集含 `.md` 时跑**：文档引用一致性（`tools/check_docs.py`） |
 | `typecheck` | windows | pyright 内核 + 全部插件（零错误硬门禁） |
 | `native` | windows + ubuntu | 内核 Rust 质量门禁：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --locked`；不装 GStreamer 开发包，构建通过即证明内核没有构建期 GStreamer 硬链接 |
-| `test` | windows py3.15；ubuntu py3.12 + 3.15 | 共享测试（`tools/plugin_ci.py --core`，不含插件专属测试） |
-| `plugin` | windows + ubuntu，py3.15 | **每个插件一条 job**：`tools/plugin_ci.py --plugin <name>`；失败直接落到插件名 |
+| `test` | windows py3.15；ubuntu py3.12 + 3.15 | 共享测试（`tools/plugin_ci.py --core`，不含插件专属测试）；安装 `requirements-dev.txt`（含仅测试用的 Pillow 夹具），并运行 `test_no_pillow_runtime.py` 静态 AST + 屏蔽 PIL 导入的动态门禁 |
+| `plugin` | windows + ubuntu，py3.15 | **每个插件一条 job**：`tools/plugin_ci.py --plugin <name>`；安装 `requirements-dev.txt` 供 Pillow 夹具/对拍使用（运行时不导入 Pillow）；失败直接落到插件名 |
 | `frontend` | ubuntu | 转义门禁 + `npm ci` + `vue-tsc --noEmit` + `vite build` |
 | `shell-e2e` | ubuntu | 真实浏览器冒烟：构建前端后跑 `tools/shell_e2e_smoke.py`（真实壳 + 无头 Chrome，壳整体链路 + 分隔条，共 14 条用例）；缺环境或有用例被跳过都判失败 |
 | `kernel-e2e` | windows + ubuntu（3 条 matrix：windows / linux-with-gstreamer / linux-no-gstreamer） | 真实平台解码：按 `native/rust-toolchain.toml` 装固定 Rust、`tools/build_native.py` 构建内核（no-gstreamer 在 `python:3.12-slim-bookworm` 干净容器内构建）；Windows `choco install ffmpeg`；with-gstreamer 装 `ffmpeg` 与 `gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav`（ffmpeg 仅用于生成真实测试样本）；先由 `kernel_session.py` 合成构造补齐 17 种样本，再把 `sample.mp4` 覆盖为 ffmpeg 生成的真实 H.264，Windows/with-gstreamer 跑 `--samples <目录> --no-generate --expect-frame`，no-gstreamer 先断言 `ldconfig -p`/`dpkg -l` 无 GStreamer 再以 `DISPLAY=` 跑 `--expect-no-decoder`；断言失败即 job 失败，不使用跳过。`package` 的 `needs` 不纳入本 job |
@@ -185,6 +185,9 @@ spec + `check_build_tree.py` 产物校验。插件矩阵按插件拆分，失败
 按 `test_<插件名下划线>_*.py` 前缀划分；`test_reader_*` 是 document-reader 的历史
 别名，只在脚本里登记这一条别名。`--core` 跑其余共享测试，`--plugin` 跑单个插件测试。
 两份选择器互斥且覆盖全部 `tests/test_*.py`，由 `tests/test_plugin_ci.py` 断言。
+插件测试所需 Pillow 只来自 `requirements-dev.txt`；`requirements.txt`、`HIDDEN_IMPORTS`、
+`licenses/python/` 与最终安装包/APK 均不再包含 Pillow，`test_no_pillow_runtime.py` 与
+`check_build_tree.py`（`PYZ_FORBIDDEN_MODULES = ('PIL',)` 与产物树扫描）共同阻断运行时回退。
 **为什么必须有 `windows-latest`**：历史缺陷里有一批是 Windows 专属的——SQLite
 临时目录被占用导致清理失败（`WinError 32`）、`PATH` 分隔符写死 `:`、文件锁定。
 只跑 Linux runner 会把这些永久掩盖。
@@ -237,8 +240,9 @@ Linux 在 `python:3.12-slim-bookworm` 容器内装固定 Rust + `tools/build_nat
   打包规则 / 图标 sprite 一致性 / 应用图标一致性（`build_brand.py --check-icons`）/ 测试文件可运行性 /
   全量单测 / 前端转义门禁、双平台构建（Windows 宿主装固定 Rust、Linux 在
   `python:3.12-slim-bookworm` 容器内装固定 Rust，均先 `tools/build_native.py` 再 PyInstaller）、
-  `check_build_tree.py` 产物校验（含产物内 `native/bin/<platform-key>/cubby-kernel[.exe]` 与
-  `licenses/`）、`kernel_session.py --bin` 直跑产物内内核、打 zip / tar.gz、
+  `check_build_tree.py` 产物校验（含产物内 `native/bin/<platform-key>/cubby-kernel[.exe]`、
+  同目录 `cubby_image_ffi.dll`/`libcubby_image_ffi.so` 与 `licenses/`）、`kernel_session.py --bin`
+  直跑产物内内核、打 zip / tar.gz、
   Linux 产物在 `debian:12` + Xvfb 里开一次 GTK 窗口（`CUBBY_WINDOW_SMOKE_MS` 到时自动关窗，
   断言进程以 0 退出且日志出现 `[Cubby] 桌面窗口已创建`）、
   Linux 的 `/health` 冒烟经包内 `cubby-web.sh` 启动、并在同一 `debian:12` web-only 步骤内跑
@@ -324,13 +328,15 @@ Linux 在 `python:3.12-slim-bookworm` 容器内装固定 Rust + `tools/build_nat
   也不会被 `publicDir` 复制。漏掉它的表现是：构建全绿、应用能开，但所有图标都不显示
   （`<use>` 指向的资源 404）。`REQUIRED_PAYLOAD`（静态）与 `check_build_tree.py` 的
   `REQUIRED`（产物）各有一条断言兜住。
-- **内核与许可随产物分发**：spec 通过 `spec_common.collect_data_files()` 收集当前平台的
-  `native/bin/<platform-key>/cubby-kernel(.exe)` 到产物同名目录，并把
+- **内核、进程内图像库与许可随产物分发**：spec 通过 `spec_common.collect_data_files()` 收集当前平台的
+  `native/bin/<platform-key>/cubby-kernel(.exe)` 与同目录的 `cubby_image_ffi.dll`/`libcubby_image_ffi.so`
+  到产物同名目录，并把
   `THIRD_PARTY_NOTICES.md` 收到产物 `licenses/THIRD_PARTY_NOTICES.md`、仓库根 `LICENSE` 与
   `NOTICE` 收到产物 `licenses/LICENSE` 与 `licenses/NOTICE`、仓库根
   `licenses/**`（含 `licenses/python/` 与 `licenses/rust/`）原样收到 `licenses/`。目标平台内核缺失或平台组合
   不受支持时 `collect_data_files` 硬失败；`check_build_tree.py` 按平台断言内核存在（Linux
-  还要求可执行位）与许可文件齐全。Linux 内核在 `python:3.12-slim-bookworm` 容器内由
+  还要求可执行位）、图像库存在且非空、许可文件齐全，并禁止产物出现 Pillow 的 PYZ 模块/目录/C 扩展。
+  Pillow 只在 `requirements-dev.txt`，不进运行时依赖。Linux 内核与图像库在 `python:3.12-slim-bookworm` 容器内由
   `tools/build_native.py` 构建，PyInstaller 之后各入口再显式
   `chmod +x .build-dist/Cubby/native/bin/linux-x86_64/cubby-kernel`（不依赖 PyInstaller
   对数据文件权限的行为）。
@@ -434,7 +440,8 @@ bash docs/Releases/build-release.sh
 直跑冒烟；不做 `--app-url` 应用冒烟。`build-release.ps1` 在检测不到 `rustup`/`cargo` 时
 以非 0 退出并给出安装说明，`build-release.sh` 通过 `tools/build_native.py` 在 bookworm
 容器内构建内核（不会使用宿主 glibc 构建出的二进制），启动器与产物内核由脚本自己补可执行位
-并检查存在（`cubby-web.sh` / `native/bin/linux-x86_64/cubby-kernel` 不在产物里会直接报错），
+并检查存在（`cubby-web.sh` / `native/bin/linux-x86_64/cubby-kernel` / 同目录
+`libcubby_image_ffi.so` 不在产物里会直接报错），
 不需要手工 `chmod`。Linux 本地构建还会固定安装 `PyGObject==3.48.2` 并检查 `import gi`（缺编译
 依赖时脚本按报错提示先装系统包）；它与 CI 用同一版本。
 
@@ -544,7 +551,7 @@ Windows 构建、CI 与本地开发使用 Python 3.15.3；Linux 用 3.12.16 是�
    （PyInstaller 产物，同一份代码的副本）与 `venv/` 一起分析，产生大量与源码
    无关的重复报错（实测：171 → 96 errors）。
 2. **`venvPath`/`venv` 必须声明**。否则独立跑 pyright 会报
-   `Import "flask"/"PIL"/"webview" could not be resolved`，把真实错误淹没。
+   `Import "flask"/"webview" could not be resolved` 等，把真实错误淹没。
 
 ruff 规则集只开"能抓到真问题"的：`E4/E7/E9/F`（语法、未定义名字、未使用导入）
 + `I`（导入顺序）+ `B/SIM/RET/PIE/FURB/RUF` + `PLW1510`。刻意未开启：
