@@ -33,6 +33,8 @@ from pixiv_sync import ugoira as ugoira_mod
 from pixiv_sync.gif_convert import convert_gif_to_webp
 from pixiv_sync.manual import parse_work_input
 
+from shell.backend import image_native
+
 
 def _load_plugin_class():
     main_path = PIXIV_BACKEND / "main.py"
@@ -137,6 +139,14 @@ class SingleDownloadTests(unittest.TestCase):
         self.plugin.session.limiter = _StaticLimiter()
         self.client = _FakeClient()
         self.plugin._pixiv_client = self.client
+        # 流程用例只验证下载/批量/清理接线；真实 Rust GIF 编码由独立用例与 ctypes 冒烟覆盖。
+        fake_webp = image_native.NativeImage(
+            data=b"RIFF\x10\x00\x00\x00WEBPVP8L", mime="image/webp",
+            width=4, height=4, frames=1, format=5,
+        )
+        gif_patch = mock.patch.object(image_native, "gif_to_webp", return_value=fake_webp)
+        gif_patch.start()
+        self.addCleanup(gif_patch.stop)
 
     def tearDown(self):
         self.plugin.on_unload()
@@ -185,19 +195,6 @@ class SingleDownloadTests(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         self.assertTrue((self.root / "pixiv" / "A" / "910.gif").exists())
         self.assertFalse((self.root / "pixiv" / "A" / "910.webp").exists())
-
-    def test_gif_to_webp_preserves_animation(self):
-        from PIL import Image
-        with tempfile.TemporaryDirectory() as td:
-            gif = Path(td) / "anim.gif"
-            webp = Path(td) / "anim.webp"
-            frames = [Image.new("RGB", (4, 4), color) for color in ((1, 2, 3), (4, 5, 6))]
-            frames[0].save(gif, format="GIF", save_all=True, append_images=frames[1:],
-                           duration=[80, 120], loop=0)
-            self.assertTrue(convert_gif_to_webp(gif, webp))
-            with Image.open(webp) as out:
-                self.assertEqual(out.format, "WEBP")
-                self.assertEqual(getattr(out, "n_frames", 1), 2)
 
     def _wait_idle(self, component, timeout: float = 5.0) -> None:
         deadline = time.time() + timeout
@@ -746,57 +743,25 @@ class SingleDownloadTests(unittest.TestCase):
         self.assertEqual((folder / "3401.webp").read_bytes(), b"converted")
         self.assertFalse((folder / "3401.gif").exists())
 
-    # ---------- R54：Pillow 缺失返回 False、GIF 时长/循环/无损 ----------
+    # ---------- 无 Pillow 运行时：Rust 库不可用/失败返回 False、保留原 GIF ----------
 
-    def test_gif_conversion_missing_pillow_returns_false(self):
+    def test_gif_conversion_native_unavailable_returns_false(self):
         from PIL import Image
-        from pixiv_sync import gif_convert as gif_convert_mod
 
         with tempfile.TemporaryDirectory() as td:
             folder = Path(td)
             src = folder / "1.gif"
             Image.new("RGB", (4, 4), (1, 2, 3)).save(src, format="GIF")
             before = src.read_bytes()
-            with mock.patch.object(gif_convert_mod, "_open_image",
-                                   side_effect=RuntimeError("Pillow 不可用")):
-                self.assertFalse(gif_convert_mod.convert_gif_to_webp(src, folder / "1.webp"))
-                self.assertFalse(gif_convert_mod.convert_downloaded_gif(src))
+            with mock.patch.object(image_native, "gif_to_webp",
+                                   side_effect=image_native.NativeImageUnavailable("no lib")):
+                self.assertFalse(convert_gif_to_webp(src, folder / "1.webp"))
+            with mock.patch.object(image_native, "gif_to_webp",
+                                   side_effect=image_native.NativeImageError("gif_to_webp", 3)):
+                self.assertFalse(convert_gif_to_webp(src, folder / "1.webp"))
             self.assertEqual(src.read_bytes(), before)
             self.assertFalse((folder / "1.webp").exists())
             self.assertFalse((folder / "1.webp.tmp").exists())
-
-    def test_gif_to_webp_preserves_durations_loop_and_pixels(self):
-        from PIL import Image
-
-        with tempfile.TemporaryDirectory() as td:
-            gif = Path(td) / "anim.gif"
-            webp = Path(td) / "anim.webp"
-            frames = [Image.new("RGB", (4, 4), color)
-                      for color in ((10, 20, 30), (40, 50, 60))]
-            frames[0].save(gif, format="GIF", save_all=True, append_images=frames[1:],
-                           duration=[80, 120], loop=3)
-            self.assertTrue(convert_gif_to_webp(gif, webp))
-            with Image.open(gif) as src, Image.open(webp) as out:
-                self.assertEqual(out.format, "WEBP")
-                self.assertEqual(getattr(out, "n_frames", 1), 2)
-                self.assertEqual(int(out.info.get("loop", -1)), 3)
-                out_durations = []
-                out_pixels = []
-                for index in range(out.n_frames):
-                    out.seek(index)
-                    out.load()
-                    out_durations.append(int(out.info.get("duration") or 0))
-                    out_pixels.append(out.convert("RGBA").tobytes())
-                src_durations = []
-                src_pixels = []
-                for index in range(src.n_frames):
-                    src.seek(index)
-                    src.load()
-                    src_durations.append(int(src.info.get("duration") or 0))
-                    src_pixels.append(src.convert("RGBA").tobytes())
-            self.assertEqual(out_durations, [80, 120])
-            self.assertEqual(out_durations, src_durations)
-            self.assertEqual(out_pixels, src_pixels)
 
     # ---------- R21：GIF 批量致命失败不吞 ----------
 

@@ -34,6 +34,7 @@ import argparse
 import io
 import os
 import re
+import struct
 import sys
 import time
 from pathlib import Path
@@ -46,11 +47,6 @@ if isinstance(sys.stdout, io.TextIOWrapper):
 if isinstance(sys.stderr, io.TextIOWrapper):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
-try:
-    from PIL import Image
-except ImportError:
-    Image = None
-
 # master1200 长边上限；>= 此值视为被缩放的大图（需重下原图）
 THRESHOLD = 1200
 
@@ -60,15 +56,125 @@ ID_NAME_RE = re.compile(r"^(\d+)(?:_?p\d+)?\.(?:jpe?g|png|gif|webp)$", re.IGNORE
 CACHE_SUBDIR = Path(".cache") / "pixiv-sync"
 
 
+def _png_size(data: bytes) -> Optional[Tuple[int, int]]:
+    if len(data) < 24 or data[:8] != b'\x89PNG\r\n\x1a\n' or data[12:16] != b'IHDR':
+        return None
+    width, height = struct.unpack('>II', data[16:24])
+    return (width, height) if width > 0 and height > 0 else None
+
+
+def _gif_size(data: bytes) -> Optional[Tuple[int, int]]:
+    if len(data) < 10 or data[:6] not in (b'GIF87a', b'GIF89a'):
+        return None
+    width, height = struct.unpack('<HH', data[6:10])
+    return (width, height) if width > 0 and height > 0 else None
+
+
+def _bmp_size(data: bytes) -> Optional[Tuple[int, int]]:
+    if len(data) < 26 or data[:2] != b'BM':
+        return None
+    dib_size = struct.unpack_from('<I', data, 14)[0]
+    if dib_size == 12 and len(data) >= 22:
+        width, height = struct.unpack_from('<HH', data, 18)
+    elif dib_size >= 40 and len(data) >= 26:
+        width_raw, height_raw = struct.unpack_from('<ii', data, 18)
+        width, height = width_raw, abs(height_raw)
+    else:
+        return None
+    return (width, height) if width > 0 and height > 0 else None
+
+
+def _jpeg_size(path: Path) -> Optional[Tuple[int, int]]:
+    sof_markers = set(range(0xC0, 0xC4)) | set(range(0xC5, 0xC8)) | \
+        set(range(0xC9, 0xCC)) | set(range(0xCD, 0xD0))
+    try:
+        with path.open('rb') as handle:
+            if handle.read(2) != b'\xff\xd8':
+                return None
+            while True:
+                byte = handle.read(1)
+                if not byte:
+                    return None
+                if byte != b'\xff':
+                    continue
+                marker = handle.read(1)
+                while marker == b'\xff':
+                    marker = handle.read(1)
+                if not marker:
+                    return None
+                code = marker[0]
+                if code in (0xD8, 0xD9, 0x01) or 0xD0 <= code <= 0xD7:
+                    continue
+                length_bytes = handle.read(2)
+                if len(length_bytes) != 2:
+                    return None
+                length = struct.unpack('>H', length_bytes)[0]
+                if length < 2:
+                    return None
+                if code in sof_markers:
+                    payload = handle.read(5)
+                    if len(payload) != 5:
+                        return None
+                    height, width = struct.unpack('>HH', payload[1:5])
+                    return (width, height) if width > 0 and height > 0 else None
+                handle.seek(length - 2, os.SEEK_CUR)
+    except OSError:
+        return None
+
+
+def _webp_size(path: Path) -> Optional[Tuple[int, int]]:
+    try:
+        with path.open('rb') as handle:
+            header = handle.read(12)
+            if len(header) != 12 or header[:4] != b'RIFF' or header[8:12] != b'WEBP':
+                return None
+            while True:
+                chunk_header = handle.read(8)
+                if len(chunk_header) < 8:
+                    return None
+                fourcc, size = struct.unpack('<4sI', chunk_header)
+                payload = handle.read(size)
+                if len(payload) < size:
+                    return None
+                if size & 1:
+                    handle.read(1)
+                if fourcc == b'VP8X' and size >= 10:
+                    width = int.from_bytes(payload[4:7], 'little') + 1
+                    height = int.from_bytes(payload[7:10], 'little') + 1
+                    return (width, height)
+                if fourcc == b'VP8 ' and size >= 10 and payload[3:6] == b'\x9d\x01\x2a':
+                    width, height = struct.unpack_from('<HH', payload, 6)
+                    return (width & 0x3FFF, height & 0x3FFF)
+                if fourcc == b'VP8L' and size >= 5 and payload[0] == 0x2F:
+                    bits = struct.unpack_from('<I', payload, 1)[0]
+                    return ((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1)
+    except (OSError, struct.error):
+        return None
+
+
 def image_size(path: Path) -> Optional[Tuple[int, int]]:
-    """读取图片尺寸；不可读返回 None。"""
-    if Image is None:
+    """纯标准库读取 PNG/JPEG/GIF/BMP/WebP 文件头尺寸；不可读或不受支持返回 None。"""
+    try:
+        with path.open('rb') as handle:
+            head = handle.read(32)
+    except OSError:
         return None
     try:
-        with Image.open(path) as im:
-            return im.size
-    except Exception:
+        if head.startswith(b'\x89PNG\r\n\x1a\n'):
+            return _png_size(head)
+        if head.startswith((b'GIF87a', b'GIF89a')):
+            return _gif_size(head)
+        if head.startswith(b'BM'):
+            return _bmp_size(head)
+        if head.startswith(b'\xff\xd8'):
+            result = _jpeg_size(path)
+            return result if result and result[0] > 0 and result[1] > 0 else None
+        if head.startswith(b'RIFF') and head[8:12] == b'WEBP':
+            result = _webp_size(path)
+            return result if result and result[0] > 0 and result[1] > 0 else None
+    except (OSError, struct.error):
         return None
+    return None
 
 
 def scan_works(pixiv_root: Path, since: Optional[float] = None) -> Dict[int, dict]:
@@ -214,12 +320,6 @@ def main() -> int:
     print(f"扫描范围: {scope_text}")
     if since:
         print("  （时间窗口外的文件只读一次 mtime 即跳过，不打开图片，扫描很快）")
-
-    if Image is None:
-        print("! 未检测到 Pillow，无法读取图片尺寸。请先安装：pip install pillow")
-        print("  未做任何修改。")
-        return 1
-
 
     works = scan_works(pixiv_root, since=since)
     if not works:

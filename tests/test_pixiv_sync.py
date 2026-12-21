@@ -1405,6 +1405,38 @@ class PixivSyncCoreTests(unittest.TestCase):
             self.assertEqual(upgrade[2]["delete"], [p2])  # 只删正好 1200 的页
 
 
+class PurgeToolImageSizeTests(unittest.TestCase):
+    """随包脚本纯标准库读取文件头；Pillow 只作为生成夹具的测试依赖。"""
+
+    def test_reads_png_jpeg_gif_bmp_webp_headers(self):
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            for suffix, fmt in (
+                ('.png', 'PNG'), ('.jpg', 'JPEG'), ('.gif', 'GIF'),
+                ('.bmp', 'BMP'), ('.webp', 'WEBP'),
+            ):
+                with self.subTest(fmt=fmt):
+                    path = tmp / f'sample{suffix}'
+                    Image.new('RGB', (37, 19), (12, 80, 140)).save(path, format=fmt)
+                    self.assertEqual(purge.image_size(path), (37, 19))
+
+    def test_garbage_truncated_and_missing_return_none(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            garbage = tmp / 'garbage.png'
+            garbage.write_bytes(b'not an image')
+            self.assertIsNone(purge.image_size(garbage))
+            truncated = tmp / 'truncated.png'
+            truncated.write_bytes(b'\x89PNG\r\n\x1a\n' + b'\x00' * 8)
+            self.assertIsNone(purge.image_size(truncated))
+            self.assertIsNone(purge.image_size(tmp / 'missing.jpg'))
+            bad_jpeg = tmp / 'bad.jpg'
+            bad_jpeg.write_bytes(b'\xff\xd8\xff\xc0\x00\x02')
+            self.assertIsNone(purge.image_size(bad_jpeg))
+
+
 
 
 
