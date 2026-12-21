@@ -26,6 +26,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -143,6 +144,81 @@ class ThumbMetaFlushTestCase(unittest.TestCase):
         self.assertEqual(self.store._meta.injected, 0, '活字典不应被序列化遍历')
         payload = json.loads(self.meta_file.read_text(encoding='utf-8'))
         self.assertEqual(sorted(payload), ['a', 'b'])
+
+
+class ThumbNativeHelperTests(unittest.TestCase):
+    """散文件缩略图与尺寸读取只走进程内 Rust 适配层，不再回落 Pillow。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name) / 'root'
+        self.thumb_dir = self.root / '.cache' / 'thumbs'
+        self.module = _load_plugin_module()
+        self.thumbs = self.module._thumbs
+        self.source = self.root / 'album' / '001.png'
+        self.source.parent.mkdir(parents=True)
+        Image.new('RGB', (60, 40), (10, 20, 30)).save(self.source)
+
+    def test_read_image_size_uses_native_and_caches(self):
+        from shell.backend import image_native
+
+        cache: dict = {}
+        with mock.patch.object(image_native, 'dimensions', return_value=(60, 40)) as call:
+            self.assertEqual(self.thumbs._read_image_size(str(self.source), 12.5, cache), (60, 40))
+            self.assertEqual(self.thumbs._read_image_size(str(self.source), 12.5, cache), (60, 40))
+        call.assert_called_once_with(str(self.source))
+        key = self.thumbs._meta_key(str(self.source))
+        self.assertEqual(cache[key], {'mtime': 12.5, 'width': 60, 'height': 40})
+
+    def test_read_image_size_failure_returns_zero_and_is_not_cached(self):
+        from shell.backend import image_native
+
+        cache: dict = {}
+        with mock.patch.object(
+            image_native, 'dimensions',
+            side_effect=image_native.NativeImageUnavailable('no lib'),
+        ) as call:
+            self.assertEqual(self.thumbs._read_image_size(str(self.source), 12.5, cache), (0, 0))
+        self.assertEqual(cache, {}, '读取失败不得缓存 0×0')
+        with mock.patch.object(image_native, 'dimensions', return_value=(60, 40)):
+            self.assertEqual(self.thumbs._read_image_size(str(self.source), 12.5, cache), (60, 40))
+        self.assertEqual(call.call_count, 1)
+
+    def test_write_file_thumb_uses_native_atomic_write(self):
+        from shell.backend import image_native
+
+        image = image_native.NativeImage(
+            data=b'rust-thumb', mime='image/png', width=30, height=20, frames=1, format=2,
+        )
+        with mock.patch.object(image_native, 'thumbnail', return_value=image) as call:
+            result = self.thumbs._write_file_thumb(self.root, 'album/001.png', self.thumb_dir)
+        self.assertEqual(result, self.thumb_dir / 'album' / '001.png')
+        self.assertEqual(result.read_bytes(), b'rust-thumb')
+        call.assert_called_once_with(self.root / 'album/001.png', 300, 300, 85)
+        self.assertEqual([p.name for p in result.parent.iterdir()], ['001.png'])
+
+    def test_write_file_thumb_existing_target_is_not_regenerated(self):
+        from shell.backend import image_native
+
+        target = self.thumb_dir / 'album' / '001.png'
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b'existing')
+        with mock.patch.object(image_native, 'thumbnail',
+                               side_effect=AssertionError('已存在时不应调用原生库')):
+            result = self.thumbs._write_file_thumb(self.root, 'album/001.png', self.thumb_dir)
+        self.assertEqual(result.read_bytes(), b'existing')
+
+    def test_write_file_thumb_failure_cleans_tmp_and_keeps_copy_fallback(self):
+        from shell.backend import image_native
+
+        with mock.patch.object(image_native, 'thumbnail',
+                               side_effect=image_native.NativeImageError('thumbnail', 2)):
+            result = self.thumbs._write_file_thumb(self.root, 'album/001.png', self.thumb_dir)
+        self.assertEqual(result, self.thumb_dir / 'album' / '001.png')
+        self.assertEqual(result.read_bytes(), self.source.read_bytes(),
+                         '旧降级语义：失败时 shutil.copy 源文件')
+        self.assertEqual([p.name for p in result.parent.iterdir()], ['001.png'])
 
 
 if __name__ == '__main__':   # pragma: no cover

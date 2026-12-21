@@ -32,6 +32,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -62,6 +63,11 @@ def _representative(item):
     return item['cover'] if item.get('type') == 'album' else item['url']
 
 
+def _oracle_dimensions(path):
+    with Image.open(path) as image:
+        return image.size
+
+
 class RecentImagesTests(unittest.TestCase):
 
     @classmethod
@@ -72,6 +78,10 @@ class RecentImagesTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
+        patcher = mock.patch('shell.backend.image_native.dimensions',
+                             side_effect=_oracle_dimensions)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _plugin(self, manga_root=None):
         """用本用例的临时目录建一个插件实例（相册索引因此从零开始）。

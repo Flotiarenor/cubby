@@ -24,6 +24,7 @@ import time
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -49,10 +50,38 @@ def _make_image(path: Path, w: int, h: int):
 
 
 
+def _oracle_dimensions(path):
+    """测试夹具适配：dev Pillow 提供真实尺寸；运行时实现由 image_native 测试覆盖。"""
+    with Image.open(path) as image:
+        return image.size
+
+
+def _oracle_thumbnail(path, max_width, max_height, quality=85, **kwargs):
+    from io import BytesIO
+
+    from shell.backend import image_native
+
+    with Image.open(path) as image:
+        image.thumbnail((max_width, max_height))
+        output = BytesIO()
+        image.save(output, format='PNG')
+        return image_native.NativeImage(
+            data=output.getvalue(), mime='image/png',
+            width=image.width, height=image.height, frames=1, format=2,
+        )
+
+
 class ImageViewerMixedTestCase(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        cls._native_patches = [
+            mock.patch('shell.backend.image_native.available', return_value=True),
+            mock.patch('shell.backend.image_native.dimensions', side_effect=_oracle_dimensions),
+            mock.patch('shell.backend.image_native.thumbnail', side_effect=_oracle_thumbnail),
+        ]
+        for patcher in cls._native_patches:
+            patcher.start()
         cls._tmp = tempfile.TemporaryDirectory()
         cls.root = Path(cls._tmp.name)
 
@@ -81,6 +110,8 @@ class ImageViewerMixedTestCase(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        for patcher in reversed(cls._native_patches):
+            patcher.stop()
         cls._tmp.cleanup()
 
     def test_album_cover_is_p0(self):
@@ -1091,6 +1122,14 @@ class CoverVersionTestCase(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
+        patchers = [
+            mock.patch('shell.backend.image_native.available', return_value=True),
+            mock.patch('shell.backend.image_native.dimensions', side_effect=_oracle_dimensions),
+            mock.patch('shell.backend.image_native.thumbnail', side_effect=_oracle_thumbnail),
+        ]
+        for patcher in patchers:
+            patcher.start()
+            self.addCleanup(patcher.stop)
         for name in ['001_p0.png', '001_p1.png']:
             _make_image(self.root / 'albumA' / name, 120, 90)
         _make_image(self.root / 'albumB' / '222_p0.png', 120, 90)
