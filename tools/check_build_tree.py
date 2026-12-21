@@ -115,6 +115,12 @@ def native_kernel_artifact() -> str:
     return platform.kernel_relative_path(platform.platform_key())
 
 
+def native_image_library_artifact() -> str:
+    """产物内当前平台进程内 Rust 图像库的相对路径（POSIX，相对产物根，与内核同目录）。"""
+    platform = _native_platform_module()
+    return platform.image_library_relative_path(platform.platform_key())
+
+
 def check_required_files(dist: Path, errors: list, platform: str | None = None) -> None:
     """静态必需文件 + 本平台的 web-only 启动器。"""
     for rel in [*REQUIRED, _web_only_launcher(platform)]:
@@ -142,8 +148,23 @@ def check_native_kernel(dist: Path, errors: list, platform: str | None = None,
                       f'（当前平台 {plat}；打包前要构建内核并随包收集）')
         return
     if plat != 'nt' and not os.access(path, os.X_OK):
-        errors.append(f'产物里的原生内核 {kernel_rel} 没有可执行位'
-                      f'（Linux 打包步骤漏了保持或补上 chmod +x，内核进程会起不来）')
+            errors.append(f'产物里的原生内核 {kernel_rel} 没有可执行位'
+                          f'（Linux 打包步骤漏了保持或补上 chmod +x，内核进程会起不来）')
+
+
+def check_native_image_library(dist: Path, errors: list,
+                               image_rel: str | None = None) -> None:
+    """产物必须带当前平台的进程内 Rust 图像库（桌面 Python 经 ctypes 加载）。"""
+    if image_rel is None:
+        try:
+            image_rel = native_image_library_artifact()
+        except Exception as e:
+            errors.append(f'无法确定当前平台的进程内图像库产物路径: {e}')
+            return
+    path = dist / image_rel
+    if not path.is_file() or path.stat().st_size <= 0:
+        errors.append(f'产物缺少进程内图像库: {image_rel}'
+                      f'（打包前要随 tools/build_native.py 构建并收集；运行时图像能力依赖它）')
 
 
 def check_licenses(dist: Path, errors: list,
@@ -236,9 +257,9 @@ def check_pyz_covers_hidden_imports(exe: Path, errors: list) -> None:
                       f'（插件动态 import 会在运行时失败，表现为该插件消失）')
 
 
-# PYZ 归档里不允许出现的模块（按模块边界判定）。默认空列表表示不启用；
-# 需要时由调用方显式传入，或把模块名登记到这个列表。
-PYZ_FORBIDDEN_MODULES: tuple[str, ...] = ()
+# PYZ 归档里不允许出现的模块（按模块边界判定）。Pillow 已从运行时移除，只保留在
+# requirements-dev.txt 供开发/测试夹具使用；产物里的纯 Python 模块与 C 扩展/目录都不得出现。
+PYZ_FORBIDDEN_MODULES: tuple[str, ...] = ('PIL',)
 
 
 def forbidden_pyz_modules(modules: set[str],
@@ -270,6 +291,19 @@ def check_pyz_forbidden_modules(exe: Path, errors: list,
                       f'（命中 PYZ_FORBIDDEN_MODULES，不得随产物分发）')
 
 
+def check_forbidden_pillow_files(dist: Path, errors: list) -> None:
+    """产物树不得包含 Pillow 的 Python 包目录或图像 C 扩展（如 ``_imaging*.pyd/.so``）。"""
+    for path in dist.rglob('*'):
+        rel = path.relative_to(dist)
+        parts = [part.lower() for part in rel.parts]
+        is_pillow = any(part in ('pil', 'pillow') for part in parts) or any(
+            part.startswith('_imaging') for part in parts
+        )
+        if is_pillow:
+            errors.append(f'产物包含 Pillow 运行时文件: {rel.as_posix()}'
+                          f'（运行时图像只允许 Rust C ABI，Pillow 仅开发/测试依赖）')
+
+
 def main(argv: list) -> int:
     parser = argparse.ArgumentParser(description='校验 PyInstaller 产物目录')
     parser.add_argument('dist_dir', help='PyInstaller 产物目录（COLLECT 输出）')
@@ -286,6 +320,7 @@ def main(argv: list) -> int:
     platform = _platform_name()
     check_required_files(dist, errors, platform)
     check_native_kernel(dist, errors, platform)
+    check_native_image_library(dist, errors)
     check_licenses(dist, errors)
 
     # Linux 产物必须自带当前解释器的 libpython 共享库：目标发行版不像构建容器那样在
@@ -323,6 +358,7 @@ def main(argv: list) -> int:
                           f'（它只用于审计，不能随包分发）')
         if rel_parts and rel_parts[0] in FORBIDDEN_RELATIVE:
             errors.append(f'产物包含用户数据目录: {path.relative_to(dist)}')
+    check_forbidden_pillow_files(dist, errors)
 
     # 去重（同一个目录名可能在多个层级命中）
     errors = sorted(set(errors))

@@ -139,8 +139,9 @@ def check_specs_parse_and_share_rules(errors: list) -> None:
                           f'（发布包里会缺"只跑 HTTP 服务"的启动器）')
 
 
-def _copy_minimal_project(dest: Path, kernel_rel: str | None = None) -> None:
-    """造一个"最小可用"的项目树：前端 + 插件 + 原生内核 + 许可 + 若干噪声文件。
+def _copy_minimal_project(dest: Path, kernel_rel: str | None = None,
+                          image_rel: str | None = None) -> None:
+    """造一个"最小可用"的项目树：前端 + 插件 + 内核/图像库 + 许可 + 若干噪声文件。
 
     `kernel_rel` 缺省取 spec_common 按当前平台键给出的产物路径；测试助手与收集规则
     共用同一份平台键实现，不写死某个平台的路径。
@@ -168,6 +169,11 @@ def _copy_minimal_project(dest: Path, kernel_rel: str | None = None) -> None:
         kernel_path.chmod(0o755)
     except OSError:
         pass
+    if image_rel is None:
+        image_rel = str(_spec_common().native_image_library_relative_path())
+    image_path = dest / image_rel
+    image_path.parent.mkdir(parents=True, exist_ok=True)
+    image_path.write_bytes(b'fake-image-library')
 
     # 构建输出树与其它平台键：都不能进包（造出来供收集结果反证）
     target_decoy = dest / 'native' / 'target' / 'release' / 'cubby-kernel.exe'
@@ -227,13 +233,14 @@ def check_collect_data_files(errors: list) -> None:
     collect_data_files = spec_module.collect_data_files
     try:
         kernel_rel = spec_module.native_kernel_relative_path()
+        image_rel = spec_module.native_image_library_relative_path()
     except Exception as e:
-        _fail(errors, f'取不到当前平台的原生内核相对路径: {e}')
+        _fail(errors, f'取不到当前平台的原生内核/图像库相对路径: {e}')
         return
 
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
-        _copy_minimal_project(root, kernel_rel)
+        _copy_minimal_project(root, kernel_rel, image_rel)
 
         try:
             datas = collect_data_files(root)
@@ -272,6 +279,9 @@ def check_collect_data_files(errors: list) -> None:
         if artifacts.get(kernel_rel) != native_target:
             _fail(errors, f'原生内核目标目录不对: {kernel_rel} -> {artifacts.get(kernel_rel)}'
                           f'（应落在 {native_target}）')
+        if artifacts.get(image_rel) != Path(image_rel).parent.as_posix():
+            _fail(errors, f'进程内图像库目标目录不对: {image_rel} -> {artifacts.get(image_rel)}'
+                          f'（应落在 {Path(image_rel).parent.as_posix()}，与内核同目录）')
         notices_artifact = 'licenses/THIRD_PARTY_NOTICES.md'
         if artifacts.get(notices_artifact) != 'licenses':
             _fail(errors, f'THIRD_PARTY_NOTICES.md 应收集到产物 {notices_artifact}')
@@ -289,10 +299,11 @@ def check_collect_data_files(errors: list) -> None:
         leaked_target = sorted(rel for rel in artifacts if rel.startswith('native/target/'))
         if leaked_target:
             _fail(errors, f'native/target/ 不该进包: {leaked_target[:3]}')
+        allowed_bins = {kernel_rel, image_rel}
         extra_bins = sorted(rel for rel in artifacts
-                            if rel.startswith('native/bin/') and rel != kernel_rel)
+                            if rel.startswith('native/bin/') and rel not in allowed_bins)
         if extra_bins:
-            _fail(errors, f'只有当前平台的内核能进包，多收了: {extra_bins[:3]}')
+            _fail(errors, f'只有当前平台的内核与图像库能进包，多收了: {extra_bins[:3]}')
 
         for rel in rels:
             for bad in FORBIDDEN_FRAGMENTS:
@@ -311,6 +322,7 @@ def check_collect_data_files(errors: list) -> None:
         ('shell/frontend/dist/index.html', 'file', '前端', '缺前端产物'),
         ('plugins', 'dir', '插件', '缺插件目录'),
         (kernel_rel, 'file', '原生内核', '缺原生内核'),
+        (image_rel, 'file', '图像库', '缺图像库'),
         ('THIRD_PARTY_NOTICES.md', 'file', '许可声明', '缺许可声明'),
         ('LICENSE', 'file', '项目许可正文', '缺项目许可正文'),
         ('NOTICE', 'file', '项目版权声明', '缺项目版权声明'),
@@ -319,7 +331,7 @@ def check_collect_data_files(errors: list) -> None:
     for rel, kind, keyword, label in negative_cases:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            _copy_minimal_project(root, kernel_rel)
+            _copy_minimal_project(root, kernel_rel, image_rel)
             victim = root / rel
             if kind == 'dir':
                 shutil.rmtree(victim)

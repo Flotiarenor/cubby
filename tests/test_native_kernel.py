@@ -1087,8 +1087,14 @@ class KernelStateAndMediaTests(_NativeKernelTestBase):
         relative = native_platform.kernel_relative_path(key)
         suffix = '.exe' if os.name == 'nt' else ''
         self.assertEqual(relative, f'native/bin/{key}/cubby-kernel{suffix}')
+        image_relative = native_platform.image_library_relative_path(key)
+        image_suffix = '.dll' if os.name == 'nt' else '.so'
+        image_name = 'cubby_image_ffi.dll' if os.name == 'nt' else 'libcubby_image_ffi.so'
+        self.assertEqual(image_relative, f'native/bin/{key}/{image_name}')
+        self.assertTrue(image_relative.endswith(image_suffix))
+        self.assertEqual(Path(image_relative).parent, Path(relative).parent)
         from tools import build_native
-        self.assertEqual(build_native._resolve_target(), (key, relative))
+        self.assertEqual(build_native._resolve_target(), (key, relative, image_relative))
 
         root = self._temp_dir()
         self._set_kernel_env(None)

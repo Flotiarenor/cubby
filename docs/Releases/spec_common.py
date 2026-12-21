@@ -15,8 +15,9 @@ spec 文件顶部只要：
 设计约束（都是踩过的坑）：
   - **前端产物必须存在**：以前 `if frontend_dist.exists():` 会在没有前端时静默跳过，
     产出一个打开白屏的 exe 而构建过程全绿。现在改为直接抛异常，强制失败。
-  - **原生内核必须存在**：只收集当前平台键对应的 `native/bin/<platform-key>/cubby-kernel(.exe)`，
-    目标平台产物缺失、平台组合不受支持时同样抛 SystemExit；不整目录扫描，
+  - **原生内核与进程内图像库必须存在**：只收集当前平台键对应的
+    `native/bin/<platform-key>/cubby-kernel(.exe)` 与同目录 `cubby_image_ffi.dll` /
+    `libcubby_image_ffi.so`，任一目标产物缺失、平台组合不受支持时同样抛 SystemExit；不整目录扫描，
     `native/target/` 与 `native/bin/` 下其它平台键都不进包。平台键与相对路径来自
     `shell/backend/native_platform.py`（按文件路径加载，不在这里维护第二份映射）。
   - **许可文件必须存在**：仓库根 `licenses/**` 原样收到产物 `licenses/`，根 `LICENSE` 与 `NOTICE`
@@ -77,6 +78,10 @@ HIDDEN_IMPORTS = [
     # 看不到插件对它们的动态引用，必须显式登记。
     'shell.backend.native_kernel',
     'shell.backend.media_kernel',
+    # 进程内 Rust 图像库 ctypes 适配层：插件后端运行期 import，静态分析看不到。
+    'shell.backend.image_native',
+    # 插件后端运行期 import 的原子字节写工具。
+    'shell.backend.atomic_write',
     # ── group-mesh 协议内核（shell/groupmesh）──
     'shell.groupmesh',
     'shell.groupmesh.crypto_prims',
@@ -95,8 +100,7 @@ HIDDEN_IMPORTS = [
     'werkzeug.serving',
     'jinja2.ext',              # Flask 内部依赖
     'markupsafe._native',
-    # 插件动态加载的第三方依赖
-    'PIL',
+    # 插件动态加载的第三方依赖（运行时图像能力只走 shell.backend.image_native，不含 Pillow）
     'natsort',
     'chardet',
     # document-reader 的 Markdown 渲染（requirements.txt 里与 mdurl 一起声明）
@@ -318,6 +322,13 @@ def native_kernel_relative_path(key: str | None = None) -> str:
     return platform.kernel_relative_path(resolved)
 
 
+def native_image_library_relative_path(key: str | None = None) -> str:
+    """当前平台进程内 Rust 图像库在仓库内与产物内的相对路径（POSIX，与内核同目录）。"""
+    platform = _native_platform_module()
+    resolved = platform.platform_key() if key is None else key
+    return platform.image_library_relative_path(resolved)
+
+
 def license_artifact_paths(root: Path | None = None) -> list[str]:
     """产物里必须存在的许可文件清单（相对产物根，POSIX）。
 
@@ -339,20 +350,25 @@ def license_artifact_paths(root: Path | None = None) -> list[str]:
 def artifact_required_paths(root: Path | None = None) -> list[str]:
     """产物里必须存在的、来自共享收集规则的路径（相对产物根，POSIX）。
 
-    当前平台的内核二进制 + 许可声明与许可文本。check_packaging.py 与
+    当前平台的内核二进制、进程内 Rust 图像库 + 许可声明与许可文本。check_packaging.py 与
     check_build_tree.py 的"该带的必须带"断言共用这一份清单。
     """
-    return [native_kernel_relative_path(), *license_artifact_paths(root)]
+    return [
+        native_kernel_relative_path(),
+        native_image_library_relative_path(),
+        *license_artifact_paths(root),
+    ]
 
 
 def collect_data_files(root: Path):
-    """收集需要随包分发的前端产物、插件目录、原生内核与许可文件。
+    """收集需要随包分发的前端产物、插件目录、原生内核、进程内图像库与许可文件。
 
     root 为项目根目录。返回 PyInstaller 的 datas 列表 [(源文件, 目标相对目录)]。
 
     产物落点：
-      - 原生内核：当前平台的 `native/bin/<platform-key>/cubby-kernel(.exe)` 收到
-        产物同名目录；缺失或不支持的平台组合抛 SystemExit。
+      - 原生内核与进程内图像库：当前平台的 `native/bin/<platform-key>/cubby-kernel(.exe)`
+        与 `cubby_image_ffi.dll` / `libcubby_image_ffi.so` 收到产物同名目录；任一缺失或
+        不支持的平台组合抛 SystemExit。
       - 许可：仓库根 `licenses/**` 原样收到产物 `licenses/...`；仓库根
         `THIRD_PARTY_NOTICES.md` 收到产物 `licenses/THIRD_PARTY_NOTICES.md`；
         仓库根 `LICENSE` 与 `NOTICE` 收到产物 `licenses/LICENSE` 与 `licenses/NOTICE`；
@@ -405,6 +421,23 @@ def collect_data_files(root: Path):
             f'       否则安装包里的媒体解析与抽帧会整体不可用。'
         )
     datas.append((str(kernel_path), Path(kernel_rel).parent.as_posix()))
+
+    # ── 进程内 Rust 图像库（与内核同目录；缺失或平台不支持直接失败）──
+    try:
+        image_lib_rel = native_image_library_relative_path()
+    except Exception as e:
+        raise SystemExit(
+            f'[spec] 无法确定当前平台的进程内图像库产物（不支持的平台组合或平台键无效）: {e}'
+        ) from e
+    image_lib_path = root / image_lib_rel
+    if not image_lib_path.is_file():
+        raise SystemExit(
+            f'[spec] 进程内图像库产物缺失: {image_lib_path}\n'
+            f'       先运行 tools/build_native.py 构建并复制到 '
+            f'{Path(image_lib_rel).parent.as_posix()}/ 再打包；\n'
+            f'       否则相册尺寸、dHash、GIF/ugoira 与条带重排等运行时图像能力不可用。'
+        )
+    datas.append((str(image_lib_path), Path(image_lib_rel).parent.as_posix()))
 
     # ── 许可声明与许可文本（随安装树分发）──
     notices = root / 'THIRD_PARTY_NOTICES.md'

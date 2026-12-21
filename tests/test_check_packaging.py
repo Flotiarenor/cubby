@@ -171,6 +171,8 @@ class PluginImportScanTests(unittest.TestCase):
         for module in ('shell.backend.native_kernel', 'shell.backend.media_kernel'):
             with self.subTest(module=module):
                 self.assertIn(module, hidden)
+        self.assertIn('shell.backend.image_native', hidden)
+        self.assertNotIn('PIL', hidden)
 
 
 class CollectDataFilesPayloadTests(unittest.TestCase):
@@ -185,11 +187,16 @@ class CollectDataFilesPayloadTests(unittest.TestCase):
     def test_native_kernel_and_licenses_are_collected_at_expected_targets(self):
         _copy_minimal_project(self.root)
         kernel_rel = self.spec.native_kernel_relative_path()
+        image_rel = self.spec.native_image_library_relative_path()
 
         artifacts = _artifact_rels(self.spec.collect_data_files(self.root), self.root)
 
         self.assertIn(kernel_rel, artifacts)
         self.assertEqual(artifacts[kernel_rel], Path(kernel_rel).parent.as_posix())
+        self.assertIn(image_rel, artifacts)
+        self.assertEqual(artifacts[image_rel], Path(image_rel).parent.as_posix())
+        self.assertEqual(Path(image_rel).parent, Path(kernel_rel).parent,
+                         '图像库与内核必须落在同一目录')
         self.assertEqual(artifacts['licenses/THIRD_PARTY_NOTICES.md'], 'licenses')
         self.assertEqual(artifacts['licenses/LICENSE'], 'licenses')
         self.assertEqual(artifacts['licenses/NOTICE'], 'licenses')
@@ -199,6 +206,7 @@ class CollectDataFilesPayloadTests(unittest.TestCase):
 
         expected = self.spec.artifact_required_paths(self.root)
         self.assertEqual(expected[0], kernel_rel)
+        self.assertIn(image_rel, expected)
         self.assertIn('licenses/THIRD_PARTY_NOTICES.md', expected)
         self.assertIn('licenses/LICENSE', expected)
         self.assertIn('licenses/NOTICE', expected)
@@ -207,17 +215,19 @@ class CollectDataFilesPayloadTests(unittest.TestCase):
                 self.assertIn(artifact, artifacts)
 
         native_bins = {rel for rel in artifacts if rel.startswith('native/bin/')}
-        self.assertEqual(native_bins, {kernel_rel}, '其它平台键的内核不能进包')
+        self.assertEqual(native_bins, {kernel_rel, image_rel}, '其它平台键的产物不能进包')
         leaked = [rel for rel in artifacts if rel.startswith('native/target/')]
         self.assertEqual(leaked, [], 'native/target/ 绝不进包')
 
     def test_missing_items_fail_with_named_reason(self):
         """每个负例只缺对应一项，其余（含内核与许可）齐全，报错文本要指向缺失项。"""
         kernel_rel = self.spec.native_kernel_relative_path()
+        image_rel = self.spec.native_image_library_relative_path()
         cases = [
             ('shell/frontend/dist/index.html', '前端'),
             ('plugins', '插件'),
             (kernel_rel, '原生内核'),
+            (image_rel, '图像库'),
             ('THIRD_PARTY_NOTICES.md', '许可声明'),
             ('LICENSE', '项目许可正文'),
             ('NOTICE', '项目版权声明'),
@@ -261,6 +271,10 @@ class CollectDataFilesPayloadTests(unittest.TestCase):
         expected = platform_module.kernel_relative_path(platform_module.platform_key())
         self.assertEqual(self.spec.native_kernel_relative_path(), expected)
         self.assertEqual(check_build_tree.native_kernel_artifact(), expected)
+        expected_image = platform_module.image_library_relative_path(platform_module.platform_key())
+        self.assertEqual(self.spec.native_image_library_relative_path(), expected_image)
+        self.assertEqual(check_build_tree.native_image_library_artifact(), expected_image)
+        self.assertEqual(Path(expected_image).parent, Path(expected).parent)
 
 
 if __name__ == '__main__':   # pragma: no cover

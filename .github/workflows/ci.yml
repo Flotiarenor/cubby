@@ -247,7 +247,7 @@ jobs:
             requirements.txt
             requirements-dev.txt
 
-      - name: 安装依赖（pyright 需要能解析 flask/PIL/webview）
+      - name: 安装依赖（pyright 需要能解析 flask/webview 等；含开发期 Pillow）
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements-dev.txt
@@ -567,7 +567,7 @@ jobs:
       - name: 安装依赖
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+          python -m pip install -r requirements-dev.txt
 
       # 每个插件一条独立 job：失败能直接落到插件名；测试归属由 tools/plugin_ci.py 按
       # test_<插件名下划线>_* 前缀决定，新增插件不需要改本文件。

@@ -861,7 +861,7 @@ class MediaPlayerBrowserE2ETests(unittest.TestCase):
         try:
             from PIL import Image
         except Exception:   # pragma: no cover - 取决于本机依赖
-            self.skipTest('未安装 Pillow（requirements.txt），跳过像素断言')
+            self.skipTest('未安装 Pillow（仅测试用，requirements-dev.txt），跳过像素断言')
 
         with Image.open(io.BytesIO(self.driver.get_screenshot_as_png())) as image:
             rgb = image.convert('RGB')

@@ -30,7 +30,6 @@
 | multidict | 7.3.0 | Apache-2.0 | `LICENSE` |
 | natsort | 8.4.0 | MIT | `LICENSE` |
 | noiseprotocol | 0.3.1 | MIT | `LICENSE` |
-| pillow | 13.0.0 | MIT-CMU | `LICENSE` |
 | proxy_tools | 0.1.0 | MIT | dist-info 未附许可文件（元数据声明 MIT） |
 | pycparser | 3.12 | BSD-3-Clause | `LICENSE` |
 | pycryptodome | 4.8.0 | BSD-2-Clause AND Unlicense AND MIT | `LICENSE.rst`、`src/mldsa-native/LICENSE`、`src/mlkem-native/LICENSE` |

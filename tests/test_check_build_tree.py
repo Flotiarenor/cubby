@@ -56,6 +56,7 @@ class BuildTreeGateTests(unittest.TestCase):
         self._write('Cubby-Web.cmd', '@echo off\r\n')
         self._write('cubby-web.sh', '#!/bin/sh\n', executable=True)
         self._write(check_build_tree.native_kernel_artifact(), b'fake-kernel', executable=True)
+        self._write(check_build_tree.native_image_library_artifact(), b'fake-image-lib')
         if os.name != 'nt':
             self._write('libpython3.12.so.1.0', b'fake-libpython')
 
@@ -178,6 +179,11 @@ class BuildTreeGateTests(unittest.TestCase):
         spec = _spec_common()
         self.assertEqual(spec.native_kernel_relative_path(), expected)
         self.assertEqual(spec.artifact_required_paths()[0], expected)
+        expected_image = platform_module.image_library_relative_path(platform_module.platform_key())
+        self.assertEqual(check_build_tree.native_image_library_artifact(), expected_image)
+        self.assertEqual(spec.native_image_library_relative_path(), expected_image)
+        self.assertIn(expected_image, spec.artifact_required_paths())
+        self.assertEqual(Path(expected_image).parent, Path(expected).parent)
 
     def test_missing_native_kernel_is_reported_by_main(self):
         self._add_all_licenses()
@@ -189,6 +195,17 @@ class BuildTreeGateTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('原生内核', out)
         self.assertIn(kernel_rel, out)
+
+    def test_missing_native_image_library_is_reported_by_main(self):
+        self._add_all_licenses()
+        image_rel = check_build_tree.native_image_library_artifact()
+        (self.dist / image_rel).unlink()
+
+        code, out = self._run_main()
+
+        self.assertEqual(code, 1)
+        self.assertIn('进程内图像库', out)
+        self.assertIn(image_rel, out)
 
     # ---------- 许可声明与许可文本 ----------
 
@@ -288,16 +305,45 @@ class BuildTreeGateTests(unittest.TestCase):
                          ['not_allowed_helper'])
         self.assertEqual(check_build_tree.forbidden_pyz_modules(modules, []), [])
         self.assertEqual(check_build_tree.forbidden_pyz_modules(modules), [])
-        self.assertEqual(tuple(check_build_tree.PYZ_FORBIDDEN_MODULES), (),
-                         '默认禁用列表为空，拒绝名由调用方显式传入')
+        self.assertEqual(tuple(check_build_tree.PYZ_FORBIDDEN_MODULES), ('PIL',),
+                         'Pillow 已从运行时移除，必须默认禁用 PIL 模块')
+        self.assertEqual(
+            check_build_tree.forbidden_pyz_modules({'PIL', 'PIL.Image', 'PIL_helper', 'json'}),
+            ['PIL', 'PIL.Image'],
+        )
 
     def test_pyz_forbidden_check_does_not_parse_when_list_empty(self):
         errors: list = []
         with mock.patch.object(check_build_tree, '_pyz_module_names') as pyz:
-            check_build_tree.check_pyz_forbidden_modules(Path('Cubby.exe'), errors)
+            check_build_tree.check_pyz_forbidden_modules(Path('Cubby.exe'), errors, banned=())
 
         pyz.assert_not_called()
         self.assertEqual(errors, [])
+
+    def test_default_pyz_forbidden_check_reports_pillow(self):
+        errors: list = []
+        with mock.patch.object(check_build_tree, '_pyz_module_names',
+                               return_value={'PIL', 'PIL.Image', 'json'}):
+            check_build_tree.check_pyz_forbidden_modules(Path('Cubby.exe'), errors)
+        self.assertEqual(len(errors), 2, errors)
+        self.assertTrue(all('PIL' in error for error in errors), errors)
+
+    def test_forbidden_pillow_files_in_build_tree(self):
+        self._add_all_licenses()
+        self._write('PIL/_imaging.cp313-win_amd64.pyd', b'x')
+        self._write('_imaging.cp313-win_amd64.pyd', b'x')
+        self._write('other/keep.txt', b'ok')
+        errors: list = []
+        check_build_tree.check_forbidden_pillow_files(self.dist, errors)
+        self.assertEqual(len(errors), 3, errors)
+        self.assertTrue(any(error.endswith('PIL（运行时图像只允许 Rust C ABI，Pillow 仅开发/测试依赖）')
+                            for error in errors), errors)
+        self.assertTrue(any('PIL/_imaging' in error for error in errors), errors)
+        self.assertTrue(any('_imaging.cp313' in error for error in errors), errors)
+
+        code, out = self._run_main()
+        self.assertEqual(code, 1)
+        self.assertIn('Pillow 运行时文件', out)
 
     def test_pyz_forbidden_check_reports_hits_and_ignores_boundary_misses(self):
         errors: list = []

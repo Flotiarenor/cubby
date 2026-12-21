@@ -18,3 +18,6 @@ pyright==1.1.414
 pyinstaller==6.22.3
 # PyInstaller 的构建依赖；固定到已修复 Windows 路径逃逸公告的版本
 setuptools==84.2.1
+
+# --- 仅开发/测试：图像夹具、对拍 oracle 与工具；运行时只走 Rust C ABI，不进安装包/APK ---
+pillow==13.0.0

@@ -41,7 +41,6 @@ aiohttp==3.14.5
 multidict==7.3.0
 
 # --- 媒体与内容处理 ---
-pillow==13.0.0
 natsort==8.4.0
 # group-mesh 的 Noise 封装与 manga-library 的接口响应解密共用
 pycryptodome==4.8.0

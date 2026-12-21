@@ -1,4 +1,4 @@
-"""构建原生内核 sidecar 并复制到 ``native/bin/<platform-key>/``。
+"""构建原生内核 sidecar 与进程内图像库并复制到 ``native/bin/<platform-key>/``。
 
 为什么需要它
 ------------
@@ -6,11 +6,13 @@
 下的二进制：壳侧按平台键定位它，PyInstaller 收集它，产物断言检查它。手工 ``cargo
 build`` 之后再手工复制容易漏掉目标目录或平台键。本脚本把两步固定下来：
 
-1. ``cwd`` 设为 ``<仓库根>/native`` 跑 ``cargo build --release --locked`` ——
+1. ``cwd`` 设为 ``<仓库根>/native`` 跑 ``cargo build --release --locked --workspace`` ——
    ``native/rust-toolchain.toml`` 由 rustup 按当前目录向上查找，在仓库根用
    ``--manifest-path`` 调用不会命中固定工具链；
-2. 把 ``native/target/release/cubby-kernel(.exe)`` 用 ``shutil.copy2`` 复制到
-   ``native/bin/<platform-key>/``（``copy2`` 保留 Linux 上的可执行位）。
+2. 把 ``native/target/release/cubby-kernel(.exe)`` 与进程内图像库
+   ``cubby_image_ffi.dll`` / ``libcubby_image_ffi.so`` 用 ``shutil.copy2`` 复制到
+   ``native/bin/<platform-key>/``（``copy2`` 保留 Linux 上的可执行位；两者同目录，
+   运行期 ``image_native`` 与 PyInstaller 收集规则都按这个位置查找）。
 
 平台键与目标相对路径来自 ``shell/backend/native_platform.py``（按文件路径加载，
 不 import 整个 ``shell.backend`` 包）。
@@ -19,9 +21,10 @@ build`` 之后再手工复制容易漏掉目标目录或平台键。本脚本把
     venv/Scripts/python.exe tools/build_native.py           # 构建并复制
     venv/Scripts/python.exe tools/build_native.py --check   # 只校验产物与协议主版本
 
-``--check`` 校验产物存在，并运行 ``--version`` 确认输出形如
-``<semver> (protocol <major>.<minor>)``、且协议主版本为 1。退出码 0 通过；其余失败
-（cargo 缺失或失败、平台不支持、产物缺失、版本行不符）以非 0 退出。
+``--check`` 校验两个产物存在：内核运行 ``--version`` 确认输出形如
+``<semver> (protocol <major>.<minor>)`` 且协议主版本为 1；图像库可经 ctypes 加载并返回
+ABI 版本 1。退出码 0 通过；其余失败（cargo 缺失或失败、平台不支持、产物缺失、版本行
+不符、库不可加载）以非 0 退出。
 """
 
 from __future__ import annotations
@@ -62,17 +65,18 @@ def _load_native_platform() -> ModuleType:
     return module
 
 
-def _resolve_target() -> tuple[str, str] | None:
-    """返回（平台键, 仓库内相对路径）；平台不支持时打印原因并返回 None。"""
+def _resolve_target() -> tuple[str, str, str] | None:
+    """返回（平台键, 内核相对路径, 图像库相对路径）；平台不支持时打印原因并返回 None。"""
     module = _load_native_platform()
     platform_error = getattr(module, 'PlatformKeyError', RuntimeError)
     try:
         key = str(module.platform_key())
         relative = str(module.kernel_relative_path(key))
+        image_relative = str(module.image_library_relative_path(key))
     except platform_error as exc:
         print(f'build_native: {exc}', file=sys.stderr)
         return None
-    return key, relative
+    return key, relative, image_relative
 
 
 def _cargo_build() -> int:
@@ -84,8 +88,10 @@ def _cargo_build() -> int:
             file=sys.stderr,
         )
         return 1
-    print(f'build_native: {cargo} build --release --locked（cwd={NATIVE_DIR.as_posix()}）')
-    completed = subprocess.run([cargo, 'build', '--release', '--locked'], cwd=NATIVE_DIR, check=False)
+    print(f'build_native: {cargo} build --release --locked --workspace（cwd={NATIVE_DIR.as_posix()}）')
+    completed = subprocess.run(
+        [cargo, 'build', '--release', '--locked', '--workspace'], cwd=NATIVE_DIR, check=False,
+    )
     if completed.returncode != 0:
         print(f'build_native: cargo build 失败（退出码 {completed.returncode}）', file=sys.stderr)
         return completed.returncode
@@ -135,24 +141,52 @@ def _check(destination: Path, relative: str) -> int:
     return 0
 
 
+def _check_image_library(destination: Path, relative: str) -> int:
+    """校验宿主动态库存在、非空、可加载且 ABI 版本为 1。"""
+    if not destination.is_file() or destination.stat().st_size <= 0:
+        print(
+            f'build_native: 图像库产物缺失或为空: {relative}；先运行 tools/build_native.py',
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        import ctypes
+        library = ctypes.CDLL(str(destination))
+        abi_version = library.cubby_image_abi_version
+        abi_version.argtypes = []
+        abi_version.restype = ctypes.c_uint32
+        version = int(abi_version())
+    except (OSError, AttributeError) as exc:
+        print(f'build_native: 无法加载图像库 {relative}: {exc}', file=sys.stderr)
+        return 1
+    if version != 1:
+        print(f'build_native: 图像库 ABI 版本为 {version}，期望 1（{relative}）', file=sys.stderr)
+        return 1
+    print(f'build_native: OK（{relative} → cubby-image ABI {version}）')
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description='构建 cubby-kernel（cargo build --release --locked）并复制到 native/bin/<platform-key>/'
+        description='构建 cubby-kernel 与 cubby-image-ffi 并复制到 native/bin/<platform-key>/'
     )
     parser.add_argument(
         '--check',
         action='store_true',
-        help='不构建，只校验已复制的产物存在且 --version 的协议主版本为 1',
+        help='不构建，只校验内核与图像库已复制且版本/ABI 可用',
     )
     args = parser.parse_args(argv)
 
     resolved = _resolve_target()
     if resolved is None:
         return 1
-    key, relative = resolved
+    key, relative, image_relative = resolved
     destination = PROJECT_ROOT / relative
+    image_destination = PROJECT_ROOT / image_relative
     if args.check:
-        return _check(destination, relative)
+        kernel_code = _check(destination, relative)
+        image_code = _check_image_library(image_destination, image_relative)
+        return kernel_code or image_code
 
     code = _cargo_build()
     if code != 0:
@@ -161,9 +195,15 @@ def main(argv: list[str] | None = None) -> int:
     if not source.is_file():
         print(f'build_native: cargo 产物不存在: {source}', file=sys.stderr)
         return 1
+    image_source = NATIVE_DIR / 'target' / 'release' / image_destination.name
+    if not image_source.is_file():
+        print(f'build_native: cargo 图像库产物不存在: {image_source}', file=sys.stderr)
+        return 1
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, destination)
     print(f'build_native: 已复制到 {relative}（平台键 {key}）')
+    shutil.copy2(image_source, image_destination)
+    print(f'build_native: 已复制到 {image_relative}（平台键 {key}）')
     return 0
 
 
