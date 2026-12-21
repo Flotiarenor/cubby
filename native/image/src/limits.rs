@@ -4,8 +4,9 @@
 //!
 //! - [`ImageLimits::DESKTOP`]：桌面 sidecar 默认预算。单边 32768、解码 1 亿像素、缩略图与
 //!   条带输出各 8 MiB、源文件 512 MiB、动画 2000 帧 / 4 亿累计像素与旧行为一致；动画输出
-//!   上限从旧实现复用缩略图 8 MiB **有意改为独立 16 MiB**（桌面 JSON 协议只暴露
-//!   `image_thumbnail`，不暴露动画路径，桌面协议行为不变）。
+//!   上限从旧实现复用缩略图 8 MiB **有意改为独立 64 MiB**，覆盖旧 Pillow 桌面路径可转换的
+//!   大型 GIF/ugoira（例如 4400×4000 随机调色板 GIF 无损输出约 17.6 MB），同时仍为输出体积
+//!   上限而非峰值内存上限（桌面 JSON 协议只暴露 `image_thumbnail`，不暴露动画路径，协议行为不变）。
 //! - [`ImageLimits::MOBILE`]：Android/移动端建议预算（缩略图 4 MiB、条带 6 MiB、动画输出
 //!   8 MiB、单边 16384、解码 4000 万像素、动画 1000 帧 / 1.2 亿累计像素、源文件与单帧各
 //!   256 MiB / 32 MiB），用于内存更紧的进程内调用。
@@ -33,8 +34,9 @@ pub const MAX_ANIMATION_FRAMES: usize = 2000;
 /// 桌面默认动画累计像素上限（逐帧解码后累加）。
 pub const MAX_ANIMATION_TOTAL_PIXELS: u64 = 400_000_000;
 
-/// 桌面默认动画 WebP 输出字节上限；不能复用缩略图的 8 MiB 上限。
-pub const MAX_ANIMATION_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+/// 桌面默认动画 WebP 输出字节上限（独立预算，不复用缩略图 8 MiB；覆盖旧 Pillow 可转换的
+/// 大型 GIF/ugoira，同时仍是编码后检查而非峰值内存上限）。
+pub const MAX_ANIMATION_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
 
 /// 单个动画帧压缩文件的大小上限（ugoira 路径输入每帧预检）。
 pub const MAX_ANIMATION_FRAME_BYTES: u64 = 64 * 1024 * 1024;
@@ -76,7 +78,7 @@ pub struct ImageLimits {
 
 impl ImageLimits {
     /// 桌面 sidecar 默认值：缩略图协议行为与既有阈值不变；动画输出上限有意设为独立
-    /// 16 MiB（旧实现复用缩略图的 8 MiB）。
+    /// 64 MiB（旧实现复用缩略图的 8 MiB，16 MiB 曾导致旧 Pillow 可转换的大型 GIF 失败）。
     pub const DESKTOP: Self = Self {
         max_side: MAX_IMAGE_SIDE,
         max_decode_pixels: MAX_DECODE_PIXELS,
@@ -226,7 +228,7 @@ mod tests {
         assert_eq!(ImageLimits::DESKTOP.max_animation_total_pixels, 400_000_000);
         assert_eq!(
             ImageLimits::DESKTOP.max_animation_output_bytes,
-            16 * 1024 * 1024
+            64 * 1024 * 1024
         );
         assert_eq!(
             ImageLimits::MOBILE.max_animation_output_bytes,

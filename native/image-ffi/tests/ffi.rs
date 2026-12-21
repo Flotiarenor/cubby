@@ -129,7 +129,7 @@ fn abi_version_default_limits_and_null_arguments() {
     let expected = if cfg!(target_os = "android") {
         (16_384u32, 8u64 * 1024 * 1024)
     } else {
-        (32_768u32, 16u64 * 1024 * 1024)
+        (32_768u32, 64u64 * 1024 * 1024)
     };
     assert_eq!(limits.max_side, expected.0);
     assert_eq!(limits.max_animation_output_bytes, expected.1);
@@ -667,7 +667,7 @@ fn gif_to_webp_preserves_loop_and_reports_animation_metadata() {
         CUBBY_IMAGE_ERR_TOO_LARGE
     );
     assert_cleared(&out);
-    limits.max_animation_output_bytes = 16 * 1024 * 1024;
+    limits.max_animation_output_bytes = 64 * 1024 * 1024;
     limits.max_animation_frames = 2;
     assert_eq!(
         unsafe { cubby_image_gif_to_webp(gif_c.as_ptr(), &limits, ptr::null(), &mut out) },

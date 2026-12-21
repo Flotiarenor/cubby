@@ -173,7 +173,7 @@ int32_t cubby_image_dhash(const char *path,
  * 多帧 GIF：输出带 ANIM 块的动画容器，保留有限/无限循环次数（0=无限）与逐帧时长；
  * 单帧 GIF：webp-animation/libwebp 输出静态无损 WebP（VP8L，无 VP8X/ANIM/ANMF），没有
  * loop/duration 语义，frames=1。
- * 输出上限使用 limits->max_animation_output_bytes（默认桌面 16 MiB / Android 8 MiB，
+ * 输出上限使用 limits->max_animation_output_bytes（默认桌面 64 MiB / Android 8 MiB，
  * 独立于缩略图），在编码完成后检查，不是峰值内存上限。成功输出 mime=image/webp、frames=帧数。
  */
 int32_t cubby_image_gif_to_webp(const char *path,

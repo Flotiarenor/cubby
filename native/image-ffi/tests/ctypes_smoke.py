@@ -229,7 +229,7 @@ def main() -> int:
     limits = Limits()
     assert lib.cubby_image_default_limits(ctypes.byref(limits)) == OK
     assert lib.cubby_image_default_limits(None) == ERR_INVALID_ARGUMENT
-    assert limits.max_side == 32768 and limits.max_animation_output_bytes == 16 * 1024 * 1024, limits
+    assert limits.max_side == 32768 and limits.max_animation_output_bytes == 64 * 1024 * 1024, limits
     print("PASS default_limits (host/desktop)", limits.max_side, limits.max_animation_output_bytes)
 
     with tempfile.TemporaryDirectory(prefix="cubby-ffi-smoke-") as raw_tmp:
