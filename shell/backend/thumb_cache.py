@@ -28,10 +28,9 @@ limitations under the License.
 - 单图按需生成（/thumbs 路由），批量并行生成（全量重建/同步任务）；
 - `clear()` 先 `wal_checkpoint(TRUNCATE)` 再 `VACUUM`，并加进程级锁，
   避免与按需生成的连接交错导致收缩静默失败；
-- 生成失败返回 None 且不写缓存（不缓存假缩略图）；默认生成器只在内核不可用 /
-  unsupported_format / unknown_method 等允许的失败下回退 Pillow，too_large /
-  parse_failed / internal / timeout 等不回退；Pillow 回退遵守与内核一致的文件大小、
-  单边、像素与输出字节上限；回退原因与次数写入日志与 `fallback_stats()`；
+- 生成失败返回 None 且不写缓存（不缓存假缩略图）；默认生成器只走 Rust 能力：进程内
+  `image_native` 可用时走进程内库（Android 与随包分发主机库），否则走桌面 sidecar 的
+  `media_kernel.image_thumbnail`；任何失败都写结构化日志并计数，不回退 Pillow；
 - 实例登记在模块级弱引用表里，`cache_stats()` / `clear_all_caches()` 供壳回答
   "缩略图缓存占了多少、能不能一次清掉"（不需要插件配合，也不去猜插件的属性名）。
 
@@ -43,7 +42,6 @@ limitations under the License.
     cache.delete('a/b.png')                                  # 文件删除/移动时
     cache.clear()                                            # 全量清空 + 收缩'''
 
-import io
 import logging
 import os
 import sqlite3
@@ -59,20 +57,7 @@ log = logging.getLogger(__name__)
 #: 默认生成器的渲染版本：默认缩略图的输出格式/尺寸/编码语义变化时递增。
 #: 与调用方控制的 `generation`（解析来源或解码器切换）相互独立；旧行
 #: （迁移前无此列，按 0 处理）不匹配当前版本时自动失效并重建。
-THUMBNAIL_RENDER_VERSION = 1
-
-#: Pillow 回退路径遵守与原生内核一致的资源上限（见 native/image/src/limits.rs
-#: 与 native/core/src/limits.rs）；超限不生成缩略图，避免绕过内核的 too_large。
-MAX_IMAGE_FILE_BYTES = 512 * 1024 * 1024
-MAX_IMAGE_SIDE = 32_768
-MAX_DECODE_PIXELS = 100_000_000
-MAX_THUMBNAIL_BYTES = 8 * 1024 * 1024
-
-#: 允许回退 Pillow 的内核错误码；内核不可用（status=unavailable）与 unsupported 状态
-#: 总可回退。too_large / parse_failed / internal / timeout 等不回退，避免绕过上限或双倍耗时。
-_FALLBACK_KERNEL_CODES = frozenset({
-    'unsupported_format', 'unknown_method', 'decoder_unavailable', 'crashed',
-})
+THUMBNAIL_RENDER_VERSION = 2
 
 DEFAULT_MIME_MAP = {
     '.png': 'image/png',
@@ -98,7 +83,8 @@ class ThumbCache:
     """SQLite 缩略图缓存（WAL + mtime/size 失效校验 + 并行批量生成）。
 
     缩略图**生成**策略可扩展，三种方式任选：
-    - 默认：原生内核 `image_thumbnail`（不可用或失败时回退 Pillow 图片缩放）；
+    - 默认：Rust 图像能力（进程内 `image_native` 可用时优先，否则桌面 sidecar 的
+      `image_thumbnail`；不可用或失败时返回 None，不回退 Pillow）；
     - 构造注入 `generator` 可调用对象（组合）：`generator(src_path) -> (bytes, mime) | None`，
       适合视频抽帧、音频内嵌封面等非图片源（media-player 等插件用）；
     - 子类覆写 `_generate()`（继承）：完全接管生成逻辑；
@@ -112,25 +98,17 @@ class ThumbCache:
                  generator: Optional[Callable[[Path], Optional[Tuple[bytes, str]]]] = None,
                  generation: int = 0) -> None:
         self.db_path = Path(db_path)
-        # 保持为具体的二元元组：tuple(size) 的静态类型是 tuple[int, ...]（变长），
-        # 而 Pillow 的 thumbnail() 只接受二元组，显式解包能让类型与 IntEnum 都对上。
+        # 保持为具体的二元元组：调用方与缓存记录都按 (宽, 高) 二元组使用。
         self.size = (size[0], size[1])
         self.mime_map = dict(mime_map or DEFAULT_MIME_MAP)
         self.workers = workers or min(8, max(1, os.cpu_count() or 4))
         self._mtime_tolerance = 0.5
         # 封面结果世代：默认 0 保持既有调用者的行为；插件按解析/解码器切换递增。
         self.generation = int(generation)
-        # 自定义生成器（可选）：优先于默认 Pillow 实现；子类也可直接覆写 _generate()
+        # 自定义生成器（可选）：优先于默认 Rust 实现；子类也可直接覆写 _generate()
         self._generator = generator
         self._stats_lock = threading.Lock()
-        self._fallback_stats: Dict[str, Any] = {
-            'kernel_ok': 0,
-            'kernel_failed': 0,
-            'fallback_attempted': {},
-            'fallback_succeeded': 0,
-            'fallback_failed': {},
-            'fallback_blocked': {},
-        }
+        self._fallback_stats: Dict[str, Any] = {'kernel_ok': 0, 'kernel_failed': 0}
         with _INSTANCES_LOCK:
             _INSTANCES.add(self)
 
@@ -169,26 +147,25 @@ class ThumbCache:
                 pass
         return conn
 
-    # ===== 默认生成器的计数（回退原因与次数） =====
+    # ===== 默认生成器的计数（内核成功/失败次数） =====
 
-    def _record_stat(self, key: str, reason: Optional[str] = None) -> None:
+    def _record_stat(self, key: str) -> None:
         with self._stats_lock:
-            if reason is None:
-                self._fallback_stats[key] = int(self._fallback_stats.get(key, 0)) + 1
-            else:
-                bucket = self._fallback_stats[key]
-                bucket[reason] = int(bucket.get(reason, 0)) + 1
+            self._fallback_stats[key] = int(self._fallback_stats.get(key, 0)) + 1
 
     def fallback_stats(self) -> Dict[str, Any]:
-        """默认生成器的内核成功/失败、回退尝试/成功/失败/被阻止的累计计数快照。"""
+        """默认生成器的内核成功/失败累计计数快照。
+
+        为兼容既有读取方保留旧字段名；Pillow 回退已移除，``fallback_*`` 恒为空/0。
+        """
         with self._stats_lock:
             return {
                 'kernel_ok': self._fallback_stats['kernel_ok'],
                 'kernel_failed': self._fallback_stats['kernel_failed'],
-                'fallback_attempted': dict(self._fallback_stats['fallback_attempted']),
-                'fallback_succeeded': self._fallback_stats['fallback_succeeded'],
-                'fallback_failed': dict(self._fallback_stats['fallback_failed']),
-                'fallback_blocked': dict(self._fallback_stats['fallback_blocked']),
+                'fallback_attempted': {},
+                'fallback_succeeded': 0,
+                'fallback_failed': {},
+                'fallback_blocked': {},
             }
 
     def _mime_for(self, rel_path: str) -> str:
@@ -197,73 +174,57 @@ class ThumbCache:
     def _generate(self, src_path: Path) -> Optional[Tuple[bytes, str]]:
         """缩略图生成入口（扩展点）。
 
-        优先级：构造注入的 generator > 子类覆写本方法 > 默认 Pillow 缩放。
+        优先级：构造注入的 generator > 子类覆写本方法 > 默认 Rust 缩略图生成。
         """
         if self._generator is not None:
             return self._generator(src_path)
         return self._default_generate(src_path)
 
     def _default_generate(self, src_path: Path) -> Optional[Tuple[bytes, str]]:
-        """默认实现：优先走原生内核缩略图；仅对允许的内核失败回退 Pillow。
+        """默认实现：只走 Rust 缩略图（进程内库优先，其次桌面 sidecar）；失败返回 None。
 
-        回退原因与次数写入结构化日志和 `fallback_stats()`；too_large / parse_failed /
-        internal / timeout 等不回退（返回 None，不写缓存），避免绕过资源上限或重复重活。
+        任何失败都写结构化日志（``[thumb-cache] generate event=failed reason=...``）并
+        计入 ``fallback_stats()['kernel_failed']``；不写缓存，不回退 Pillow。
         """
-        kernel_result, reason, fallback_allowed = self._kernel_thumbnail_attempt(src_path)
+        kernel_result, reason = self._kernel_thumbnail_attempt(src_path)
         if kernel_result is not None:
             self._record_stat('kernel_ok')
             return kernel_result
         self._record_stat('kernel_failed')
         reason = reason or 'unknown'
-        if not fallback_allowed:
-            self._record_stat('fallback_blocked', reason)
-            log.warning('[thumb-cache] fallback event=blocked reason=%s', reason)
-            return None
-        self._record_stat('fallback_attempted', reason)
-        log.info('[thumb-cache] fallback event=attempt reason=%s', reason)
-        pillow_result, pillow_reason = self._pillow_generate_attempt(src_path)
-        if pillow_result is not None:
-            self._record_stat('fallback_succeeded')
-            log.info('[thumb-cache] fallback event=success reason=%s', reason)
-            return pillow_result
-        pillow_reason = pillow_reason or 'unknown'
-        self._record_stat('fallback_failed', pillow_reason)
-        log.warning(
-            '[thumb-cache] fallback event=failed reason=%s pillow_reason=%s',
-            reason, pillow_reason,
-        )
+        log.warning('[thumb-cache] generate event=failed reason=%s', reason)
         return None
 
     def _kernel_thumbnail(self, src_path: Path) -> Optional[Tuple[bytes, str]]:
-        """调用原生内核的 `image_thumbnail`；成功返回 (bytes, mime)，否则 None。"""
-        result, _reason, _fallback_allowed = self._kernel_thumbnail_attempt(src_path)
+        """调用 Rust 缩略图能力；成功返回 (bytes, mime)，否则 None。"""
+        result, _reason = self._kernel_thumbnail_attempt(src_path)
         return result
 
     def _kernel_thumbnail_attempt(
         self, src_path: Path,
-    ) -> Tuple[Optional[Tuple[bytes, str]], Optional[str], bool]:
-        """返回 `(结果, 失败原因, 是否允许回退 Pillow)`；原因编码用于日志与计数。"""
-        # Android 的进程内 Rust 库没有 sidecar。只要它已加载，就由它承担运行时
-        # 算法，失败后也不回退 Pillow（APK 不安装 Pillow）。
+    ) -> Tuple[Optional[Tuple[bytes, str]], Optional[str]]:
+        """返回 `(结果, 失败原因)`；进程内库可用时优先，否则走桌面 sidecar 协议。"""
+        # 进程内 Rust 库（Android 必选；桌面随包分发/开发构建时可用）失败后不回退 Pillow。
         try:
             from shell.backend import image_native
             if image_native.available():
                 try:
                     image = image_native.thumbnail(
                         src_path, self.size[0], self.size[1], 85,
+                        # 适配层与平台默认取较大者：桌面保持 100M，Android 40M→至少 64M。
                         max_decode_pixels=image_native.GALLERY_MAX_DECODE_PIXELS,
                     )
-                    return (image.data, image.mime), None, False
+                    return (image.data, image.mime), None
                 except image_native.NativeImageError as exc:
-                    return None, f'{exc.status}:{exc.operation}', False
+                    return None, f'{exc.status}:{exc.operation}'
                 except Exception as exc:
-                    return None, f'inprocess_exception:{type(exc).__name__}', False
+                    return None, f'inprocess_exception:{type(exc).__name__}'
         except ImportError:
             pass
         try:
             from shell.backend.media_kernel import image_thumbnail
         except ImportError:
-            return None, 'import_error', True
+            return None, 'import_error'
         try:
             outcome = image_thumbnail(
                 src_path,
@@ -272,86 +233,28 @@ class ThumbCache:
                 max_height=self.size[1],
             )
         except Exception as exc:
-            return None, f'exception:{type(exc).__name__}', False
+            return None, f'exception:{type(exc).__name__}'
         status = getattr(outcome, 'status', None)
         error_code = getattr(outcome, 'error_code', None)
         if status == 'ok':
             value = getattr(outcome, 'value', None)
             if not isinstance(value, dict):
-                return None, 'invalid_payload', False
+                return None, 'invalid_payload'
             data = value.get('data')
             mime = value.get('mime')
             if not isinstance(data, bytes) or not isinstance(mime, str) or not mime:
-                return None, 'invalid_payload', False
-            return (data, mime), None, False
+                return None, 'invalid_payload'
+            return (data, mime), None
         if not isinstance(status, str) or not status:
-            return None, 'invalid_outcome', False
+            return None, 'invalid_outcome'
         code = error_code if isinstance(error_code, str) and error_code else status
         if status == 'unavailable':
-            return None, f'unavailable:{code}', True
+            return None, f'unavailable:{code}'
         if status == 'unsupported':
-            return None, f'unsupported:{code}', True
+            return None, f'unsupported:{code}'
         if status == 'failed':
-            reason = f'failed:{code}'
-            return None, reason, code in _FALLBACK_KERNEL_CODES
-        return None, f'{status}:{code}', False
-
-    def _pillow_generate(self, src_path: Path) -> Optional[Tuple[bytes, str]]:
-        """Pillow 缩放到 size；失败或超限返回 None（不复制原图当假缩略图）。"""
-        result, _reason = self._pillow_generate_attempt(src_path)
-        return result
-
-    def _pillow_generate_attempt(
-        self, src_path: Path,
-    ) -> Tuple[Optional[Tuple[bytes, str]], Optional[str]]:
-        """Pillow 回退实现：先按与内核对齐的资源上限检查，再缩放编码。"""
-        try:
-            from shell.backend import image_native
-            if image_native.available():
-                return None, 'native_image_required'
-        except ImportError:
-            pass
-        try:
-            from PIL import Image
-        except ImportError:
-            return None, 'pillow_import_error'
-        try:
-            st = Path(src_path).stat()
-        except OSError as exc:
-            return None, f'pillow_io:{type(exc).__name__}'
-        if st.st_size > MAX_IMAGE_FILE_BYTES:
-            return None, 'pillow_file_too_large'
-        try:
-            with Image.open(src_path) as img:
-                width, height = img.size
-                if width <= 0 or height <= 0:
-                    return None, 'pillow_invalid_dimensions'
-                if width > MAX_IMAGE_SIDE or height > MAX_IMAGE_SIDE:
-                    return None, 'pillow_side_too_large'
-                if width * height > MAX_DECODE_PIXELS:
-                    return None, 'pillow_pixels_too_large'
-                img.thumbnail(self.size)
-                fmt = (img.format or 'JPEG').upper()
-                if fmt == 'JPG':
-                    fmt = 'JPEG'
-                if fmt not in ('JPEG', 'PNG', 'WEBP', 'GIF', 'BMP'):
-                    fmt = 'JPEG'
-                if fmt == 'JPEG' and img.mode in ('RGBA', 'LA', 'P'):
-                    img = img.convert('RGB')
-                out = io.BytesIO()
-                if fmt == 'JPEG':
-                    img.save(out, format='JPEG', quality=85, optimize=True)
-                elif fmt == 'WEBP':
-                    img.save(out, format='WEBP', quality=82, method=4)
-                else:
-                    img.save(out, format=fmt, optimize=True)
-                data = out.getvalue()
-                if len(data) > MAX_THUMBNAIL_BYTES:
-                    return None, 'pillow_output_too_large'
-                mime = self.mime_map.get('.' + fmt.lower(), 'image/jpeg')
-                return (data, mime), None
-        except Exception as exc:
-            return None, f'pillow_error:{type(exc).__name__}'
+            return None, f'failed:{code}'
+        return None, f'{status}:{code}'
 
     def _read_valid(self, conn: sqlite3.Connection, rel_path: str,
                     source_mtime: float, source_size: int) -> Optional[Tuple[bytes, str]]:
@@ -542,7 +445,7 @@ class ThumbCache:
                     continue
                 pending.append((rel, str(src), st.st_mtime, st.st_size))
 
-            # 并行生成（worker 只做 Pillow 解码，无 DB 访问）
+        # 并行生成（worker 只做图像生成调用，无 DB 访问）
             executor = ThreadPoolExecutor(max_workers=self.workers)
             futures: Dict[Any, Tuple[str, float, int]] = {}
             pending_iter = iter(pending)

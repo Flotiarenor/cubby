@@ -1,25 +1,21 @@
-"""ThumbCache 的 generation / render_version 迁移与回退策略回归。
+"""ThumbCache 的 generation / render_version 迁移与无 Pillow 回退策略回归。
 
 背景：
 - `generation` 列承接插件侧解析来源 / 解码器切换造成的封面字节变化；默认 0 保持既有调用者
   （image-viewer 等）的行为，media-player 按 `COVER_GENERATION` 递增，旧 generation 行自动失效。
 - 默认生成器的输出格式/尺寸/编码语义变化由独立的 `render_version` 列承接：旧行（无此列时
   按 0 处理）在升级后自动失效重建，不改变 `generation` 的既有语义。
-- 默认生成器只在允许的内核失败（unavailable / unsupported / unknown_method 等）下回退
-  Pillow；too_large / parse_failed / internal / timeout 等不回退，Pillow 回退路径也遵守内核
-  同等的文件大小、单边、像素与输出字节上限；回退原因与次数写入日志和 `fallback_stats()`。
+- 默认生成器只走 Rust 能力：进程内 `image_native` 可用时优先，其次桌面 sidecar 的
+  `media_kernel.image_thumbnail`；失败写结构化日志与计数并返回 None，不写缓存，不回退 Pillow。
 
 运行：
     python -m unittest tests.test_shell_thumb_cache -v
 """
 
-import io
 import sqlite3
-import struct
 import sys
 import tempfile
 import unittest
-import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -27,21 +23,8 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from shell.backend import media_kernel
+from shell.backend import image_native, media_kernel, thumb_cache
 from shell.backend.thumb_cache import THUMBNAIL_RENDER_VERSION, ThumbCache
-
-
-def _png_header_only(width: int, height: int) -> bytes:
-    """构造只用于打开头部的合法 PNG（1-bit 灰度，全零扫描线），避免解码大图占内存。"""
-    def chunk(tag: bytes, data: bytes) -> bytes:
-        crc = zlib.crc32(tag + data) & 0xffffffff
-        return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', crc)
-
-    row_bytes = (width + 7) // 8
-    raw = b''.join(b'\x00' + b'\x00' * row_bytes for _ in range(height))
-    ihdr = struct.pack('>IIBBBBB', width, height, 1, 0, 0, 0, 0)
-    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', ihdr)
-            + chunk(b'IDAT', zlib.compress(raw, level=1)) + chunk(b'IEND', b''))
 
 
 class ThumbCacheGenerationTests(unittest.TestCase):
@@ -67,11 +50,19 @@ class ThumbCacheGenerationTests(unittest.TestCase):
 
         return generate, calls
 
-    def _real_png(self, name: str = 'real.png', size: tuple[int, int] = (12, 8)) -> Path:
-        from PIL import Image
-        path = self.dir / name
-        Image.new('RGB', size, (20, 120, 200)).save(path)
-        return path
+    def _sidecar_only(self):
+        return mock.patch.object(image_native, 'available', return_value=False)
+
+    def test_render_version_bumped_for_pillow_fallback_removal(self):
+        self.assertGreaterEqual(THUMBNAIL_RENDER_VERSION, 2)
+
+    def test_deleted_pillow_fallback_symbols_are_gone(self):
+        for name in ('_pillow_generate', '_pillow_generate_attempt', '_FALLBACK_KERNEL_CODES'):
+            self.assertFalse(hasattr(ThumbCache, name), name)
+            self.assertFalse(hasattr(thumb_cache, name), name)
+        for name in ('MAX_IMAGE_FILE_BYTES', 'MAX_IMAGE_SIDE', 'MAX_DECODE_PIXELS',
+                     'MAX_THUMBNAIL_BYTES'):
+            self.assertFalse(hasattr(thumb_cache, name), name)
 
     def test_default_generation_is_zero_and_rows_are_readable(self):
         cache = ThumbCache(self.db, generator=self._generator('old')[0])
@@ -126,160 +117,95 @@ class ThumbCacheGenerationTests(unittest.TestCase):
         self.assertTrue(data.startswith(b'gen1-'))
         self.assertFalse(cache0.has('a.jpg', self.src))
 
-    def test_default_generator_prefers_kernel_thumbnail_with_bounding_box(self):
-        cache = ThumbCache(self.db)
-        outcome = media_kernel.KernelOutcome('ok', {
-            'data': b'rust-jpeg', 'mime': 'image/jpeg', 'width': 300, 'height': 300,
-        })
-        with mock.patch.object(media_kernel, 'image_thumbnail', return_value=outcome) as spy, \
-                mock.patch('PIL.Image.open', side_effect=AssertionError('Pillow 不应被调用')):
-            data, mime = cache.get('a.png', self.src)
-        self.assertEqual((data, mime), (b'rust-jpeg', 'image/jpeg'))
-        spy.assert_called_once_with(self.src, quality=85, max_width=300, max_height=300)
+    def test_default_generator_prefers_inprocess_native_with_gallery_budget(self):
+        cache = ThumbCache(self.db, size=(300, 200))
+        image = image_native.NativeImage(
+            data=b'rust-native', mime='image/jpeg', width=267, height=200, frames=1, format=1,
+        )
+        with mock.patch.object(image_native, 'available', return_value=True), \
+                mock.patch.object(image_native, 'thumbnail', return_value=image) as native_spy, \
+                mock.patch.object(media_kernel, 'image_thumbnail',
+                                  side_effect=AssertionError('进程内库可用时不应走 sidecar')):
+            data, mime = cache.get('a.jpg', self.src)
+        self.assertEqual((data, mime), (b'rust-native', 'image/jpeg'))
+        native_spy.assert_called_once_with(
+            self.src, 300, 200, 85,
+            max_decode_pixels=image_native.GALLERY_MAX_DECODE_PIXELS,
+        )
         self.assertEqual(cache.fallback_stats()['kernel_ok'], 1)
 
-    def test_non_square_cache_uses_rectangular_box_for_kernel_and_pillow(self):
-        src = self._real_png('rect.png', size=(400, 300))
+    def test_default_generator_uses_sidecar_when_inprocess_unavailable(self):
         cache = ThumbCache(self.db, size=(300, 200))
         outcome = media_kernel.KernelOutcome('ok', {
-            'data': b'boxed', 'mime': 'image/png', 'width': 267, 'height': 200,
+            'data': b'rust-jpeg', 'mime': 'image/jpeg', 'width': 300, 'height': 200,
         })
-        with mock.patch.object(media_kernel, 'image_thumbnail', return_value=outcome) as spy:
-            data, mime = cache.get('rect.png', src)
-        self.assertEqual((data, mime), (b'boxed', 'image/png'))
-        spy.assert_called_once_with(src, quality=85, max_width=300, max_height=200)
+        with self._sidecar_only(), \
+                mock.patch.object(media_kernel, 'image_thumbnail', return_value=outcome) as spy:
+            data, mime = cache.get('a.png', self.src)
+        self.assertEqual((data, mime), (b'rust-jpeg', 'image/jpeg'))
+        spy.assert_called_once_with(self.src, quality=85, max_width=300, max_height=200)
+        self.assertEqual(cache.fallback_stats()['kernel_ok'], 1)
 
-        fallback_cache = ThumbCache(self.dir / 'fallback.db', size=(300, 200))
-        unavailable = media_kernel.KernelOutcome('unavailable', None, 'disabled')
-        with mock.patch.object(media_kernel, 'image_thumbnail', return_value=unavailable):
-            result = fallback_cache.get('rect.png', src)
-        self.assertIsNotNone(result)
-        assert result is not None
-        from PIL import Image
-        with Image.open(io.BytesIO(result[0])) as decoded:
-            self.assertEqual(decoded.size, (267, 200))
-        self.assertEqual(result[1], 'image/png')
-
-    def test_default_generator_falls_back_to_pillow_when_kernel_unavailable(self):
-        src = self._real_png()
+    def test_inprocess_error_is_logged_counted_and_not_retried_on_sidecar(self):
         cache = ThumbCache(self.db)
-        outcome = media_kernel.KernelOutcome('unavailable', None, 'disabled')
-        with mock.patch.object(media_kernel, 'image_thumbnail', return_value=outcome):
-            data, mime = cache.get('real.png', src)
-        self.assertEqual(mime, 'image/png')
-        self.assertTrue(data.startswith(b'\x89PNG\r\n\x1a\n'))
-        stats = cache.fallback_stats()
-        self.assertEqual(stats['fallback_attempted'], {'unavailable:disabled': 1})
-        self.assertEqual(stats['fallback_succeeded'], 1)
-        self.assertEqual(stats['fallback_blocked'], {})
-
-    def test_allowed_fallbacks_are_logged_and_counted_by_reason(self):
-        src = self._real_png()
-        cases = [
-            (media_kernel.KernelOutcome('unsupported', None, 'unsupported_format'),
-             'unsupported:unsupported_format'),
-            (media_kernel.KernelOutcome('failed', None, 'unknown_method'),
-             'failed:unknown_method'),
-            (media_kernel.KernelOutcome('failed', None, 'crashed'),
-             'failed:crashed'),
-        ]
-        for index, (outcome, reason) in enumerate(cases):
-            cache = ThumbCache(self.dir / f'fallback-{index}.db')
-            with self.assertLogs('shell.backend.thumb_cache', level='INFO') as logs, \
-                    mock.patch.object(media_kernel, 'image_thumbnail', return_value=outcome):
-                data, mime = cache.get('real.png', src)
-            self.assertEqual(mime, 'image/png')
-            self.assertTrue(data.startswith(b'\x89PNG\r\n\x1a\n'))
-            joined = '\n'.join(logs.output)
-            self.assertIn('event=attempt', joined)
-            self.assertIn(f'reason={reason}', joined)
-            stats = cache.fallback_stats()
-            self.assertEqual(stats['fallback_attempted'], {reason: 1})
-            self.assertEqual(stats['fallback_succeeded'], 1)
-
-    def test_too_large_does_not_fall_back_to_pillow(self):
-        src = self._real_png()
-        cache = ThumbCache(self.db)
-        outcome = media_kernel.KernelOutcome('failed', None, 'too_large')
+        error = image_native.NativeImageError('thumbnail', 3)
         with self.assertLogs('shell.backend.thumb_cache', level='WARNING') as logs, \
-                mock.patch.object(media_kernel, 'image_thumbnail', return_value=outcome), \
-                mock.patch('PIL.Image.open', side_effect=AssertionError('Pillow 不应被调用')):
-            result = cache.get('real.png', src)
+                mock.patch.object(image_native, 'available', return_value=True), \
+                mock.patch.object(image_native, 'thumbnail', side_effect=error), \
+                mock.patch.object(media_kernel, 'image_thumbnail',
+                                  side_effect=AssertionError('进程内库失败不应回落 sidecar')):
+            result = cache.get('a.png', self.src)
         self.assertIsNone(result)
-        self.assertTrue(any('event=blocked' in line and 'failed:too_large' in line
-                            for line in logs.output))
+        self.assertTrue(any('generate event=failed reason=too_large:thumbnail' in line
+                            for line in logs.output), logs.output)
         stats = cache.fallback_stats()
+        self.assertEqual(stats['kernel_ok'], 0)
         self.assertEqual(stats['kernel_failed'], 1)
-        self.assertEqual(stats['fallback_blocked'], {'failed:too_large': 1})
         self.assertEqual(stats['fallback_attempted'], {})
-        self.assertFalse(cache.has('real.png', src))
+        self.assertEqual(stats['fallback_succeeded'], 0)
+        self.assertEqual(stats['fallback_failed'], {})
+        self.assertFalse(cache.has('a.png', self.src))
+        self.assertEqual(self._sql().execute('SELECT COUNT(*) FROM thumbs').fetchone(), (0,))
 
-    def test_oversized_png_cannot_bypass_limits_via_pillow_fallback(self):
-        huge = self.dir / 'huge.png'
-        huge.write_bytes(_png_header_only(32769, 100))
-        cache = ThumbCache(self.db)
-        outcome = media_kernel.KernelOutcome('unsupported', None, 'unsupported_format')
-        with self.assertLogs('shell.backend.thumb_cache', level='WARNING') as logs, \
-                mock.patch.object(media_kernel, 'image_thumbnail', return_value=outcome):
-            result = cache.get('huge.png', huge)
-        self.assertIsNone(result, '超单边 PNG 不应被 Pillow 回退绕过')
-        self.assertTrue(any('pillow_reason=pillow_side_too_large' in line
-                            for line in logs.output))
-        stats = cache.fallback_stats()
-        self.assertEqual(stats['fallback_failed'], {'pillow_side_too_large': 1})
-        row = self._sql().execute('SELECT COUNT(*) FROM thumbs').fetchone()
-        self.assertEqual(row, (0,), '被拒绝的回退不应写入缓存')
-
-    def test_pillow_fallback_enforces_file_pixel_and_output_limits(self):
-        src = self._real_png(size=(20, 8))
-        outcome = media_kernel.KernelOutcome('unavailable', None, 'disabled')
+    def test_sidecar_failures_never_fall_back_and_never_cache(self):
         cases = [
-            ('shell.backend.thumb_cache.MAX_IMAGE_FILE_BYTES', 4, 'pillow_file_too_large'),
-            ('shell.backend.thumb_cache.MAX_DECODE_PIXELS', 100, 'pillow_pixels_too_large'),
-            ('shell.backend.thumb_cache.MAX_IMAGE_SIDE', 10, 'pillow_side_too_large'),
-            ('shell.backend.thumb_cache.MAX_THUMBNAIL_BYTES', 4, 'pillow_output_too_large'),
-        ]
-        for name, limit, expected in cases:
-            cache = ThumbCache(self.dir / f'limit-{expected}.db')
-            with self.assertLogs('shell.backend.thumb_cache', level='WARNING') as logs, \
-                    mock.patch(name, limit), \
-                    mock.patch.object(media_kernel, 'image_thumbnail', return_value=outcome):
-                result = cache.get('real.png', src)
-            self.assertIsNone(result, f'{expected} 应拒绝回退')
-            self.assertTrue(any(expected in line for line in logs.output))
-            self.assertEqual(cache.fallback_stats()['fallback_failed'], {expected: 1})
-
-    def test_parse_failed_internal_timeout_and_exceptions_block_fallback(self):
-        src = self._real_png()
-        cases = [
-            ('parse_failed', media_kernel.KernelOutcome('failed', None, 'parse_failed'),
-             'failed:parse_failed'),
-            ('timeout', media_kernel.KernelOutcome('failed', None, 'timeout'),
-             'failed:timeout'),
-            ('internal', media_kernel.KernelOutcome('failed', None, 'internal'),
-             'failed:internal'),
+            ('unavailable', media_kernel.KernelOutcome('unavailable', None, 'disabled'),
+             'unavailable:disabled'),
+            ('unsupported', media_kernel.KernelOutcome('unsupported', None, 'unsupported_format'),
+             'unsupported:unsupported_format'),
+            ('failed', media_kernel.KernelOutcome('failed', None, 'too_large'), 'failed:too_large'),
+            ('crashed', media_kernel.KernelOutcome('failed', None, 'crashed'), 'failed:crashed'),
         ]
         for index, (label, outcome, reason) in enumerate(cases):
-            cache = ThumbCache(self.dir / f'blocked-{index}.db')
+            cache = ThumbCache(self.dir / f'failed-{index}.db')
             with self.assertLogs('shell.backend.thumb_cache', level='WARNING') as logs, \
-                    mock.patch.object(media_kernel, 'image_thumbnail', return_value=outcome), \
-                    mock.patch('PIL.Image.open', side_effect=AssertionError('Pillow 不应被调用')):
-                result = cache.get('real.png', src)
+                    self._sidecar_only(), \
+                    mock.patch.object(media_kernel, 'image_thumbnail', return_value=outcome):
+                result = cache.get('real.png', self.src)
             self.assertIsNone(result, label)
-            self.assertTrue(any('event=blocked' in line and reason in line
-                                for line in logs.output))
-            self.assertEqual(cache.fallback_stats()['fallback_blocked'], {reason: 1})
+            self.assertTrue(any('generate event=failed' in line and reason in line
+                                for line in logs.output), logs.output)
+            stats = cache.fallback_stats()
+            self.assertEqual(stats['kernel_failed'], 1)
+            self.assertEqual(stats['kernel_ok'], 0)
+            self.assertEqual(stats['fallback_attempted'], {})
+            self.assertEqual(stats['fallback_succeeded'], 0)
+            self.assertEqual(stats['fallback_failed'], {})
+            self.assertFalse(cache.has('real.png', self.src))
+            conn = sqlite3.connect(str(self.dir / f'failed-{index}.db'))
+            self.addCleanup(conn.close)
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM thumbs').fetchone(), (0,))
 
-        cache = ThumbCache(self.dir / 'blocked-exception.db')
+    def test_sidecar_exception_is_logged_and_not_cached(self):
+        cache = ThumbCache(self.db)
         with self.assertLogs('shell.backend.thumb_cache', level='WARNING') as logs, \
-                mock.patch.object(media_kernel, 'image_thumbnail',
-                                  side_effect=RuntimeError('boom')), \
-                mock.patch('PIL.Image.open', side_effect=AssertionError('Pillow 不应被调用')):
-            result = cache.get('real.png', src)
+                self._sidecar_only(), \
+                mock.patch.object(media_kernel, 'image_thumbnail', side_effect=RuntimeError('boom')):
+            result = cache.get('real.png', self.src)
         self.assertIsNone(result)
-        self.assertTrue(any('exception:RuntimeError' in line for line in logs.output))
-        self.assertEqual(cache.fallback_stats()['fallback_blocked'],
-                         {'exception:RuntimeError': 1})
+        self.assertTrue(any('reason=exception:RuntimeError' in line for line in logs.output))
+        self.assertEqual(cache.fallback_stats()['kernel_failed'], 1)
+        self.assertFalse(cache.has('real.png', self.src))
 
     def test_old_database_without_generation_column_is_migrated(self):
         self.db.parent.mkdir(parents=True, exist_ok=True)
@@ -323,7 +249,7 @@ class ThumbCacheGenerationTests(unittest.TestCase):
         self.assertEqual(len(calls1), 1)
         self.assertTrue(cache1.has('legacy.jpg', self.src))
 
-    def test_previous_generator_rows_are_invalidated_on_render_version_bump(self):
+    def test_previous_render_version_rows_are_invalidated(self):
         self.db.parent.mkdir(parents=True, exist_ok=True)
         stat = self.src.stat()
         conn = self._sql()
@@ -335,20 +261,22 @@ class ThumbCacheGenerationTests(unittest.TestCase):
                 mime         TEXT NOT NULL DEFAULT 'image/jpeg',
                 data         BLOB NOT NULL,
                 created_at   REAL NOT NULL DEFAULT 0,
-                generation   INTEGER NOT NULL DEFAULT 0
+                generation   INTEGER NOT NULL DEFAULT 0,
+                render_version INTEGER NOT NULL DEFAULT 0
             )
         ''')
         conn.execute(
-            'INSERT INTO thumbs(path, source_mtime, source_size, mime, data, created_at, generation) '
-            'VALUES (?, ?, ?, ?, ?, ?, ?)',
-            ('a.png', stat.st_mtime, stat.st_size, 'image/jpeg', b'old-jpeg-png', 0, 0))
+            'INSERT INTO thumbs(path, source_mtime, source_size, mime, data, created_at, '
+            'generation, render_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            ('a.png', stat.st_mtime, stat.st_size, 'image/jpeg', b'pillow-fallback-output',
+             0, 0, 1))
         conn.commit()
 
-        generator, calls = self._generator('png')
+        generator, calls = self._generator('rust')
         cache = ThumbCache(self.db, generator=generator, generation=0)
-        self.assertFalse(cache.has('a.png', self.src), '旧生成器行不能按 mtime/size 命中')
+        self.assertFalse(cache.has('a.png', self.src), 'render_version=1 的 Pillow 回退行应失效')
         data, mime = cache.get('a.png', self.src)
-        self.assertTrue(data.startswith(b'png-'))
+        self.assertTrue(data.startswith(b'rust-'))
         self.assertEqual(mime, 'image/jpeg')
         self.assertEqual(len(calls), 1)
         row = conn.execute(
