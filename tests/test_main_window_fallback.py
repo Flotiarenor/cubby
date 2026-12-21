@@ -336,7 +336,7 @@ class WindowSmokeCloserTests(unittest.TestCase):
 
 
 class WindowIconTests(unittest.TestCase):
-    """窗口图标按平台取：Windows / 其它平台用 ICO，Linux 用 Pillow 转出的 PNG。"""
+    """窗口图标按平台取：Windows / macOS 用 ICO，Linux 直接用仓库静态品牌 PNG。"""
 
     def test_windows_keeps_the_ico(self):
         path = main._window_icon_path('Windows')
@@ -346,7 +346,7 @@ class WindowIconTests(unittest.TestCase):
     def test_other_platforms_keep_the_existing_behaviour(self):
         self.assertEqual(main._window_icon_path('Darwin'), str(main._brand_icon_source_path()))
 
-    def test_linux_returns_a_converted_png(self):
+    def test_linux_returns_existing_static_png_without_writing_config(self):
         from PIL import Image
 
         with tempfile.TemporaryDirectory() as config_dir, \
@@ -354,47 +354,36 @@ class WindowIconTests(unittest.TestCase):
             path = main._window_icon_path('Linux')
             self.assertIsNotNone(path)
             png = Path(path)
-            self.assertEqual(png.name, 'brand-icon.png')
+            self.assertEqual(png, PROJECT_ROOT / 'res' / 'brand' / 'png' / 'cubby-blue-256.png')
             self.assertTrue(png.is_file())
+            self.assertEqual(list(Path(config_dir).iterdir()), [], '不得写用户配置目录')
             with Image.open(png) as image:
                 self.assertEqual(image.format, 'PNG')
-                self.assertEqual(image.size, (256, 256), '应取 ICO 里最大的一帧')
+                self.assertEqual(image.size, (256, 256), '应与 ICO 最大帧同尺寸')
 
-    def test_conversion_result_is_cached(self):
-        conversions = []
-        real_convert = main._write_largest_ico_frame_as_png
-
-        def counting_convert(source, target):
-            conversions.append(target)
-            real_convert(source, target)
-
-        with tempfile.TemporaryDirectory() as config_dir, \
-                mock.patch.object(main, 'get_config_dir', lambda: Path(config_dir)), \
-                mock.patch.object(main, '_write_largest_ico_frame_as_png', counting_convert):
-            first = main._window_icon_path('Linux')
-            second = main._window_icon_path('Linux')
-        self.assertEqual(first, second)
-        self.assertEqual(len(conversions), 1, '缓存命中时不应重复转换')
-
-    def test_conversion_failure_falls_back_to_no_icon(self):
-        with tempfile.TemporaryDirectory() as config_dir, \
-                mock.patch.object(main, 'get_config_dir', lambda: Path(config_dir)), \
-                mock.patch.object(main, '_brand_icon_source_path',
-                                  lambda: Path(config_dir) / 'missing.ico'), \
+    def test_missing_png_warns_and_returns_none(self):
+        with tempfile.TemporaryDirectory() as td, \
+                mock.patch.object(main, '_brand_png_source_path',
+                                  lambda: Path(td) / 'missing.png'), \
                 self.assertLogs(main.log, level='WARNING') as captured:
             self.assertIsNone(main._window_icon_path('Linux'))
-        self.assertIn('窗口图标转换失败', '\n'.join(captured.output))
+        self.assertIn('窗口图标缺失', '\n'.join(captured.output))
 
-    def test_missing_pillow_falls_back_to_no_icon(self):
-        source = main._brand_icon_source_path()
-        with tempfile.TemporaryDirectory() as config_dir, \
-                mock.patch.object(main, 'get_config_dir', lambda: Path(config_dir)), \
-                mock.patch.object(main, '_write_largest_ico_frame_as_png',
-                                  side_effect=ImportError('No module named PIL')), \
-                self.assertLogs(main.log, level='WARNING') as captured:
-            path = main._linux_window_icon(source, Path(config_dir) / 'brand-icon.png')
-        self.assertIsNone(path, 'Pillow 不可用时宁缺图标也要能开窗')
-        self.assertIn('图标转换失败', '\n'.join(captured.output))
+    def test_frozen_png_lives_under_meipass(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            png = root / 'res' / 'brand' / 'png' / 'cubby-blue-256.png'
+            png.parent.mkdir(parents=True)
+            png.write_bytes(b'PNG')
+            with mock.patch.object(main.sys, 'frozen', True, create=True), \
+                    mock.patch.object(main.sys, '_MEIPASS', str(root), create=True):
+                self.assertEqual(main._brand_png_source_path(), png)
+                self.assertEqual(main._window_icon_path('Linux'), str(png))
+
+    def test_pillow_conversion_helpers_are_removed(self):
+        for name in ('_write_largest_ico_frame_as_png', '_linux_window_icon',
+                     '_LINUX_ICON_CACHE_NAME'):
+            self.assertFalse(hasattr(main, name), name)
 
 
 class FallbackLogContractTests(unittest.TestCase):

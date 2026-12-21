@@ -29,7 +29,7 @@ import time
 from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import requests
 
@@ -496,9 +496,8 @@ def _resolve_port(config) -> int:
 
 #: 品牌图标的源文件（多尺寸 ICO）：Windows 的 winforms/WebView2 只认 ICO，直接用它
 _BRAND_ICON_RELATIVE = Path('res') / 'brand' / 'cubby-blue.ico'
-
-#: Linux 上给 GTK 的窗口图标缓存文件名（放在配置目录下）
-_LINUX_ICON_CACHE_NAME = 'brand-icon.png'
+#: Linux（GTK/gdk-pixbuf）直接使用仓库现有的 256px PNG，不再运行时转码或写用户配置目录
+_LINUX_ICON_RELATIVE = Path('res') / 'brand' / 'png' / 'cubby-blue-256.png'
 
 
 def _brand_icon_source_path() -> Path:
@@ -507,74 +506,14 @@ def _brand_icon_source_path() -> Path:
     return root / _BRAND_ICON_RELATIVE
 
 
-def _write_largest_ico_frame_as_png(source: Path, target: Path) -> None:
-    """把 ICO 里像素最多的一帧写成 PNG，原子替换到 `target`。
-
-    ICO 是多尺寸容器，窗口图标要最大的那份才清晰；Pillow 的 ICO 插件把各帧列在
-    `ico.sizes()` 里、按帧取图用 `ico.getimage()`（这两个属性不在 Pillow 的公开
-    类型声明里，故按 Any 访问；取不到就退回 Pillow 默认打开的那一帧）。
-    先写同目录的 `.tmp` 再 `os.replace`：中途失败不会留下半截 PNG 被下次当成缓存。
-    """
-    from PIL import Image  # 延迟导入：Windows 不需要转换，没必要付这个启动成本
-
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(target.name + '.tmp')
-    try:
-        with Image.open(source) as ico:
-            plugin: Any = getattr(ico, 'ico', None)
-            # 这两个属性不在 Pillow 的公开类型声明里（只在 IcoImageFile 实例上），
-            # 因此先按签名 cast，取不到（非 ICO 或有其他加载器）就退回默认帧。
-            sizes = cast(Callable[[], set[tuple[int, int]]] | None,
-                         getattr(plugin, 'sizes', None))
-            get_image = cast(Callable[[tuple[int, int]], Any] | None,
-                             getattr(plugin, 'getimage', None))
-            frame: Any = ico
-            if sizes is not None and get_image is not None:
-                largest = max(sizes(), key=lambda size: size[0] * size[1])
-                if tuple(largest) != tuple(ico.size):
-                    frame = get_image(largest)
-            try:
-                frame.save(tmp, format='PNG')
-            finally:
-                if frame is not ico:
-                    frame.close()
-        os.replace(tmp, target)
-    except BaseException:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
-        raise
-
-
-def _linux_window_icon(source: Path, target: Path) -> str | None:
-    """给 GTK 用的窗口图标：把 ICO 的最大帧转成 PNG 并缓存；失败返回 None。
-
-    为什么不能直接把 ICO 交给 GTK：仓库里的 `.ico` 是 PNG 压缩的多尺寸图标，
-    Windows 的 `System.Drawing.Icon` 能读，而 Debian 12 的 gdk-pixbuf ICO loader
-    不支持压缩帧 —— `set_icon_from_file` 会在 GUI 线程里抛 GError，pywebview 吞掉
-    异常后窗口不显示，进程一直挂到 CI 的超时。PNG 则一定读得出来。
-
-    为什么失败只给 None 不抛：图标是装饰，窗口必须能开。`create_window(icon=None)`
-    会跳过设置图标，其余行为不变。
-    """
-    try:
-        if (target.is_file() and target.stat().st_size > 0
-                and target.stat().st_mtime >= source.stat().st_mtime):
-            return str(target)
-    except OSError:
-        pass      # 缓存状态读不出来（或源文件不存在）就重新生成，生成失败再兜底
-    try:
-        _write_largest_ico_frame_as_png(source, target)
-    except Exception as error:
-        log.warning(f'[Cubby] 窗口图标转换失败，本次不设窗口图标: {error}')
-        return None
-    log.info(f'[Cubby] Linux 窗口图标: {target}')
-    return str(target)
+def _brand_png_source_path() -> Path:
+    """`res/brand/png/cubby-blue-256.png` 的绝对路径（与 ICO 最大帧字节相同的静态品牌图）。"""
+    root = Path(getattr(sys, '_MEIPASS', '')) if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
+    return root / _LINUX_ICON_RELATIVE
 
 
 def _window_icon_path(platform_name: str | None = None) -> str | None:
-    """窗口图标路径：Windows / macOS 沿用 ICO，Linux（GTK）给转好的 PNG。
+    """窗口图标路径：Windows / macOS 沿用 ICO，Linux（GTK）直接用现有静态 PNG。
 
     为什么必须显式传图标：不传时 winforms 后端用 `ExtractIconW` 从 `sys.executable`
     取图标 —— 打包后那是 Cubby.exe（构建期已带图标），开发态却是 python.exe，窗口
@@ -582,12 +521,21 @@ def _window_icon_path(platform_name: str | None = None) -> str | None:
     `System.Drawing.Icon(path)` 读取，该类型只认 ICO。
 
     `--web-only` 不建窗，这条路径不会被调用。平台名可注入，因此 Windows 上也能
-    单测 Linux 分支（转换结果、失败兜底都不依赖显示器）。
+    单测 Linux 分支（PNG 查找、缺失告警都不依赖显示器）。缺 PNG 时只告警返回 None，
+    窗口仍能正常打开；Linux 路径不写用户配置目录。
     """
     source = _brand_icon_source_path()
     name = platform.system() if platform_name is None else platform_name
     if name in ('Linux', 'OpenBSD'):
-        return _linux_window_icon(source, Path(get_config_dir()) / _LINUX_ICON_CACHE_NAME)
+        png = _brand_png_source_path()
+        try:
+            usable = png.is_file() and png.stat().st_size > 0
+        except OSError:
+            usable = False
+        if not usable:
+            log.warning(f'[Cubby] Linux 窗口图标缺失，本次不设窗口图标: {png}')
+            return None
+        return str(png)
     return str(source)
 
 
