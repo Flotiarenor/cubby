@@ -22,6 +22,8 @@
 - :func:`platform_key`：当前环境的平台键；不支持时抛 :class:`PlatformKeyError`。
 - :func:`kernel_relative_path`：平台键 → 仓库内内核二进制的相对路径（POSIX 形式，
   相对仓库根）。未知键抛 :class:`PlatformKeyError`，不猜测目录名。
+- :func:`image_library_relative_path`：平台键 → 随包分发的进程内图像库
+  （``cubby_image_ffi.dll`` / ``libcubby_image_ffi.so``）相对仓库根的路径，与内核同目录。
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ from __future__ import annotations
 import platform
 import sys
 
-__all__ = ['PlatformKeyError', 'kernel_relative_path', 'platform_key']
+__all__ = ['PlatformKeyError', 'image_library_relative_path', 'kernel_relative_path', 'platform_key']
 
 _WINDOWS_KEY = 'windows-x86_64'
 _LINUX_KEY = 'linux-x86_64'
@@ -38,6 +40,12 @@ _LINUX_KEY = 'linux-x86_64'
 _RELATIVE_PATHS = {
     _WINDOWS_KEY: 'native/bin/windows-x86_64/cubby-kernel.exe',
     _LINUX_KEY: 'native/bin/linux-x86_64/cubby-kernel',
+}
+
+#: 平台键 → 进程内 Rust 图像库宿主动态库（与内核同目录，便于打包与运行期同目录加载）。
+_IMAGE_RELATIVE_PATHS = {
+    _WINDOWS_KEY: 'native/bin/windows-x86_64/cubby_image_ffi.dll',
+    _LINUX_KEY: 'native/bin/linux-x86_64/libcubby_image_ffi.so',
 }
 
 
@@ -70,5 +78,18 @@ def kernel_relative_path(key: str) -> str:
     """
     try:
         return _RELATIVE_PATHS[key]
+    except KeyError:
+        raise PlatformKeyError(f'未知的原生内核平台键: {key!r}') from None
+
+
+def image_library_relative_path(key: str) -> str:
+    """把平台键映射为随包分发的进程内图像库相对路径（POSIX 形式，相对仓库根）。
+
+    ``windows-x86_64`` → ``native/bin/windows-x86_64/cubby_image_ffi.dll``；
+    ``linux-x86_64`` → ``native/bin/linux-x86_64/libcubby_image_ffi.so``。未知键抛
+    :class:`PlatformKeyError`。
+    """
+    try:
+        return _IMAGE_RELATIVE_PATHS[key]
     except KeyError:
         raise PlatformKeyError(f'未知的原生内核平台键: {key!r}') from None
