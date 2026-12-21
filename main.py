@@ -29,27 +29,9 @@ import time
 from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import requests
-
-
-class _LazyWebView:
-    """按需导入桌面窗口库；Android 的 --web-only 入口不能加载 pywebview。"""
-    def __init__(self) -> None:
-        self._module: Any = None
-
-    def _load(self) -> Any:
-        if self._module is None:
-            import webview as module
-            self._module = module
-        return self._module
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._load(), name)
-
-
-webview: Any = _LazyWebView()
 
 from shell.backend import update_check
 from shell.backend.app_logging import setup_logging
@@ -82,6 +64,27 @@ from shell.backend.window_state import (
 from shell.backend.window_state import (
     toggle_fullscreen as toggle_window_fullscreen,
 )
+
+if TYPE_CHECKING:
+    import webview as _webview_module
+
+
+class _LazyWebView:
+    """按需导入桌面窗口库；Android 的 --web-only 入口不能加载 pywebview。"""
+    def __init__(self) -> None:
+        self._module: Any = None
+
+    def _load(self) -> Any:
+        if self._module is None:
+            import webview as module
+            self._module = module
+        return self._module
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._load(), name)
+
+
+webview: Any = _LazyWebView()
 
 log = logging.getLogger(__name__)
 
@@ -783,7 +786,7 @@ def _exit_process(code: int) -> None:
     os._exit(code)
 
 
-def _window_smoke_closer(window: webview.Window | None, delay_ms: int) -> Callable[[], None]:
+def _window_smoke_closer(window: _webview_module.Window | None, delay_ms: int) -> Callable[[], None]:
     """构造 `webview.start(func=...)` 的冒烟回调：窗口显示后延迟 N 毫秒关窗。
 
     先等 shown 事件再计时：pywebview 的窗口对象要等 GUI 层把它建出来才有效，启动

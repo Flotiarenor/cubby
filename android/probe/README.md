@@ -26,7 +26,7 @@
 在 PowerShell 设置 SDK 位置后构建：
 
 ```powershell
-$env:ANDROID_HOME = 'C:\Users\Administrator\AppData\Local\Android\Sdk'
+$env:ANDROID_HOME = 'D:\Android\Sdk'
 cd android\probe
 .\gradlew.bat :app:assembleDebug --no-daemon
 ```
@@ -45,7 +45,7 @@ Chaquopy 在构建期需要 Python 3.15 命令。默认使用 PATH 上的 `pytho
 $env:CUBBY_HOME = '<仓库>\.build\android-probe\home'
 .\venv\Scripts\python.exe main.py --web-only
 
-$adb = 'C:\Users\Administrator\AppData\Local\Android\Sdk\platform-tools\adb.exe'
+$adb = 'D:\Android\Sdk\platform-tools\adb.exe'
 $serial = '<设备序列号>'
 & $adb -s $serial install --user 0 -r .\android\probe\app\build\outputs\apk\debug\app-debug.apk
 & $adb -s $serial reverse tcp:18081 tcp:18081
