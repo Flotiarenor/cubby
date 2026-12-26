@@ -27,6 +27,8 @@ Cubby HTTP 数据路由的访问令牌。
 import hmac
 import os
 import secrets
+import tempfile
+import time
 from pathlib import Path
 from typing import Dict
 
@@ -71,15 +73,33 @@ def get_or_create_token(config_dir: Path) -> str:
 
     if not token:
         token = secrets.token_urlsafe(32)
+        tmp_name: str | None = None
         try:
             token_file.parent.mkdir(parents=True, exist_ok=True)
-            token_file.write_text(token, encoding='utf-8')
-            try:
-                os.chmod(token_file, 0o600)
-            except OSError:
-                pass  # Windows 上 chmod 仅设置只读位，忽略
+            fd, tmp_name = tempfile.mkstemp(
+                dir=str(token_file.parent),
+                prefix=f'.{token_file.name}.',
+                suffix='.tmp',
+            )
+            with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+                handle.write(token)
+                handle.flush()
+                os.fsync(handle.fileno())
+            for attempt in range(20):
+                try:
+                    os.replace(tmp_name, token_file)
+                    break
+                except PermissionError:
+                    if os.name != 'nt' or attempt == 19:
+                        raise
+                    time.sleep(0.002 * (attempt + 1))
+            tmp_name = None
         except OSError:
-            pass  # 无法持久化：本次启动使用随机令牌
+            if tmp_name is not None:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass  # 无法持久化：本次启动使用随机令牌
 
     _token_cache[str(config_dir)] = token
     return token

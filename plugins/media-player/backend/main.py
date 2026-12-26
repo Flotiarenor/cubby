@@ -75,7 +75,10 @@ class MediaPlayerPlugin(PluginBase):
         self.library = _library.MediaLibrary(self.index, self.state, _models)
         self.report = _report.MissingReport(self.paths, self.index)
         self.lyrics = _lyrics.LyricsReader(self.index)
-        self.presets = _presets.EqPresets(Path(__file__).parent.parent / 'eq-presets')
+        self.presets = _presets.EqPresets(
+            Path(__file__).parent.parent / 'eq-presets',
+            self.paths.state_file.parent / 'eq-presets',
+        )
         self.diagnostics = _diagnostics.AudioDiagnostics(
             self.index,
             lambda: load_sibling(__file__, 'metadata', 'media_player'))

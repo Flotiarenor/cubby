@@ -2,7 +2,10 @@
 
 import json
 import os
+from pathlib import Path
 from typing import Dict, Protocol
+
+from shell.backend.json_cache import write_json
 
 
 class PersistableTask(Protocol):
@@ -16,9 +19,8 @@ def save_tasks(tasks: Dict[str, PersistableTask], state_file: str, logger=None) 
     """把任务字典写入隐藏状态目录。"""
     try:
         state = {tid: task.to_state_dict() for tid, task in tasks.items()}
-        os.makedirs(os.path.dirname(state_file), exist_ok=True)
-        with open(state_file, 'w', encoding='utf-8') as f:
-            json.dump(state, f, ensure_ascii=False, indent=2)
+        if not write_json(Path(state_file), state, indent=2, create_parent=True):
+            raise OSError(f'写入失败: {state_file}')
     except Exception as exc:
         if logger:
             logger.error(f'保存下载状态失败: {exc}')

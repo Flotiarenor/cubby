@@ -146,6 +146,28 @@ class StateLocationTests(unittest.TestCase):
         data = json.loads(plugin.paths.state_file.read_text(encoding='utf-8'))
         self.assertEqual([p['name'] for p in data['playlists']], ['甲'])
 
+    def test_eq_presets_writes_only_to_user_dir_and_overrides_builtin(self):
+        from shell.backend.plugin_utils import load_sibling
+
+        presets_mod = load_sibling(_PLUGIN, 'presets', 'media_player')
+        builtin_dir = self.tmp / 'builtin-presets'
+        user_dir = self.tmp / 'user-presets'
+        builtin_dir.mkdir()
+        (builtin_dir / 'Rock.json').write_text(
+            json.dumps({'name': 'Rock', 'bands': [1, 2, 3]}), encoding='utf-8')
+
+        presets = presets_mod.EqPresets(builtin_dir, user_dir)
+        res = presets.save('Rock', [9, 8, 7])
+        self.assertTrue(res['success'])
+        self.assertTrue((user_dir / 'Rock.json').is_file())
+        self.assertEqual(
+            json.loads((builtin_dir / 'Rock.json').read_text(encoding='utf-8'))['bands'],
+            [1, 2, 3],
+            '内置预设目录不得被改写',
+        )
+        listed = {item['id']: item for item in presets.list_all()}
+        self.assertEqual(listed['Rock']['bands'], [9, 8, 7], '用户同名预设应覆盖内置预设')
+
 
 if __name__ == '__main__':   # pragma: no cover
     unittest.main()

@@ -15,6 +15,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, cast
 
+from shell.backend.atomic_write import atomic_write_bytes
+from shell.backend.json_cache import write_json
+
 log = logging.getLogger(__name__)
 
 
@@ -56,7 +59,10 @@ class NeteaseMusicAPI:
                 data = {}
             if data.get("player") != "mpv":
                 data["player"] = "mpv"
-                cfg.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+                atomic_write_bytes(
+                    cfg,
+                    json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"),
+                )
         except Exception as e:
             log.error(f"[netease-music] 写入 ncm-cli player=mpv 配置失败: {e}")
 
@@ -341,9 +347,8 @@ class NeteaseMusicAPI:
         if not liked_songs:
             return None
         preference = self._calculate_preference(liked_songs)
-        self._config_dir.mkdir(parents=True, exist_ok=True)
-        with open(self._preference_file, "w", encoding="utf-8") as f:
-            json.dump(preference, f, ensure_ascii=False, indent=2)
+        if not write_json(self._preference_file, preference, indent=2, create_parent=True):
+            log.warning(f"[netease-music] 写入偏好分析缓存失败: {self._preference_file}")
         return preference
 
     def _calculate_preference(self, songs: List[Any]) -> Dict:

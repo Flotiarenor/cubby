@@ -145,6 +145,25 @@ class ThumbMetaFlushTestCase(unittest.TestCase):
         payload = json.loads(self.meta_file.read_text(encoding='utf-8'))
         self.assertEqual(sorted(payload), ['a', 'b'])
 
+    def test_get_image_size_sets_dirty_on_mtime_change(self):
+        from shell.backend import image_native
+
+        img = str(self.root / 'albumA' / '001.png')
+        with mock.patch.object(image_native, 'dimensions', return_value=(60, 40)):
+            self.assertEqual(self.store.get_image_size(img, 100.0), (60, 40))
+        self.store.flush()
+        self.assertFalse(self.store._dirty)
+
+        # mtime 变更覆盖已有条目（len(self._meta) 不变）时也必须置脏
+        with mock.patch.object(image_native, 'dimensions', return_value=(120, 80)):
+            self.assertEqual(self.store.get_image_size(img, 200.0), (120, 80))
+        self.assertTrue(self.store._dirty, '已有条目因 mtime 变化更新后必须置脏')
+        self.store.flush()
+        self.assertFalse(self.store._dirty)
+        payload = json.loads(self.meta_file.read_text(encoding='utf-8'))
+        entry = payload[self.module._thumbs._meta_key(img)]
+        self.assertEqual(entry, {'mtime': 200.0, 'width': 120, 'height': 80})
+
 
 class ThumbNativeHelperTests(unittest.TestCase):
     """散文件缩略图与尺寸读取只走进程内 Rust 适配层，不再回落 Pillow。"""

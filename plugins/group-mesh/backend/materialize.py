@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
+from shell.backend.json_cache import write_json
 from shell.groupmesh import client as mesh_client
 from shell.groupmesh.transport import RemoteError, TransportError
 
@@ -87,8 +88,8 @@ class Materialize:
 
     def save_index(self, device_id: str, share_id: str, index: Dict[str, Any]) -> None:
         path = self.index_file(device_id, share_id)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(index, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        if not write_json(path, index, indent=2, create_parent=True):
+            raise OSError(f'写入物化索引失败: {path}')
 
     # ── 物化 ──────────────────────────────────────────────────────────────
 

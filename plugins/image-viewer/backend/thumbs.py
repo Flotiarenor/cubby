@@ -123,12 +123,13 @@ class ThumbStore:
 
     def get_image_size(self, abs_path: str, mtime: float) -> Tuple[int, int]:
         """读单张图片的尺寸（命中元数据缓存时无 I/O）。"""
-        before = len(self._meta)
-        result = _read_image_size(abs_path, mtime, self._meta)
-        if len(self._meta) != before:
-            # 新增了尺寸缓存条目才需要落盘，避免每次列表都全量重写 meta 文件
+        key = _meta_key(abs_path)
+        prev = self._meta.get(key)
+        width, height = _read_image_size(abs_path, mtime, self._meta)
+        if self._meta.get(key) is not prev:
+            # 新增或因 mtime 变更更新了尺寸缓存条目才需要落盘，避免每次列表都全量重写 meta 文件
             self._dirty = True
-        return result
+        return width, height
 
     def fill_image_sizes(self, images: List[dict]) -> None:
         """并行填充 images 列表的 width/height（要求条目含 path/mtime 字段）。
@@ -187,10 +188,15 @@ class ThumbStore:
         with self._lock:
             if not self._dirty:
                 return
-            if not write_json(self._paths.meta_file, self._meta_snapshot(), indent=2):
-                log.error('[ImageViewer] 保存元数据失败: %s', self._paths.meta_file)
-                return
             self._dirty = False
+            try:
+                ok = write_json(self._paths.meta_file, self._meta_snapshot(), indent=2)
+            except BaseException:
+                self._dirty = True
+                raise
+            if not ok:
+                self._dirty = True
+                log.error('[ImageViewer] 保存元数据失败: %s', self._paths.meta_file)
 
     def save_meta(self) -> None:
         """强制落盘一次（定向重建缩略图后用，此时确实改过缓存内容）。
@@ -198,10 +204,15 @@ class ThumbStore:
         同样交快照：这里虽然由重建任务调用，`fill_image_sizes` 的线程池仍可能同时在写。
         """
         with self._lock:
-            if not write_json(self._paths.meta_file, self._meta_snapshot(), indent=2):
-                log.error('[ImageViewer] 保存元数据失败: %s', self._paths.meta_file)
-                return
             self._dirty = False
+            try:
+                ok = write_json(self._paths.meta_file, self._meta_snapshot(), indent=2)
+            except BaseException:
+                self._dirty = True
+                raise
+            if not ok:
+                self._dirty = True
+                log.error('[ImageViewer] 保存元数据失败: %s', self._paths.meta_file)
 
     def bump_rebuild_version(self) -> int:
         """领一个强制重建的单调版本号（毫秒），同一次重建的条目共用一个。

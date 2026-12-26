@@ -54,7 +54,8 @@ import hmac
 import json
 import logging
 import os
-import stat
+import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -283,6 +284,7 @@ class PrincipalStore:
     def __init__(self, config_dir: Path, bootstrap_token: str = '',
                  file_name: str = PRINCIPALS_FILE_NAME) -> None:
         self.path = Path(config_dir) / file_name
+        self._lock = threading.RLock()
         self._records: List[PrincipalRecord] = []
         self._mtime_ns: Optional[int] = None
         self._size: Optional[int] = None
@@ -316,41 +318,43 @@ class PrincipalStore:
         生效（不然"撤销某个主体的令牌"要等重启才生效）。文件不存在时视为空表，
         不报错（全新安装就是这种情况）。
         """
-        stamp = self._stamp()
-        if stamp is None:
-            self._records = []
-            self._mtime_ns = None
-            self._size = None
+        with self._lock:
+            stamp = self._stamp()
+            if stamp is None:
+                self._records = []
+                self._mtime_ns = None
+                self._size = None
+                self._loaded = True
+                return
+            if not force and self._loaded and stamp == (self._mtime_ns, self._size):
+                return
+            try:
+                payload = json.loads(self.path.read_text(encoding='utf-8'))
+                raw_records = payload.get('principals') if isinstance(payload, dict) else None
+                if not isinstance(raw_records, list):
+                    raw_records = []
+            except (OSError, ValueError) as exc:
+                # 读坏了不能让所有请求 500：保留上一次成功读到的表（没有则空表），
+                # 并明确记 warning —— 静默当成空表会表现成"所有人都被踢出去"。
+                log.warning(f'[Principal] {self.path} 无法解析，沿用上一次成功读取的结果: {exc}')
+                self._loaded = True
+                return
+            records = [r for r in (_record_from_dict(item) for item in raw_records) if r is not None]
+            if len(records) != len(raw_records):
+                log.warning(f'[Principal] {self.path} 中有 {len(raw_records) - len(records)} '
+                            f'条记录形状非法，已忽略')
+            self._records = records
+            self._mtime_ns, self._size = stamp
             self._loaded = True
-            return
-        if not force and self._loaded and stamp == (self._mtime_ns, self._size):
-            return
-        try:
-            payload = json.loads(self.path.read_text(encoding='utf-8'))
-            raw_records = payload.get('principals') if isinstance(payload, dict) else None
-            if not isinstance(raw_records, list):
-                raw_records = []
-        except (OSError, ValueError) as exc:
-            # 读坏了不能让所有请求 500：保留上一次成功读到的表（没有则空表），
-            # 并明确记 warning —— 静默当成空表会表现成"所有人都被踢出去"。
-            log.warning(f'[Principal] {self.path} 无法解析，沿用上一次成功读取的结果: {exc}')
-            self._loaded = True
-            return
-        records = [r for r in (_record_from_dict(item) for item in raw_records) if r is not None]
-        if len(records) != len(raw_records):
-            log.warning(f'[Principal] {self.path} 中有 {len(raw_records) - len(records)} '
-                        f'条记录形状非法，已忽略')
-        self._records = records
-        self._mtime_ns, self._size = stamp
-        self._loaded = True
 
     def reload(self) -> None:
         """强制重读（用例与"改完立即生效"的入口用）。"""
         self._load(force=True)
 
     def records(self) -> List[PrincipalRecord]:
-        self._load()
-        return list(self._records)
+        with self._lock:
+            self._load()
+            return list(self._records)
 
     def contexts(self) -> List[PrincipalContext]:
         """对外可展示的主体列表（**不含凭据摘要**）。"""
@@ -367,46 +371,64 @@ class PrincipalStore:
         """
         if not token:
             return None
-        self._load()
         supplied = hash_secret(token)
-        for record in self._records:
-            if _secret_matches(supplied, record.secret_sha256):
-                return record.context()
+        with self._lock:
+            self._load()
+            for record in self._records:
+                if _secret_matches(supplied, record.secret_sha256):
+                    return record.context()
         return None
 
     def get(self, principal_id: str) -> Optional[PrincipalContext]:
-        self._load()
-        for record in self._records:
-            if record.id == principal_id:
-                return record.context()
+        with self._lock:
+            self._load()
+            for record in self._records:
+                if record.id == principal_id:
+                    return record.context()
         return None
 
     # ── 写入 ──────────────────────────────────────────────────────────────
 
     def _write(self, records: List[PrincipalRecord]) -> None:
-        """原子写：先写临时文件再 `os.replace`，与内核注册表同一套做法。
+        """原子写：先写 0o600 临时文件、`fsync` 再 `os.replace`，与内核注册表同一套做法。
 
         凭据表被写坏 = 所有主体都进不来，因此不做"直接覆盖整文件"。
         """
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {'principals': [r.to_dict() for r in records]}
-        tmp = self.path.with_suffix(self.path.suffix + '.tmp')
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + '\n',
-                       encoding='utf-8')
-        try:
-            os.chmod(tmp, stat.S_IRUSR | stat.S_IWUSR)
-        except OSError:
-            # Windows 上 chmod 语义受限（真正生效的是目录 ACL），不阻断写入
-            pass
-        os.replace(tmp, self.path)
-        self._records = list(records)
-        stamp = self._stamp()
-        if stamp is None:
-            self._mtime_ns = None
-            self._size = None
-        else:
-            self._mtime_ns, self._size = stamp
-        self._loaded = True
+        with self._lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {'principals': [r.to_dict() for r in records]}
+            fd, tmp_name = tempfile.mkstemp(
+                dir=str(self.path.parent),
+                prefix=f'.{self.path.name}.',
+                suffix='.tmp',
+            )
+            try:
+                with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+                    handle.write(json.dumps(payload, ensure_ascii=False, indent=2) + '\n')
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                for attempt in range(20):
+                    try:
+                        os.replace(tmp_name, self.path)
+                        break
+                    except PermissionError:
+                        if os.name != 'nt' or attempt == 19:
+                            raise
+                        time.sleep(0.002 * (attempt + 1))
+            except BaseException:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
+            self._records = list(records)
+            stamp = self._stamp()
+            if stamp is None:
+                self._mtime_ns = None
+                self._size = None
+            else:
+                self._mtime_ns, self._size = stamp
+            self._loaded = True
 
     def add(self, principal_id: str, token: str, role: str = ROLE_MEMBER,
             name: str = '', source: str = SOURCE_ENROLLED,
@@ -420,24 +442,26 @@ class PrincipalStore:
         normalized_role = str(role or ROLE_MEMBER).strip().lower()
         if normalized_role not in ROLES:
             raise ValueError(f'未知角色 {role!r}（可选：{", ".join(ROLES)}）')
-        self._load()
-        record = PrincipalRecord(id=identifier, name=name or identifier,
-                                 role=normalized_role, source=source,
-                                 secret_sha256=hash_secret(token),
-                                 created_at=int(time.time()), public_key=public_key)
-        records = [r for r in self._records if r.id != identifier]
-        records.append(record)
-        self._write(records)
-        return record.context()
+        with self._lock:
+            self._load()
+            record = PrincipalRecord(id=identifier, name=name or identifier,
+                                     role=normalized_role, source=source,
+                                     secret_sha256=hash_secret(token),
+                                     created_at=int(time.time()), public_key=public_key)
+            records = [r for r in self._records if r.id != identifier]
+            records.append(record)
+            self._write(records)
+            return record.context()
 
     def remove(self, principal_id: str) -> bool:
         """移除一个主体。返回是否确有删除（不存在的 id 返回 False）。"""
-        self._load()
-        records = [r for r in self._records if r.id != principal_id]
-        if len(records) == len(self._records):
-            return False
-        self._write(records)
-        return True
+        with self._lock:
+            self._load()
+            records = [r for r in self._records if r.id != principal_id]
+            if len(records) == len(self._records):
+                return False
+            self._write(records)
+            return True
 
     # ── 自举 ──────────────────────────────────────────────────────────────
 
@@ -449,12 +473,13 @@ class PrincipalStore:
         """
         if not self._bootstrap_token:
             return None
-        self._load()
-        if self._records:
-            return None
-        log.info('[Principal] 凭据表为空，把既有访问令牌登记为本机 owner 主体')
-        return self.add('owner', self._bootstrap_token, role=ROLE_OWNER,
-                        name='本机', source=SOURCE_AUTH_TOKEN)
+        with self._lock:
+            self._load()
+            if self._records:
+                return None
+            log.info('[Principal] 凭据表为空，把既有访问令牌登记为本机 owner 主体')
+            return self.add('owner', self._bootstrap_token, role=ROLE_OWNER,
+                            name='本机', source=SOURCE_AUTH_TOKEN)
 
 
 def principals_file(config_dir: Path) -> Path:

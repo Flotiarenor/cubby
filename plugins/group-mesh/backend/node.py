@@ -16,6 +16,7 @@ import threading
 import time
 from typing import Any, Dict, Optional, Tuple
 
+from shell.backend.json_cache import write_json
 from shell.backend.ports import SettingsPort
 from shell.groupmesh import registry as registry_mod
 from shell.groupmesh.node import serve
@@ -218,8 +219,8 @@ class Node:
                 state['endpoints'] = [[a, p] for a, p in endpoints]
                 # 记下共享清单，`refresh_own` 才能发现"共享项变了要重发"。
                 state['shares'] = shares
-                state_file.write_text(json.dumps(state, ensure_ascii=False, indent=2) + '\n',
-                                      encoding='utf-8')
+                if not write_json(state_file, state, indent=2, create_parent=True):
+                    raise OSError(f'写入状态文件失败: {state_file}')
             log.info(f'[group-mesh] 已发布注册记录 seq={seq}，端点 {endpoints}，共享项 {shares}')
             # 注册记录变了：唤醒后台同步，把它 push 给对端。
             self._pulse.request(registry_dirty=True)

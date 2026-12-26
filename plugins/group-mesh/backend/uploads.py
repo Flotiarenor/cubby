@@ -20,6 +20,8 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
+from shell.backend.json_cache import write_json
+
 log = logging.getLogger(__name__)
 
 #: 任务表里保留多少个**已结束**的任务。界面要能看到最后一次的结果（成功/失败原因），
@@ -90,9 +92,8 @@ class UploadQueue:
         snapshot = {task_id: self.view(task)
                     for task_id, task in self.tasks.items()}
         try:
-            self._storage.root.mkdir(parents=True, exist_ok=True)
-            self.task_file().write_text(
-                json.dumps(snapshot, ensure_ascii=False, indent=2), encoding='utf-8')
+            if not write_json(self.task_file(), snapshot, indent=2, create_parent=True):
+                log.warning(f'[group-mesh] 上传任务表写盘失败: {self.task_file()}')
         except OSError as e:
             log.warning(f'[group-mesh] 上传任务表写盘失败: {e}')
 
@@ -239,9 +240,8 @@ class UploadQueue:
 
     def _write_records(self, records: Dict[str, Any]) -> None:
         try:
-            self._storage.root.mkdir(parents=True, exist_ok=True)
-            self.record_file().write_text(
-                json.dumps(records, ensure_ascii=False, indent=2), encoding='utf-8')
+            if not write_json(self.record_file(), records, indent=2, create_parent=True):
+                log.warning(f'[group-mesh] 续传记录写盘失败: {self.record_file()}')
         except OSError as e:
             log.warning(f'[group-mesh] 续传记录写盘失败: {e}')
 

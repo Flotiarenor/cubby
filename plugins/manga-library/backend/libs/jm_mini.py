@@ -444,16 +444,16 @@ def save_image(raw: bytes, save_path: Path, *, scramble_id: Any, photo_id: Any,
     （保留已有目标权限、新文件按 umask）。库不可用、解码/重排失败或写盘失败都向上抛，
     不回落 Pillow，也不留下半截目标或临时文件。
     """
+    from shell.backend.atomic_write import atomic_write_bytes
     save_path.parent.mkdir(parents=True, exist_ok=True)
     if source_name.lower().endswith('.gif'):
-        save_path.write_bytes(raw)
+        atomic_write_bytes(save_path, raw)
         return
 
     stem = Path(source_name).stem
     num = segmentation_num(scramble_id, photo_id, stem)
     try:
         from shell.backend import image_native
-        from shell.backend.atomic_write import atomic_write_bytes
     except ImportError as exc:  # pragma: no cover - 随包始终存在
         raise RuntimeError('进程内 Rust 图像库不可用，无法重排漫画图片') from exc
     converted = image_native.reorder_strips(raw, num, quality=75)

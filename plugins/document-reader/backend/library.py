@@ -25,6 +25,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
+from shell.backend.json_cache import write_json
+
 log = logging.getLogger(__name__)
 
 
@@ -84,13 +86,12 @@ class Library:
 
     def save_cache(self) -> None:
         try:
-            with open(self._roots.cache_path(self._names.cache_file), 'w', encoding='utf-8') as handle:
-                json.dump({
-                    'parser_version': self._names.cache_version,
-                    'documents': self._document_cache,
-                    'chapters': self._chapter_cache,
-                    'offsets': self._offset_cache,
-                }, handle, ensure_ascii=False, indent=2)
+            write_json(self._roots.cache_path(self._names.cache_file), {
+                'parser_version': self._names.cache_version,
+                'documents': self._document_cache,
+                'chapters': self._chapter_cache,
+                'offsets': self._offset_cache,
+            }, indent=2, create_parent=True)
         except Exception:
             pass
 
@@ -112,9 +113,8 @@ class Library:
     def save_progress(self, progress: Dict[str, Any]) -> None:
         self._progress_cache = progress
         try:
-            with open(self._roots.cache_path(self._names.progress_file), 'w',
-                      encoding='utf-8') as handle:
-                json.dump(progress, handle, ensure_ascii=False, indent=2)
+            write_json(self._roots.cache_path(self._names.progress_file),
+                       progress, indent=2, create_parent=True)
         except Exception:
             pass
 

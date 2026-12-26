@@ -21,13 +21,14 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping
 
+from shell.backend.atomic_write import atomic_write_bytes
+from shell.backend.json_cache import write_json
 from shell.backend.ports import SettingsPort
 
 log = logging.getLogger(__name__)
@@ -222,11 +223,14 @@ class TtsService:
             log.warning(f'[{self._plugin_name}] 朗读缓存路径越界，已放弃写入: {prefix!r}')
             return {'error': '缓存路径越界，已放弃写入'}
         try:
-            with open(path, 'wb') as handle:
-                handle.write(result['audio'])
-            with open(meta_path, 'w', encoding='utf-8') as handle:
-                json.dump({'engine': result['engine'], 'marks': result['marks']},
-                          handle, ensure_ascii=False)
+            atomic_write_bytes(path, result['audio'])
+            if not write_json(
+                meta_path,
+                {'engine': result['engine'], 'marks': result['marks']},
+                indent=None,
+                create_parent=True,
+            ):
+                raise OSError(f'写入朗读元数据失败: {meta_path}')
         except OSError as e:
             log.warning(f'[{self._plugin_name}] 朗读音频落盘失败: {e}')
             return {'error': f'音频写入失败: {e}'}

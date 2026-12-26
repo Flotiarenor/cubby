@@ -11,6 +11,7 @@ import os
 import platform
 import runpy
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -78,7 +79,23 @@ def _write_initial_config(home: Path, port: int) -> None:
         "server": {"host": "127.0.0.1", "port": port, "trusted_hosts": []},
         "directories": {"data_root": str((home / "data").resolve())},
     }
-    target.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(config_dir),
+        prefix=f".{target.name}.",
+        suffix=".tmp",
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, target)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def _run_external_backend(workspace: Path, entry: Path) -> None:
@@ -111,7 +128,7 @@ def start_backend(
         return json.dumps({"state": "failed", "url": "", "error": f"缺少入口: {entry}"}, ensure_ascii=False)
 
     with _backend_lock:
-        if _backend["state"] == "starting":
+        if _backend["state"] in ("starting", "ready"):
             return json.dumps(_backend, ensure_ascii=False)
         home_path.mkdir(parents=True, exist_ok=True)
         _write_initial_config(home_path, port)
@@ -138,7 +155,7 @@ def start_backend(
     while time.monotonic() < deadline:
         with _backend_lock:
             snapshot = dict(_backend)
-        if snapshot["state"] == "failed":
+        if snapshot["state"] in ("failed", "stopped"):
             return json.dumps(snapshot, ensure_ascii=False)
         try:
             with urllib.request.urlopen(url + "health", timeout=1) as response:
@@ -150,7 +167,8 @@ def start_backend(
         except Exception:
             pass
         time.sleep(0.25)
-    snapshot = dict(_backend)
+    with _backend_lock:
+        snapshot = dict(_backend)
     snapshot.update(state="timeout", error=snapshot["error"] or f"等待 {url}health 超过 {timeout:g} 秒")
     return json.dumps(snapshot, ensure_ascii=False)
 
