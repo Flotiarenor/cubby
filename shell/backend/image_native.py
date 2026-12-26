@@ -29,6 +29,7 @@ Android 由 Chaquopy 进程内加载 APK 的 ``libcubby_image.so``；桌面开�
 from __future__ import annotations
 
 import ctypes
+import math
 import os
 import sys
 import threading
@@ -191,8 +192,9 @@ def _default_library_candidates() -> list[str]:
             add_path(root / rel)
         add_dir(root)
 
-    target_release = Path(__file__).resolve().parents[2] / "native" / "target" / "release"
-    add_dir(target_release)
+    if not getattr(sys, "frozen", False):
+        target_release = Path(__file__).resolve().parents[2] / "native" / "target" / "release"
+        add_dir(target_release)
     # 最后交给动态加载器按库名搜索（Android dlopen / Linux LD_LIBRARY_PATH / PATH）。
     for name in names:
         if name not in candidates:
@@ -357,35 +359,64 @@ def _check(code: int, operation: str) -> None:
         raise NativeImageError(operation, int(code))
 
 
-class Cancel:
-    """取消句柄：``trigger`` 可从其他线程并发调用，``close`` 幂等。
+def _checked_int(value: Any, low: int, high: int, operation: str) -> int:
+    """在传给 ctypes 前显式校验整数范围，防止静默截断或回绕。"""
+    if isinstance(value, bool):
+        raise NativeImageError(operation, 7)
+    try:
+        number = int(value)
+    except (TypeError, ValueError) as exc:
+        raise NativeImageError(operation, 7) from exc
+    if number < low or number > high:
+        raise NativeImageError(operation, 7)
+    return number
 
-    调用方必须等所有使用该句柄的适配层调用返回后再 ``close``；不得与 ``close`` 并发
-    ``trigger`` 或调用，也不得在 ``close`` 后复用该对象。适配层各函数绝不提前释放传入的
-    句柄，而是把调用同步返回后才交还控制权。
+
+class Cancel:
+    """取消句柄：``trigger`` 与 ``close`` 由内部锁保护，``close`` 幂等且可安全兜底释放。
+
+    调用方仍应等所有使用该句柄的适配层调用返回后再 ``close``，且不得在 ``close`` 后复用该对象。
+    适配层各函数绝不提前释放传入的句柄，而是把调用同步返回后才交还控制权。
     """
 
     def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._library: Optional[_Library] = None
+        self._handle: Optional[int] = None
         library = _require_library()
-        self._library: Optional[_Library] = library
-        self._handle: Optional[int] = library.cdll.cubby_image_cancel_create()
-        if not self._handle:
-            self._library = None
+        handle = library.cdll.cubby_image_cancel_create()
+        if not handle:
             raise NativeImageUnavailable("cubby_image 取消句柄创建失败")
+        self._library = library
+        self._handle = handle
 
     def trigger(self) -> None:
-        if self._handle and self._library is not None:
-            self._library.cdll.cubby_image_cancel_trigger(self._handle)
+        with self._lock:
+            if self._handle and self._library is not None:
+                self._library.cdll.cubby_image_cancel_trigger(self._handle)
 
     def close(self) -> None:
-        if self._handle and self._library is not None:
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            return
+        with lock:
             handle = self._handle
+            library = self._library
             self._handle = None
-            self._library.cdll.cubby_image_cancel_free(handle)
+            self._library = None
+        if handle and library is not None:
+            library.cdll.cubby_image_cancel_free(handle)
 
     @property
     def closed(self) -> bool:
-        return self._handle is None
+        with self._lock:
+            return self._handle is None
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
 
     def __enter__(self) -> "Cancel":
         return self
@@ -401,9 +432,10 @@ def _cancel_arg(cancel: CancelLike, library: _Library) -> Any:
     if cancel is None:
         return None
     if isinstance(cancel, Cancel):
-        if cancel._library is not library or not cancel._handle:
-            raise NativeImageError("cancel", 7)
-        return cancel._handle
+        with cancel._lock:
+            if cancel._library is not library or not cancel._handle:
+                raise NativeImageError("cancel", 7)
+            return cancel._handle
     if isinstance(cancel, ctypes.c_void_p):
         return cancel
     raise TypeError("cancel 必须是 image_native.Cancel、ctypes.c_void_p 或 None")
@@ -459,20 +491,22 @@ def thumbnail(
     max_decode_pixels: Optional[int] = None,
 ) -> NativeImage:
     library = _require_library()
+    mw = _checked_int(max_width, 1, 4096, "thumbnail")
+    mh = _checked_int(max_height, 1, 4096, "thumbnail")
+    q = _checked_int(quality, 1, 100, "thumbnail")
     limits: Optional[CubbyImageLimits] = None
     limits_ptr: Any = None
     if max_decode_pixels is not None:
-        if int(max_decode_pixels) <= 0:
-            raise NativeImageError("thumbnail", 7)
+        requested_pixels = _checked_int(max_decode_pixels, 1, 0xFFFFFFFFFFFFFFFF, "thumbnail")
         limits = CubbyImageLimits()
         _check(library.cdll.cubby_image_default_limits(ctypes.byref(limits)), "default_limits")
         # 只作为下限放宽：桌面默认 100M 不被降到 64M，Android 默认 40M 提升到至少 64M。
-        limits.max_decode_pixels = max(int(limits.max_decode_pixels), int(max_decode_pixels))
+        limits.max_decode_pixels = max(int(limits.max_decode_pixels), requested_pixels)
         limits_ptr = ctypes.byref(limits)
     return _call_buffer(
         library, "thumbnail",
         lambda out: library.cdll.cubby_image_thumbnail(
-            _path_bytes(path), int(max_width), int(max_height), int(quality),
+            _path_bytes(path), mw, mh, q,
             limits_ptr, _cancel_arg(cancel, library), out,
         ),
     )
@@ -516,6 +550,15 @@ def ugoira_to_webp(
     library = _require_library()
     if len(frame_paths) != len(delays_ms) or not frame_paths:
         raise ValueError("帧路径与时长必须非空且等长")
+    if isinstance(quality, bool):
+        raise NativeImageError("ugoira_to_webp", 7)
+    try:
+        q = float(quality)
+    except (TypeError, ValueError) as exc:
+        raise NativeImageError("ugoira_to_webp", 7) from exc
+    if not math.isfinite(q) or q < 0.0 or q > 100.0:
+        raise NativeImageError("ugoira_to_webp", 7)
+    lc = _checked_int(loop_count, 0, 65535, "ugoira_to_webp")
     encoded = [_path_bytes(path) for path in frame_paths]
     pointers = (ctypes.c_char_p * len(encoded))(*encoded)
     delays = (ctypes.c_uint32 * len(delays_ms))(
@@ -525,7 +568,7 @@ def ugoira_to_webp(
     return _call_buffer(
         library, "ugoira_to_webp",
         lambda out: library.cdll.cubby_image_ugoira_to_webp(
-            pointers, len(encoded), delays, float(quality), int(loop_count),
+            pointers, len(encoded), delays, q, lc,
             None, cancel_arg, out,
         ),
     )
@@ -538,6 +581,8 @@ def reorder_strips(
     library = _require_library()
     if not isinstance(data, (bytes, bytearray, memoryview)):
         raise TypeError("data 必须是类字节对象")
+    seg = _checked_int(segments, 0, 256, "reorder_strips")
+    q = _checked_int(quality, 1, 100, "reorder_strips")
     raw = bytes(data)
     source = (ctypes.c_uint8 * len(raw)).from_buffer_copy(raw) if raw else None
     cancel_arg = _cancel_arg(cancel, library)
@@ -545,7 +590,7 @@ def reorder_strips(
         library, "reorder_strips",
         lambda out: library.cdll.cubby_image_reorder_strips(
             ctypes.cast(source, ctypes.POINTER(ctypes.c_uint8)) if source is not None else None,
-            len(raw), int(segments), int(quality), None, cancel_arg, out,
+            len(raw), seg, q, None, cancel_arg, out,
         ),
     )
 

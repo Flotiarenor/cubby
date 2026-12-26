@@ -1036,6 +1036,7 @@ class KernelProcess:
         job: int | None = None
         pendings: list[_Pending] = []
         failure: KernelError | None = None
+        pre_hello = False
         with self._lock:
             if self._process is not proc:
                 return
@@ -1053,21 +1054,30 @@ class KernelProcess:
                     self._last_error = message
                 self._clear_hello_locked()
                 self._hello_event.set()
-                _close_job(job)
-                return
-            self._clear_hello_locked()
-            if self._closing or self._closed:
-                if not self._closed:
-                    self._state = 'closing'
-                    self._reason = 'closing'
-                pendings = list(self._pending.values())
-                self._pending.clear()
-                failure = KernelUnavailableError('closing', '原生内核正在关闭')
+                pre_hello = True
             else:
-                self._state = 'stopped'
-                self._reason = 'crashed'
-                pendings = list(self._pending.values())
-                self._pending.clear()
+                self._clear_hello_locked()
+                if self._closing or self._closed:
+                    if not self._closed:
+                        self._state = 'closing'
+                        self._reason = 'closing'
+                    pendings = list(self._pending.values())
+                    self._pending.clear()
+                    failure = KernelUnavailableError('closing', '原生内核正在关闭')
+                else:
+                    self._state = 'stopped'
+                    self._reason = 'crashed'
+                    pendings = list(self._pending.values())
+                    self._pending.clear()
+        if pre_hello:
+            _close_job(job)
+            try:
+                proc.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                _kill_process(proc, None)
+            else:
+                _close_pipes(proc)
+            return
         try:
             exit_code = proc.wait(timeout=1.0)
         except subprocess.TimeoutExpired:
@@ -1173,7 +1183,7 @@ class KernelProcess:
             raise KernelRequestError('crashed', message) from exc
         remaining = deadline - self._clock()
         if remaining <= 0 or not pending.event.wait(remaining):
-            self._handle_request_timeout(req_id, pending, method)
+            self._handle_request_timeout(proc, req_id, pending, method)
             raise KernelTimeout('timeout', f'请求 {method} 超时')
         with self._lock:
             self._pending.pop(req_id, None)
@@ -1217,19 +1227,25 @@ class KernelProcess:
             self._pending.pop(req_id, None)
         return True
 
-    def _handle_request_timeout(self, req_id: int, pending: _Pending, method: str) -> None:
+    def _handle_request_timeout(
+        self, proc: subprocess.Popen[bytes], req_id: int, pending: _Pending, method: str,
+    ) -> None:
         self._note_request_timeout(method)
         if pending.event.is_set():
             with self._lock:
                 self._pending.pop(req_id, None)
             return
-        # 2.3：先发 cancel（独立 2 秒超时），等目标 cancelled 或宽限 2 秒。
+        with self._lock:
+            if self._process is not proc:
+                self._pending.pop(req_id, None)
+                return
+        # 先发 cancel（独立 2 秒超时），等目标 cancelled 或宽限 2 秒；绑定原始进程避免误杀重启后的新进程。
         cancel_ok = self._send_control_request('cancel', {'id': req_id}, CANCEL_TIMEOUT)
         if not cancel_ok:
             with self._lock:
                 self._pending.pop(req_id, None)
             self._handle_process_failure(
-                self._current_process(), f'请求 {method} 超时且 cancel 无响应', None)
+                proc, f'请求 {method} 超时且 cancel 无响应', None)
             return
         grace_deadline = self._clock() + CANCEL_GRACE
         remaining = grace_deadline - self._clock()
@@ -1238,7 +1254,7 @@ class KernelProcess:
             self._pending.pop(req_id, None)
         if not responded:
             self._handle_process_failure(
-                self._current_process(), f'请求 {method} 超时且取消宽限内无响应', None)
+                proc, f'请求 {method} 超时且取消宽限内无响应', None)
 
     def _current_process(self) -> subprocess.Popen[bytes] | None:
         with self._lock:

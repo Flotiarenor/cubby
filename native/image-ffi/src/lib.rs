@@ -152,6 +152,34 @@ fn map_image_error(error: ImageError) -> i32 {
     }
 }
 
+#[cfg(windows)]
+fn normalize_windows_path(text: &str) -> Result<PathBuf, i32> {
+    if text == r"\\." || text.starts_with(r"\\.\") {
+        return Err(CUBBY_IMAGE_ERR_INVALID_ARGUMENT);
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        let normal = rest.starts_with(r"UNC\") || {
+            let bytes = rest.as_bytes();
+            bytes.len() >= 3
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+                && (bytes[2] == b'\\' || bytes[2] == b'/')
+        };
+        if !normal {
+            return Err(CUBBY_IMAGE_ERR_INVALID_ARGUMENT);
+        }
+        return Ok(PathBuf::from(text));
+    }
+    let normalized = text.replace('/', "\\");
+    if normalized.len() > 260 {
+        if let Some(rest) = normalized.strip_prefix(r"\\") {
+            return Ok(PathBuf::from(format!(r"\\?\UNC\{rest}")));
+        }
+        return Ok(PathBuf::from(format!(r"\\?\{normalized}")));
+    }
+    Ok(PathBuf::from(text))
+}
+
 fn path_from_c(ptr: *const c_char) -> Result<PathBuf, i32> {
     if ptr.is_null() {
         return Err(CUBBY_IMAGE_ERR_INVALID_ARGUMENT);
@@ -165,7 +193,14 @@ fn path_from_c(ptr: *const c_char) -> Result<PathBuf, i32> {
     if !path.is_absolute() {
         return Err(CUBBY_IMAGE_ERR_INVALID_ARGUMENT);
     }
-    Ok(path)
+    #[cfg(windows)]
+    {
+        normalize_windows_path(text)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(path)
+    }
 }
 
 fn validate_extension(path: &Path, allowed: &[&str]) -> Result<(), i32> {
@@ -781,5 +816,46 @@ pub unsafe extern "C" fn cubby_image_reorder_strips(
         }
         Ok(Err(code)) => code,
         Err(_) => CUBBY_IMAGE_ERR_INTERNAL,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::CString;
+
+    #[cfg(windows)]
+    #[test]
+    fn path_from_c_rejects_windows_device_namespaces_and_normalizes_long_paths() {
+        for bad in [
+            r"\\.\pipe\cubby",
+            r"\\.\PhysicalDrive0",
+            r"\\?\GLOBALROOT\Device\Harddisk0",
+            r"\\?\pipe\cubby",
+        ] {
+            let cstr = CString::new(bad).unwrap();
+            assert_eq!(
+                path_from_c(cstr.as_ptr()),
+                Err(CUBBY_IMAGE_ERR_INVALID_ARGUMENT),
+                "bad path {bad:?}"
+            );
+        }
+        let short = CString::new(r"C:\images\sample.png").unwrap();
+        assert_eq!(
+            path_from_c(short.as_ptr()).unwrap(),
+            PathBuf::from(r"C:\images\sample.png")
+        );
+        let long_raw = format!(r"C:\{}\sample.png", "a".repeat(260));
+        let long_c = CString::new(long_raw.as_str()).unwrap();
+        assert_eq!(
+            path_from_c(long_c.as_ptr()).unwrap(),
+            PathBuf::from(format!(r"\\?\{long_raw}"))
+        );
+        let long_unc = format!(r"\\server\share\{}\sample.png", "b".repeat(260));
+        let long_unc_c = CString::new(long_unc.as_str()).unwrap();
+        assert_eq!(
+            path_from_c(long_unc_c.as_ptr()).unwrap(),
+            PathBuf::from(format!(r"\\?\UNC\{}", &long_unc[2..]))
+        );
     }
 }

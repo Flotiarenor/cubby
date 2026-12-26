@@ -47,6 +47,9 @@ pub const MAX_SOURCE_FILE_BYTES: u64 = 512 * 1024 * 1024;
 /// 缩略图包围盒单边允许的最大值（与桌面协议 1–4096 对齐）。
 pub const MAX_THUMBNAIL_DIMENSION: u32 = 4096;
 
+/// `ImageLimits::validate` 允许的单边像素绝对上限，防止极端值在下游尺寸计算中溢出。
+pub const MAX_VALID_IMAGE_SIDE: u32 = 131_072;
+
 /// 条带重排允许的最大分割数（漫画站点实际最多 20，留出余量）。
 pub const MAX_REORDER_SEGMENTS: u32 = 256;
 
@@ -113,7 +116,7 @@ impl ImageLimits {
         }
     }
 
-    /// 校验上限本身是否有效（全部字段必须非零）。
+    /// 校验上限本身是否有效（全部字段必须非零且单边不超过绝对上限）。
     pub fn validate(&self) -> ImageResult<()> {
         if self.max_side == 0
             || self.max_decode_pixels == 0
@@ -128,6 +131,12 @@ impl ImageLimits {
             return Err(ImageError::InvalidArgument(
                 "limits fields must all be greater than zero".to_string(),
             ));
+        }
+        if self.max_side > MAX_VALID_IMAGE_SIDE {
+            return Err(ImageError::InvalidArgument(format!(
+                "limits max_side {} exceeds maximum {}",
+                self.max_side, MAX_VALID_IMAGE_SIDE
+            )));
         }
         Ok(())
     }
@@ -279,5 +288,21 @@ mod tests {
             .validate()
             .is_err()
         );
+        assert!(
+            ImageLimits {
+                max_side: MAX_VALID_IMAGE_SIDE,
+                ..ImageLimits::DESKTOP
+            }
+            .validate()
+            .is_ok()
+        );
+        assert!(matches!(
+            ImageLimits {
+                max_side: MAX_VALID_IMAGE_SIDE + 1,
+                ..ImageLimits::DESKTOP
+            }
+            .validate(),
+            Err(ImageError::InvalidArgument(_))
+        ));
     }
 }

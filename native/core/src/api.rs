@@ -26,7 +26,7 @@ use crate::limits::{
     MIN_IMAGE_THUMBNAIL_QUALITY,
 };
 use crate::parsers::{self, AudioProbe, VideoProbe, extension_of};
-use crate::path_guard::{OpenedFile, open_media};
+use crate::path_guard::{OpenedFile, open_media, open_path_for};
 use crate::protocol::{Request, Response};
 
 /// 由协议循环直接处理、不进入本模块的进程级方法。
@@ -339,8 +339,9 @@ fn handle_image_thumbnail(params: &Value, cancel: &CancelToken) -> KernelResult<
         let cancel = cancel.clone();
         Arc::new(move || cancel.is_cancelled())
     };
+    let open_path = open_path_for(path);
     let (data, mime, width, height) = cubby_image::thumbnail_with_dimensions_in_box_cancellable(
-        Path::new(path),
+        &open_path,
         max_width,
         max_height,
         quality,

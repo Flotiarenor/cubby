@@ -21,7 +21,7 @@
 //! `cancelled`；尺寸超过像素上限返回 `too_large`。子进程与临时文件都不存在，也没有清理
 //! 残留风险。
 //!
-//! 能力探测：两个库都要能 `dlopen`、全部符号都能 `dlsym` 到、`gst_init` 成功、核心元素
+//! 能力探测：两个库都要能 `dlopen`、全部符号都能 `dlsym` 到、`gst_init_check` 成功、核心元素
 //! （`playbin`、`decodebin`、`videoconvert`、`appsink`、`fakesink`）都存在，否则整个解码器
 //! 不可用；容器按对应解复用器工厂是否存在逐个声明（`qtdemux` → mp4/mov，`matroskademux`
 //! → mkv/webm，`avidemux` → avi，`flvdemux` → flv，`asfdemux` → wmv）。缺解码器插件不在
@@ -85,7 +85,8 @@ const PREROLL_SLICE: Duration = Duration::from_millis(200);
 /// GStreamer 1.x C API 的函数表；全部来自 `dlsym`，因此没有链接期依赖。
 #[derive(Clone, Copy)]
 struct Api {
-    gst_init: unsafe extern "C" fn(*mut c_int, *mut *mut *mut c_char),
+    gst_init_check:
+        unsafe extern "C" fn(*mut c_int, *mut *mut *mut c_char, *mut *mut c_void) -> c_int,
     gst_element_factory_make: unsafe extern "C" fn(*const c_char, *const c_char) -> *mut c_void,
     gst_parse_bin_from_description:
         unsafe extern "C" fn(*const c_char, c_int, *mut *mut c_void) -> *mut c_void,
@@ -117,7 +118,7 @@ impl Api {
     unsafe fn load(core: &Library, app: &Library, gobject: &Library) -> Option<Self> {
         // SAFETY: 符号名与签名来自 GStreamer 1.x / GLib 的公开 C API；缺失符号直接判不可用。
         Some(Self {
-            gst_init: unsafe { core.symbol("gst_init")? },
+            gst_init_check: unsafe { core.symbol("gst_init_check")? },
             gst_element_factory_make: unsafe { core.symbol("gst_element_factory_make")? },
             gst_parse_bin_from_description: unsafe {
                 core.symbol("gst_parse_bin_from_description")?
@@ -343,7 +344,7 @@ impl Drop for Pipeline<'_> {
     }
 }
 
-/// 探测 GStreamer：库、符号、`gst_init`、核心元素与容器解复用器都要齐。
+/// 探测 GStreamer：库、符号、`gst_init_check`、核心元素与容器解复用器都要齐。
 pub(crate) fn probe() -> Option<Runtime> {
     let core = Library::open("libgstreamer-1.0.so.0")?;
     let app = Library::open("libgstapp-1.0.so.0")?;
@@ -351,10 +352,13 @@ pub(crate) fn probe() -> Option<Runtime> {
     // SAFETY: 三个句柄分别按 soname 打开；函数表签名与 GStreamer 1.x / GLib 一致。
     let api = unsafe { Api::load(&core, &app, &gobject) }?;
     // 句柄在函数返回时按值丢弃，但 Library 没有 Drop、本文件也不调用 dlclose：三个库保持
-    // 加载到进程退出（gst_init 之后不能再卸载 GStreamer）。
-    // SAFETY: gst_init 允许两个参数都为 NULL；它可重复调用（幂等），只需在首次 GStreamer
-    // 调用之前执行。
-    unsafe { (api.gst_init)(null_mut(), null_mut()) };
+    // 加载到进程退出（GStreamer 初始化后不能再卸载）。
+    // SAFETY: gst_init_check 允许三个参数都为 NULL；它可重复调用（幂等），初始化失败返回
+    // 0（FALSE）而不是中止进程，从而让 sidecar 在无视频解码时保持存活。
+    let initialized = unsafe { (api.gst_init_check)(null_mut(), null_mut(), null_mut()) };
+    if initialized == 0 {
+        return None;
+    }
     for element in CORE_ELEMENTS {
         if !factory_exists(&api, element) {
             return None;

@@ -63,6 +63,16 @@ fn png_encode_error(error: png::EncodingError) -> ImageError {
     }
 }
 
+fn png_decoder_memory_limit(limits: &ImageLimits) -> usize {
+    usize::try_from(
+        limits
+            .max_decode_pixels
+            .saturating_mul(8)
+            .saturating_add(32 * 1024 * 1024),
+    )
+    .unwrap_or(usize::MAX)
+}
+
 fn decode_png(
     path: &Path,
     cancel: Option<&CancelCallback>,
@@ -70,8 +80,12 @@ fn decode_png(
 ) -> ImageResult<DecodedPng> {
     check_cancel(cancel)?;
     let file = File::open(path)?;
-    let mut decoder =
-        png::Decoder::new_with_limits(BufReader::new(file), png::Limits { bytes: usize::MAX });
+    let mut decoder = png::Decoder::new_with_limits(
+        BufReader::new(file),
+        png::Limits {
+            bytes: png_decoder_memory_limit(limits),
+        },
+    );
     // 调色板必须保留原始索引与位深，除 IHDR 外不展开；其余类型只做 EXPAND：低 bit-depth
     // 扩展到 8-bit、tRNS 展开为 alpha。不能用 ALPHA，它会给本无 alpha 的 RGB 图强制加
     // alpha 通道，使 4000×3000 解码多搬 12MB/像素缓冲区。
@@ -97,11 +111,12 @@ fn decode_png(
         .ok_or_else(|| ImageError::Decode("png output buffer size overflow".to_string()))?;
     let mut data = vec![0u8; buffer_size];
     let frame = reader.next_frame(&mut data).map_err(png_decode_error)?;
+    limits.check_dimensions(frame.width, frame.height)?;
     data.truncate(frame.buffer_size());
     check_cancel(cancel)?;
     Ok(DecodedPng {
-        width,
-        height,
+        width: frame.width,
+        height: frame.height,
         source_color,
         palette,
         trns,
@@ -123,19 +138,31 @@ fn unpack_indexed(data: &[u8], width: u32, height: u32, depth: BitDepth) -> Imag
             )));
         }
     };
-    let row_bytes = (width as usize * bits).div_ceil(8);
-    let expected = row_bytes * height as usize;
+    let width_usize = usize::try_from(width)
+        .map_err(|_| ImageError::Decode("indexed png width overflow".to_string()))?;
+    let height_usize = usize::try_from(height)
+        .map_err(|_| ImageError::Decode("indexed png height overflow".to_string()))?;
+    let row_bits = width_usize
+        .checked_mul(bits)
+        .ok_or_else(|| ImageError::Decode("indexed png row size overflow".to_string()))?;
+    let row_bytes = row_bits.div_ceil(8);
+    let expected = row_bytes
+        .checked_mul(height_usize)
+        .ok_or_else(|| ImageError::Decode("indexed png buffer size overflow".to_string()))?;
     if data.len() != expected {
         return Err(ImageError::Decode(format!(
             "indexed png buffer is {} bytes, expected {expected}",
             data.len()
         )));
     }
+    let pixel_count = width_usize
+        .checked_mul(height_usize)
+        .ok_or_else(|| ImageError::Decode("indexed png pixel count overflow".to_string()))?;
     let per_byte = 8 / bits;
     let mask = ((1u16 << bits) - 1) as u8;
-    let mut indices = Vec::with_capacity(width as usize * height as usize);
+    let mut indices = Vec::with_capacity(pixel_count);
     for row in data.chunks_exact(row_bytes) {
-        for x in 0..width as usize {
+        for x in 0..width_usize {
             let byte = row[x / per_byte];
             let shift = 8 - bits * (x % per_byte + 1);
             indices.push((byte >> shift) & mask);
@@ -157,12 +184,31 @@ fn pack_indexed(indices: &[u8], width: u32, height: u32, depth: BitDepth) -> Ima
             )));
         }
     };
-    let row_bytes = (width as usize * bits).div_ceil(8);
-    let mut packed = vec![0u8; row_bytes * height as usize];
+    let width_usize = usize::try_from(width)
+        .map_err(|_| ImageError::Encode("indexed png width overflow".to_string()))?;
+    let height_usize = usize::try_from(height)
+        .map_err(|_| ImageError::Encode("indexed png height overflow".to_string()))?;
+    let pixel_count = width_usize
+        .checked_mul(height_usize)
+        .ok_or_else(|| ImageError::Encode("indexed png pixel count overflow".to_string()))?;
+    if indices.len() != pixel_count {
+        return Err(ImageError::Encode(format!(
+            "indexed png buffer is {} bytes, expected {pixel_count}",
+            indices.len()
+        )));
+    }
+    let row_bits = width_usize
+        .checked_mul(bits)
+        .ok_or_else(|| ImageError::Encode("indexed png row size overflow".to_string()))?;
+    let row_bytes = row_bits.div_ceil(8);
+    let packed_len = row_bytes
+        .checked_mul(height_usize)
+        .ok_or_else(|| ImageError::Encode("indexed png output buffer overflow".to_string()))?;
+    let mut packed = vec![0u8; packed_len];
     let per_byte = 8 / bits;
     let limit = 1u16 << bits;
-    for y in 0..height as usize {
-        let source = &indices[y * width as usize..(y + 1) * width as usize];
+    for y in 0..height_usize {
+        let source = &indices[y * width_usize..(y + 1) * width_usize];
         let target = &mut packed[y * row_bytes..(y + 1) * row_bytes];
         for (x, &index) in source.iter().enumerate() {
             if u16::from(index) >= limit {
@@ -270,7 +316,19 @@ fn resize_u16_owned(
     };
     let source_bytes = bytemuck::cast_slice::<u16, u8>(&source_native);
     let source_image = ImageRef::new(width, height, source_bytes, pixel_type)?;
-    let mut target_native = vec![0u16; target_width as usize * target_height as usize * channels];
+    let target_samples = usize::try_from(target_width)
+        .ok()
+        .and_then(|w| {
+            usize::try_from(target_height)
+                .ok()
+                .and_then(|h| w.checked_mul(h))
+        })
+        .and_then(|pixels| pixels.checked_mul(channels))
+        .ok_or_else(|| ImageError::Decode("u16 resize target buffer overflow".to_string()))?;
+    let target_byte_len = target_samples
+        .checked_mul(2)
+        .ok_or_else(|| ImageError::Decode("u16 resize output size overflow".to_string()))?;
+    let mut target_native = vec![0u16; target_samples];
     {
         let target_bytes = bytemuck::cast_slice_mut::<u16, u8>(&mut target_native);
         let mut target_image =
@@ -281,7 +339,7 @@ fn resize_u16_owned(
         resizer.resize(&source_image, &mut target_image, Some(&options))?;
     }
     check_cancel(cancel)?;
-    let mut out = Vec::with_capacity(target_native.len() * 2);
+    let mut out = Vec::with_capacity(target_byte_len);
     for value in target_native {
         out.extend_from_slice(&value.to_be_bytes());
     }
@@ -563,7 +621,14 @@ fn palette_thumbnail(
             decoded.out_color
         )));
     }
-    let pixel_count = decoded.width as usize * decoded.height as usize;
+    let pixel_count = usize::try_from(decoded.width)
+        .ok()
+        .and_then(|w| {
+            usize::try_from(decoded.height)
+                .ok()
+                .and_then(|h| w.checked_mul(h))
+        })
+        .ok_or_else(|| ImageError::Decode("indexed png pixel count overflow".to_string()))?;
     let source_indices: Cow<[u8]> = match decoded.out_depth {
         BitDepth::Eight => {
             if decoded.data.len() != pixel_count {
@@ -763,4 +828,27 @@ pub(crate) fn thumbnail_png(
     let encoded = encode_png_output(target_width, target_height, &payload, cancel)?;
     check_cancel(cancel)?;
     Ok((encoded, target_width, target_height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn png_decoder_memory_limit_is_bounded_by_limits() {
+        let desktop = png_decoder_memory_limit(&ImageLimits::DESKTOP);
+        assert_eq!(desktop, 100_000_000 * 8 + 32 * 1024 * 1024);
+        assert!(desktop < usize::MAX);
+        let tiny = png_decoder_memory_limit(&ImageLimits {
+            max_decode_pixels: 1024,
+            ..ImageLimits::DESKTOP
+        });
+        assert_eq!(tiny, 1024 * 8 + 32 * 1024 * 1024);
+    }
+
+    #[test]
+    fn unpack_and_pack_indexed_reject_mismatched_lengths() {
+        assert!(unpack_indexed(&[], 4, 4, BitDepth::Four).is_err());
+        assert!(pack_indexed(&[0, 1], 4, 4, BitDepth::Four).is_err());
+    }
 }

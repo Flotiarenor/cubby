@@ -859,6 +859,46 @@ class KernelProcessTests(_NativeKernelTestBase):
             time.sleep(0.05)
         self.assertFalse(_pid_alive(child_pid), f'父进程硬退出后内核 PID {child_pid} 仍存活')
 
+    def test_pre_hello_exit_reaps_process_and_closes_pipes(self) -> None:
+        process = KernelProcess(
+            argv=[sys.executable, '-c', 'import sys; sys.exit(1)'],
+            handshake_timeout=2.0,
+        )
+        self.addCleanup(process.close)
+        with self.assertRaises(KernelUnavailableError) as ctx:
+            process.start()
+        self.assertEqual(ctx.exception.code, 'handshake_failed')
+        reader = process._reader_thread
+        if reader is not None:
+            reader.join(timeout=2.0)
+        status = process.status()
+        self.assertEqual(status['state'], 'unavailable')
+        self.assertEqual(status['reason'], 'handshake_failed')
+        self.assertFalse(process.alive)
+
+    def test_timeout_bound_to_original_process_does_not_kill_restarted_process(self) -> None:
+        process = self._process()
+        process.start()
+        new_proc = process._process
+        self.assertIsNotNone(new_proc)
+        stale_proc = mock.MagicMock(spec=subprocess.Popen)
+        pending = native_kernel._Pending(False)
+        with mock.patch.object(process, '_handle_process_failure') as fail_mock:
+            process._handle_request_timeout(stale_proc, 999, pending, 'parse_audio')
+            fail_mock.assert_not_called()
+        self.assertIs(process._process, new_proc)
+        self.assertTrue(process.alive)
+
+        # 即便 cancel 在发送期间进程被替换，失败处理也只传原 proc，不误杀新进程
+        process._process = stale_proc
+        with mock.patch.object(process, '_send_control_request', side_effect=lambda *a, **k: (
+            setattr(process, '_process', new_proc) or False
+        )):
+            process._handle_request_timeout(stale_proc, 1000, pending, 'parse_audio')
+        self.assertIs(process._process, new_proc)
+        self.assertTrue(process.alive)
+        self.assertEqual(process.request('capabilities', {}, 2.0)['protocol'], 1)
+
 
 class KernelStateAndMediaTests(_NativeKernelTestBase):
     """S3：单例状态机、开关、路径本地拒绝、能力表缓存与 media_kernel 映射。"""

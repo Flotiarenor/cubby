@@ -176,7 +176,7 @@ fn check_windows_namespace(path: &str) -> KernelResult<()> {
 
 /// 把校验过的路径转成实际打开用的路径：Windows 上统一补长路径前缀，避免 MAX_PATH 限制。
 #[cfg(windows)]
-fn open_path_for(path: &str) -> PathBuf {
+pub(crate) fn open_path_for(path: &str) -> PathBuf {
     let normalized = path.replace('/', "\\");
     if normalized.starts_with(r"\\?\") {
         return PathBuf::from(normalized);
@@ -188,7 +188,7 @@ fn open_path_for(path: &str) -> PathBuf {
 }
 
 #[cfg(not(windows))]
-fn open_path_for(path: &str) -> PathBuf {
+pub(crate) fn open_path_for(path: &str) -> PathBuf {
     PathBuf::from(path)
 }
 

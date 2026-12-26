@@ -280,7 +280,11 @@ class FsSource:
         scope = (scope or '').strip().strip('/')
         if scope in ('', '.'):
             return (0, '')
-        if os.path.isabs(scope) or scope.startswith('..') or '/../' in f'/{scope}/':
+        if (
+            scope.startswith(('\\', '..'))
+            or os.path.isabs(scope)
+            or '/../' in f'/{scope}/'
+        ):
             return None
         for index, prefix in enumerate(self.prefixes):
             if not prefix:

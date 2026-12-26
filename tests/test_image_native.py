@@ -434,6 +434,66 @@ class ImageNativeAdapterTests(unittest.TestCase):
         handle.close()
         self.assertEqual(self.fake.cancel_free_calls, [0x1000])
 
+    def test_cancel_concurrent_close_and_trigger_frees_once_and_del_cleans_up(self):
+        handle = image_native.Cancel()
+        barrier = threading.Barrier(8)
+        errors: list[BaseException] = []
+
+        def worker(index: int) -> None:
+            try:
+                barrier.wait(timeout=5)
+                if index % 2 == 0:
+                    handle.trigger()
+                else:
+                    handle.close()
+            except BaseException as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=5)
+        self.assertEqual(errors, [])
+        self.assertTrue(handle.closed)
+        self.assertEqual(self.fake.cancel_free_calls, [0x1000])
+
+        leaked = image_native.Cancel()
+        leaked_id = self.fake.cancel_handles[-1]
+        del leaked
+        self.assertIn(leaked_id, self.fake.cancel_free_calls)
+
+    def test_integer_bounds_validation_rejects_out_of_range_before_ctypes(self):
+        png = self._png()
+        for kwargs in (
+            {'max_width': 0, 'max_height': 100},
+            {'max_width': 4097, 'max_height': 100},
+            {'max_width': (1 << 32) + 10, 'max_height': 100},
+            {'max_width': 100, 'max_height': 0},
+            {'max_width': 100, 'max_height': 4097},
+            {'max_width': 100, 'max_height': 100, 'quality': 0},
+            {'max_width': 100, 'max_height': 100, 'quality': 101},
+            {'max_width': 100, 'max_height': 100, 'quality': 257},
+        ):
+            with self.subTest(op='thumbnail', kwargs=kwargs):
+                with self.assertRaises(image_native.NativeImageError) as caught:
+                    image_native.thumbnail(png, **kwargs)
+                self.assertEqual((caught.exception.operation, caught.exception.code),
+                                 ('thumbnail', 7))
+        for segments, quality in ((-1, 75), (257, 75), (4, 0), (4, 101), (4, 257)):
+            with self.subTest(op='reorder_strips', segments=segments, quality=quality):
+                with self.assertRaises(image_native.NativeImageError) as caught:
+                    image_native.reorder_strips(b'raw', segments, quality)
+                self.assertEqual((caught.exception.operation, caught.exception.code),
+                                 ('reorder_strips', 7))
+        for quality, loop_count in ((-0.1, 0), (100.1, 0), (float('nan'), 0), (80.0, -1), (80.0, 65536)):
+            with self.subTest(op='ugoira_to_webp', quality=quality, loop_count=loop_count):
+                with self.assertRaises(image_native.NativeImageError) as caught:
+                    image_native.ugoira_to_webp([png], [80], quality=quality, loop_count=loop_count)
+                self.assertEqual((caught.exception.operation, caught.exception.code),
+                                 ('ugoira_to_webp', 7))
+        self.assertEqual(self.fake.calls, [], '越界参数应在进入 ctypes 之前被拒绝')
+
     def test_concurrent_calls_use_independent_buffers(self):
         def fake_thumbnail(path, max_width, max_height, quality, limits, cancel, out_ptr):
             payload = Path(path.rstrip(b'\x00').decode('utf-8')).stem.encode('ascii')
@@ -524,6 +584,11 @@ class ImageNativeAdapterTests(unittest.TestCase):
                 os.environ.pop(key, None)
             frozen_candidates = image_native._default_library_candidates()
         self.assertIn(str(frozen_lib), frozen_candidates)
+        target_release = str(PROJECT_ROOT / 'native' / 'target' / 'release')
+        self.assertFalse(
+            any(c.startswith(target_release) for c in frozen_candidates),
+            '冻结态不应扫描仓库 native/target/release',
+        )
 
 
 @unittest.skipUnless(image_native.available(),
