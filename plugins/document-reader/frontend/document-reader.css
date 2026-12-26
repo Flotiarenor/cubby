@@ -15,8 +15,8 @@
 /* ===== 1. 变量 ===== */
 
 #app {
-    --nr-radius: 12px;
-    --nr-radius-sm: 8px;
+    --nr-radius: var(--radius-lg, 12px);
+    --nr-radius-sm: var(--radius, 8px);
     --nr-gradient: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 55%, #7aa2ff));
     --nr-accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
     --nr-cover-frame: hsl(210 24% 62%);

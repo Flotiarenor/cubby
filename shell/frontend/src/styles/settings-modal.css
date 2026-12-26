@@ -21,7 +21,7 @@
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
-  width: min(400px, 100%);
+  width: min(520px, 100%);
   max-height: min(86vh, 900px);
   overflow: hidden;
   color: var(--text-primary, #e6edf3);
@@ -30,7 +30,7 @@
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
-  border-radius: var(--radius, 6px);
+  border-radius: var(--radius-lg, 12px);
   box-shadow: var(--shadow-lg, 0 8px 32px rgba(0, 0, 0, 0.15));
 }
 
@@ -38,8 +38,9 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 16px 20px;
+  padding: 15px 20px;
   border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  background: color-mix(in srgb, var(--bg-app) 35%, var(--bg-surface));
 }
 
 .settings-modal-title {
@@ -281,17 +282,19 @@
    这里补同一条外观，避免弹窗里出现浏览器默认样式。 */
 .settings-form .field input[type="password"] {
   width: 100%;
-  padding: 8px 10px;
+  padding: 6px 10px;
   font-size: 13px;
   color: var(--text-primary, #e6edf3);
-  background: var(--bg-app, #0d1117);
+  background: var(--bg-surface, #161b22);
   border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
-  border-radius: var(--radius-sm, 8px);
+  border-radius: var(--radius-sm, 6px);
   outline: none;
+  transition: border-color var(--transition-fast, 0.15s), box-shadow var(--transition-fast, 0.15s);
 }
 
 .settings-form .field input[type="password"]:focus {
   border-color: var(--accent, #3b82f6);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #3b82f6) 16%, transparent);
 }
 
 .settings-modal-foot {
@@ -301,6 +304,7 @@
   gap: 10px;
   padding: 12px 20px;
   border-top: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  background: color-mix(in srgb, var(--bg-app) 35%, var(--bg-surface));
 }
 
 @media (max-width: 560px) {
