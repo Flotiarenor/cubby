@@ -274,13 +274,22 @@ def repoint_home_paths(home: Path, old_home: Path) -> None:
     if not isinstance(current, str) or not current:
         return
     old_prefix = str(old_home.resolve())
+    new_path: Optional[str] = None
     try:
         resolved = str(Path(current).resolve())
     except OSError:
+        resolved = ''
+    if resolved and resolved.startswith(old_prefix):
+        new_path = str(home.resolve()) + resolved[len(old_prefix):]
+    else:
+        # 基线曾被手工搬移过（如从 .build/shoot/home 归档到示例库）时，shell.json 里
+        # 仍可能保留旧路径；只要同名背景图就在新 home 的 backgrounds/ 目录里就自动重指。
+        candidate = home / '.config' / 'backgrounds' / Path(current).name
+        if candidate.is_file():
+            new_path = str(candidate.resolve())
+    if not new_path:
         return
-    if not resolved.startswith(old_prefix):
-        return
-    background['path'] = str(home.resolve()) + resolved[len(old_prefix):]
+    background['path'] = new_path
     shell_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     print(f'背景路径已改写为新实例：{background["path"]}')
 

@@ -258,7 +258,7 @@
     },
     {
       "slot": "06-settings",
-      "title": "设置 · 外观（浅色，含「各插件内边栏宽度」）",
+      "title": "设置 · 外观（浅色，含主题预设、强调色与「各插件内边栏宽度」）",
       "route": "/settings",
       "shell_prefs": {
         "theme": "light",
@@ -271,8 +271,7 @@
           "wait": ".settings-panel"
         },
         {
-          "click_text": "强调色",
-          "in": ".color-group-header"
+          "wait_text": "主题预设"
         },
         {
           "sleep": 0.6
@@ -280,12 +279,13 @@
       ],
       "expect": [
         "外观",
-        "主题模式",
+        "主题预设",
+        "明暗模式",
+        "强调色",
         "界面圆角",
         "导航栏宽度",
         "各插件内边栏宽度",
-        "界面动效",
-        "强调色"
+        "界面动效"
       ]
     },
     {
@@ -325,7 +325,11 @@
           "wait_text": "我共享出去的目录"
         },
         {
-          "sleep": 1.0
+          "wait_text": "可用",
+          "timeout": 15
+        },
+        {
+          "sleep": 0.8
         }
       ],
       "expect": [
