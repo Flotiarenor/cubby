@@ -86,8 +86,8 @@ SetupIconFile=..\..\res\brand\cubby-blue.ico
 ; 比例留边时不露色差。
 WizardImageFile=installer-banner-100.png,installer-banner-125.png,installer-banner-150.png
 WizardSmallImageFile=installer-small-100.png,installer-small-125.png,installer-small-150.png
-WizardImageBackColor=#1B1E27
-WizardSmallImageBackColor=#1B1E27
+WizardImageBackColor=#12161E
+WizardSmallImageBackColor=#12161E
 
 ; 安装前说明页。文件按 UTF-8 with BOM 保存：不依赖编译器的无 BOM 探测，
 ; 中文在哪个 Inno Setup 版本上都不会被按 ANSI 代码页解释成乱码。
