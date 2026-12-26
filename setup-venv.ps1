@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 
 <#
 .SYNOPSIS
@@ -31,11 +31,10 @@ $ColorError = "Red"
 $ColorInfo = "Cyan"
 $ColorMenu = "White"
 
-# requirements.txt 的 pythonnet 声明 Requires-Python >=3.11,<3.16，而 pyproject.toml
-# 的 requires-python 与 pyrightconfig.json 写 >=3.12,<3.16（3.11 已停止支持；Linux 发布
-# 用 3.12.16，本地/Windows/CI 用 3.15.3）。版本不合时在装依赖之前
+# requirements.txt 的 pythonnet 声明 Requires-Python >=3.11,<3.16，pyproject.toml
+# 与 pyrightconfig.json 统一要求 Python 3.15。版本不合时在装依赖之前
 # 直接给出可读的提示，不要让 pip 在解析 pythonnet 时抛一句"找不到发行版"。
-$MinPython = [version]'3.12'
+$MinPython = [version]'3.15'
 $MaxPythonExclusive = [version]'3.16'
 
 $venvDir = Join-Path $ProjectRoot "venv"

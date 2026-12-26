@@ -67,27 +67,15 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0
 
-      # verify 固定在 ubuntu-latest：这里只用发行版 python3 + venv，与下面 build job
-      # 的 Linux 分支同一套（原因见 build job 里那段注释：setup-python 的 libpython
-      # 与打包产物不兼容）。原先这里还留着一个 `if: runner.os == 'Windows'` 的
-      # setup-python 步骤 —— 该条件在 ubuntu-only 的 job 里永远不成立，已删除。
-
-      # Linux 构建必须用发行版 Python：setup-python 那份 libpython 与本 spec 不兼容，
-      # 产物启动即失败（Failed to load Python shared library .../libpython3.12.so.1.0）。
-      # 成因：那份 Python 会让 PyInstaller 把 _struct/_zlib 嵌进 exe，bootloader 于是按
-      # onefile 去 /tmp/_MEIxxx 找 libpython；即使找到，libpython 初始化 struct 也会
-      # 报 "Module object for struct is NULL!"。发行版 python3.12 + venv 实测产物正常。
-      # 把 venv 的 bin 追加到 GITHUB_PATH，后续步骤里的 `python` 自动就是它。
-      - name: Linux 构建前置（发行版 Python + venv + binutils）
-        if: runner.os == 'Linux'
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq python3 python3-venv python3-pip binutils
-          # venv 放在工作区**外面**：放进仓库会被 ruff 之类的工具当成源码扫到
-          # （extend-exclude 里没有 .venv-build，实测 verify 的 ruff 直接炸掉）。
-          python3 -m venv "$RUNNER_TEMP/cubby-build-venv"
-          echo "$RUNNER_TEMP/cubby-build-venv/bin" >> "$GITHUB_PATH"
+      # verify 只跑静态门禁与单元测试，不做 PyInstaller 打包（Linux 打包在 build job 的
+      # python:3.15-slim-trixie 容器里完成），统一使用 setup-python 3.15。
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
 
       - uses: actions/setup-node@v4
         with:
@@ -149,20 +137,31 @@ jobs:
       - name: 插件规范检查
         run: python tools/check_plugins.py
 
+      - name: 插件后端分层检查
+        run: python tools/check_plugin_layering.py
+
       - name: 打包规则检查
         run: python tools/check_packaging.py
 
       - name: 图标 sprite 一致性
         run: python tools/build_icons.py --check
 
-      # 图标是逐字节比对（不读字体，ubuntu 上可跑），与 lint 一致。
-      # 向导图的逐字节比对要 Windows 系统字体，且不同镜像渲染出的字节不同，因此不在 CI 里做：
-      # 形态（存在 / 可解码 / 尺寸）由 lint 的 --check-banners 负责，逐字节留给本地 --check。
-      - name: 应用图标一致性（不读字体）
+      # 图标按像素比对（不比压缩字节，避免 zlib 版本差异导致误报；不读字体，ubuntu 上可跑）。
+      # 向导图只做形态校验（存在 / 可解码 / 尺寸），逐字节比对要 Windows 系统字体，留给本地 --check。
+      - name: 应用图标一致性（按像素比对、不读字体）
         run: python tools/build_brand.py --check-icons
+
+      - name: 安装器向导图形态（存在 / 可解码 / 尺寸，不读字体）
+        run: python tools/build_brand.py --check-banners
 
       - name: 测试文件可运行性
         run: python tools/check_tests.py
+
+      - name: 文档引用一致性（AGENTS.md 的名字 / 路径 / 链接）
+        run: python tools/check_docs.py
+
+      - name: pyright（内核 + 全部插件，零错误门禁）
+        run: python -m pyright main.py shell tools plugins
 
       # 与 ci.yml 的 test job 同因：壳首页（/、/settings、插件路由）由
       # shell/frontend/dist/index.html 提供，serve_shell 在它缺失时直接 404；而
@@ -171,6 +170,7 @@ jobs:
       - name: 构建前端（壳首页的提供来源）
         run: |
           npm --prefix shell/frontend ci
+          python tools/check_npm_audit.py
           npm --prefix shell/frontend run build
 
       - name: 单元测试
@@ -211,7 +211,7 @@ jobs:
       # 两个平台都用 setup-python：Linux 的**构建**在容器里做（见下面的 PyInstaller 步骤），
       # 宿主这份 Python 只服务工具脚本（check_build_tree / sha256 / pip freeze）。
       # 历史约束仍在：不能用 setup-python 那份 libpython 去构建 Linux 产物 —— 产物启动报
-      # "Failed to load Python shared library .../libpython3.12.so.1.0"，因为 PyInstaller
+      # "Failed to load Python shared library .../libpython3.15.so.1.0"，因为 PyInstaller
       # 会把 _struct/_zlib 嵌进 exe，bootloader 按 onefile 去找 libpython。
       - uses: actions/setup-python@v5
         with:
@@ -258,7 +258,7 @@ jobs:
           npm --prefix shell/frontend ci
           npm --prefix shell/frontend run build
 
-      # 打包入口在 PyInstaller 之前构建内核（Windows 宿主；Linux 在下一步 bookworm 容器内）。
+      # 打包入口在 PyInstaller 之前构建内核（Windows 宿主；Linux 在下一步 trixie 容器内）。
       - name: 构建原生内核（Windows 宿主）
         if: runner.os == 'Windows'
         run: |
@@ -275,35 +275,32 @@ jobs:
           --log-level WARN
           ${{ matrix.spec }}
 
-      # Linux 产物在 python:3.12-slim-bookworm 容器里构建：PyInstaller 不打包 glibc，
-      # 产物继承构建机的基线。ubuntu-latest 是 24.04（glibc 2.39），在它上面构建出的
-      # tar.gz 到 Debian 12 / DSM 7 / TrueNAS SCALE（glibc 2.36）上会报
-      # "version `GLIBC_2.36' not found"（已实测）。python:3.12-slim-bookworm 的 glibc
-      # 同样是 2.36，Python 是 3.12.16；前端在宿主机构建后经挂载点进容器，容器里不需要 node。
+      # Linux 产物在 python:3.15-slim-trixie 容器里构建（Debian 13 / glibc 2.41 基线）：
+      # 前端在宿主机构建后经挂载点进容器，容器里不需要 node。
       #
       # 桌面窗口的 Python 绑定也在这里编译（见下面的 PyGObject 安装）：冻结进产物的
       # CPython 就是容器里的 python，绑定必须在同一份解释器上编译才有 ABI 一致性。
-      - name: 内核构建 + PyInstaller 打包（Linux，python:3.12-slim-bookworm 容器）
+      - name: 内核构建 + PyInstaller 打包（Linux，python:3.15-slim-trixie 容器）
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
           docker run --rm -v "$PWD:/src" -w /src \
             -e RUST_CHANNEL='${{ steps.rust.outputs.channel }}' \
             -e RUST_COMPONENTS='${{ steps.rust.outputs.components }}' \
-            python:3.12-slim-bookworm bash -lc '
+            python:3.15-slim-trixie bash -lc '
             set -euo pipefail
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq
             # build-essential / ninja-build：PyGObject 与 pycairo 只有源码包，pip 的
             # build isolation 只装 meson 与 meson-python，编译器与 ninja 得由系统提供
             # （slim 基础镜像两者都没有）。
-            # pkg-config / libgirepository1.0-dev / libcairo2-dev 是编译所需的头文件与
+            # pkg-config / libgirepository-2.0-dev / libcairo2-dev 是编译所需的头文件与
             # pkg-config 描述；gir1.2-* 装上 GTK/WebKit2 的 typelib 与运行库，让构建机里的
-            # gi 能解析版本（运行时这些一律由用户系统提供，不进产物）。Python 3.12 自带
-            # 头文件，不装发行版 python3-dev，避免把 Debian 的 3.11 解释器混进构建。
+            # gi 能解析版本（运行时这些一律由用户系统提供，不进产物）。Python 3.15 自带
+            # 头文件，不装发行版 python3-dev，避免把 Debian 发行版解释器混进构建。
             apt-get install -y -qq binutils \
               build-essential ninja-build pkg-config \
-              libgirepository1.0-dev libcairo2-dev \
+              libgirepository-2.0-dev libcairo2-dev \
               gir1.2-gtk-3.0 gir1.2-webkit2-4.1 curl ca-certificates
             export RUSTUP_HOME=/tmp/rustup CARGO_HOME=/tmp/cargo
             export PATH="/tmp/cargo/bin:$PATH"
@@ -314,11 +311,8 @@ jobs:
             /tmp/venv/bin/pip install -q --upgrade pip
             /tmp/venv/bin/pip install -q -r requirements-dev.txt
             # PyGObject 只有源码包，pip 会现场用 meson 编译（上面装的那些 -dev 包）。
-            # 固定 3.48.2：bookworm 的 glib 是 2.74、gobject-introspection 是 1.74，
-            # 3.48.x 仍走 girepository-1.0（meson 要求 glib >= 2.64 / gi >= 1.64）。
-            # 不能上 3.50：它改用 girepository-2.0，而 girepository 2.0 已并入 glib，
-            # 要求 glib >= 2.80，在 bookworm 上编译不过。
-            /tmp/venv/bin/pip install -q "PyGObject==3.48.2"
+            # 固定 3.58.2，在 Debian 13 trixie 上使用 girepository-2.0 编译。
+            /tmp/venv/bin/pip install -q "PyGObject==3.58.2"
             /tmp/venv/bin/python tools/build_native.py
             /tmp/venv/bin/python tools/build_native.py --check
             /tmp/venv/bin/python -m PyInstaller --workpath .build-work --distpath .build-dist --noconfirm --log-level WARN docs/Releases/cubby-linux.spec
@@ -326,7 +320,7 @@ jobs:
             chmod +x .build-dist/Cubby/Cubby
             # 发布包里的"只跑 HTTP 服务"启动器随 datas 进来，datas 拷贝不保留可执行位
             chmod +x .build-dist/Cubby/cubby-web.sh
-            # 产物内核在 bookworm 基线内构建；显式补可执行位（不依赖 PyInstaller 数据文件权限）
+            # 产物内核在 trixie 基线内构建；显式补可执行位（不依赖 PyInstaller 数据文件权限）
             chmod +x .build-dist/Cubby/native/bin/linux-x86_64/cubby-kernel
             # 依赖快照写到产物目录树之外：tar -C .build-dist Cubby 只收 Cubby/，写进
             # Cubby/ 就会被一起分发。它只用于审计构建环境（含 pyright/ruff/pyinstaller
@@ -342,7 +336,7 @@ jobs:
           .build-dist/Cubby
           --expect-exe ${{ matrix.expect_exe }}
 
-      # 直跑覆盖全部打包入口（应用侧冒烟只在下面已有壳启动步骤的 Linux debian:12 与 Windows 步骤里）。
+      # 直跑覆盖全部打包入口（应用侧冒烟只在下面已有壳启动步骤的 Linux debian:13 与 Windows 步骤里）。
       - name: 产物内内核直跑冒烟（Windows）
         if: runner.os == 'Windows'
         shell: pwsh
@@ -351,25 +345,33 @@ jobs:
           python tools/debug/kernel_session.py --bin .build-dist/Cubby/${{ matrix.kernel }} --samples $samples
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: 产物内内核直跑冒烟（Linux）
+      # trixie 构建的内核以 glibc 2.41 为基线，ubuntu-latest 宿主 glibc 2.39 无法直接运行，
+      # 放到 debian:13 容器里直跑冒烟。
+      - name: 产物内内核直跑冒烟（Linux，debian:13 容器）
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          python tools/debug/kernel_session.py --bin .build-dist/Cubby/${{ matrix.kernel }} --samples "$RUNNER_TEMP/cubby-product-kernel-samples"
+          docker run --rm -v "$PWD:/src:ro" -w /src debian:13 bash -lc '
+            set -euo pipefail
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq >/dev/null
+            apt-get install -y -qq python3 >/dev/null
+            python3 tools/debug/kernel_session.py --bin .build-dist/Cubby/${{ matrix.kernel }} --samples /tmp/cubby-product-kernel-samples
+          '
 
       # 只断言"文件齐全"证明不了动态链接：真的在目标发行版里起一次 --web-only，
       # 再由容器内的 python3 发一次 HTTP GET /health 并等 200 才算过（它在
       # _OPEN_ENDPOINTS 里，不需要令牌）。随后用同一容器内的 kernel_session.py
       # 经已启动的壳调用 media_kernel_status（挂载仓库只读取脚本），确认产物内核在
       # 应用内 state=ready；服务保持到应用冒烟结束再由 trap 清理，避免令牌/进程提前失效。
-      # debian:12 基础镜像没有 curl，所以先装 python3。
+      # debian:13 基础镜像没有 curl，所以先装 python3。
       # 这里刻意**通过发布包里的 cubby-web.sh 启动**（而不是直接跑可执行文件）：
       # 启动器本身也是产物，路径解析与参数透传坏了必须在这里暴露。
-      - name: Linux 产物在 debian:12 里起得来且 /health 返回 200（含应用侧内核冒烟）
+      - name: Linux 产物在 debian:13 里起得来且 /health 返回 200（含应用侧内核冒烟）
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          docker run --rm -v "$PWD/.build-dist/Cubby:/srv/Cubby:ro" -v "$PWD:/src:ro" -e CUBBY_HOME=/tmp/cubby-home debian:12 bash -lc '
+          docker run --rm -v "$PWD/.build-dist/Cubby:/srv/Cubby:ro" -v "$PWD:/src:ro" -e CUBBY_HOME=/tmp/cubby-home debian:13 bash -lc '
             set -euo pipefail
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq >/dev/null
@@ -386,14 +388,14 @@ jobs:
               sleep 0.5
             done
             if [ "$ok" != 1 ]; then
-              echo "::error::产物在 debian:12 里没有起来，或 /health 没有返回 200"
+              echo "::error::产物在 debian:13 里没有起来，或 /health 没有返回 200"
               tail -20 /tmp/cubby.log
               echo "--- /health 探测输出 ---"
               tail -5 /tmp/health.log 2>/dev/null || true
               exit 1
             fi
             python3 /src/tools/debug/kernel_session.py --app-url http://127.0.0.1:18080 --app-expect-no-video-decoder
-            echo "产物在 debian:12 里启动，/health 返回 200，应用侧 media_kernel_status 为 ready"
+            echo "产物在 debian:13 里启动，/health 返回 200，应用侧 media_kernel_status 为 ready"
           '
 
       # 能起 --web-only 不代表能开窗：Linux 桌面窗口走 pywebview 的 GTK 后端，
@@ -402,11 +404,11 @@ jobs:
       # 所以进程应当自己以 0 退出。断言两条：超时时间内退出码为 0、日志里出现建窗
       # 成功那一行。缺 WebKitGTK 时进程会降级到 --web-only 一直服务，被 timeout 杀掉，
       # 两条断言都会失败。容器里没有 curl，判据只用 coreutils 与产物自身的日志。
-      - name: Linux 产物在 debian:12 里开得起 GTK 窗口
+      - name: Linux 产物在 debian:13 里开得起 GTK 窗口
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          docker run --rm -v "$PWD/.build-dist/Cubby:/srv/Cubby:ro" -e CUBBY_HOME=/tmp/cubby-home debian:12 bash -lc '
+          docker run --rm -v "$PWD/.build-dist/Cubby:/srv/Cubby:ro" -e CUBBY_HOME=/tmp/cubby-home debian:13 bash -lc '
             set -euo pipefail
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq >/dev/null
@@ -434,7 +436,7 @@ jobs:
               tail -40 /tmp/window.log
               exit 1
             fi
-            echo "Linux 产物在 debian:12 + Xvfb 里创建了 GTK 窗口，并按冒烟钩子自行退出"
+            echo "Linux 产物在 debian:13 + Xvfb 里创建了 GTK 窗口，并按冒烟钩子自行退出"
           '
 
       # 发布包里的 Cubby-Web.cmd 是 Windows 上唯一"只跑 HTTP 服务"的入口（不加开始菜单

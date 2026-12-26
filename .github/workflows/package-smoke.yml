@@ -38,7 +38,7 @@ on:
       - '.github/workflows/package-smoke.yml'
       - '.github/workflows/release.yml'
   push:
-    branches: [main, develop]
+    branches: [main, develop, 'release/*']
     paths:
       - 'docs/Releases/*.iss'
       - 'docs/Releases/*.isl'
@@ -100,7 +100,7 @@ jobs:
       - uses: actions/checkout@v4
 
       # 构建与 release.yml 完全同一条路：Windows 在宿主上跑 PyInstaller；Linux 在
-      # python:3.12-slim-bookworm 容器里构建（glibc 2.36 基线，与发布产物一致）。
+      # python:3.15-slim-trixie 容器里构建（glibc 2.41 基线，与发布产物一致）。
       # setup-python 只服务工具脚本：不能用它那份 libpython 去构建 Linux 产物
       # （产物启动报 "Failed to load Python shared library .../libpython3.15.so.1.0"）。
       - uses: actions/setup-python@v5
@@ -167,27 +167,27 @@ jobs:
           --log-level WARN
           ${{ matrix.spec }}
 
-      # 与 release.yml 的 Linux 打包步骤同一条路：python:3.12-slim-bookworm 容器
-      # （glibc 2.36 基线）+ 同一套构建期依赖 + 同一个 PyGObject 版本，这样冒烟出来的
-      # 产物与发布产物同构（都含 gi/_gi 与 bookworm 基线内的内核）。
-      - name: 内核构建 + PyInstaller 打包（Linux，python:3.12-slim-bookworm 容器）
+      # 与 release.yml 的 Linux 打包步骤同一条路：python:3.15-slim-trixie 容器
+      # （glibc 2.41 基线）+ 同一套构建期依赖 + 同一个 PyGObject 版本，这样冒烟出来的
+      # 产物与发布产物同构（都含 gi/_gi 与 trixie 基线内的内核）。
+      - name: 内核构建 + PyInstaller 打包（Linux，python:3.15-slim-trixie 容器）
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
           docker run --rm -v "$PWD:/src" -w /src \
             -e RUST_CHANNEL='${{ steps.rust.outputs.channel }}' \
             -e RUST_COMPONENTS='${{ steps.rust.outputs.components }}' \
-            python:3.12-slim-bookworm bash -lc '
+            python:3.15-slim-trixie bash -lc '
             set -euo pipefail
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq
             # build-essential / ninja-build：PyGObject 与 pycairo 只有源码包，pip 的
             # build isolation 只装 meson 与 meson-python，编译器与 ninja 得由系统提供
             # （slim 基础镜像两者都没有）。其余是编译所需的头文件、pkg-config
-            # 描述与 GTK/WebKit2 的 typelib。Python 3.12 自带头文件，不装发行版
-            # python3-dev，避免把 Debian 的 3.11 解释器混进构建。
+            # 描述与 GTK/WebKit2 的 typelib。Python 3.15 自带头文件，不装发行版
+            # python3-dev，避免把 Debian 发行版解释器混进构建。
             apt-get install -y -qq binutils build-essential ninja-build pkg-config \
-              libgirepository1.0-dev libcairo2-dev \
+              libgirepository-2.0-dev libcairo2-dev \
               gir1.2-gtk-3.0 gir1.2-webkit2-4.1 curl ca-certificates
             export RUSTUP_HOME=/tmp/rustup CARGO_HOME=/tmp/cargo
             export PATH="/tmp/cargo/bin:$PATH"
@@ -197,10 +197,8 @@ jobs:
             python -m venv /tmp/venv
             /tmp/venv/bin/pip install -q --upgrade pip
             /tmp/venv/bin/pip install -q -r requirements-dev.txt
-            # 窗口的 Python 绑定：固定 3.48.2。bookworm 的 glib 是 2.74、
-            # gobject-introspection 是 1.74，3.48.x 仍走 girepository-1.0；3.50 起改用
-            # girepository-2.0（已并入 glib，要求 glib >= 2.80），这里编不过。
-            /tmp/venv/bin/pip install -q "PyGObject==3.48.2"
+            # 窗口的 Python 绑定：固定 3.58.2，在 Debian 13 trixie 上使用 girepository-2.0 编译。
+            /tmp/venv/bin/pip install -q "PyGObject==3.58.2"
             /tmp/venv/bin/python tools/build_native.py
             /tmp/venv/bin/python tools/build_native.py --check
             /tmp/venv/bin/python -m PyInstaller --workpath .build-work --distpath .build-dist --noconfirm --log-level WARN docs/Releases/cubby-linux.spec
@@ -234,22 +232,30 @@ jobs:
           python tools/debug/kernel_session.py --bin .build-dist/Cubby/${{ matrix.kernel }} --samples $samples
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: 产物内内核直跑冒烟（Linux）
+      # trixie 构建的内核以 glibc 2.41 为基线，ubuntu-latest 宿主 glibc 2.39 无法直接运行，
+      # 放到 debian:13 容器里直跑冒烟。
+      - name: 产物内内核直跑冒烟（Linux，debian:13 容器）
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          python tools/debug/kernel_session.py --bin .build-dist/Cubby/${{ matrix.kernel }} --samples "$RUNNER_TEMP/cubby-product-kernel-samples"
+          docker run --rm -v "$PWD:/src:ro" -w /src debian:13 bash -lc '
+            set -euo pipefail
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq >/dev/null
+            apt-get install -y -qq python3 >/dev/null
+            python3 tools/debug/kernel_session.py --bin .build-dist/Cubby/${{ matrix.kernel }} --samples /tmp/cubby-product-kernel-samples
+          '
 
-      # 与 release.yml 同一条判据：在 debian:12 里真起一次 --web-only，再由容器内的
+      # 与 release.yml 同一条判据：在 debian:13 里真起一次 --web-only，再由容器内的
       # python3 发 HTTP GET /health 并等 200；随后用同一容器内的 kernel_session.py
       # 经已启动的壳调用 media_kernel_status（/health 免令牌、POST 带 X-Cubby-Token），
       # 确认产物内核在应用内 state=ready。服务直到应用冒烟结束才由 trap 清理。
-      # 挂载仓库只读供 kernel_session.py 使用；debian:12 基础镜像没有 curl，所以先装 python3。
-      - name: Linux 产物在 debian:12 里起得来且 /health 返回 200（含应用侧内核冒烟）
+      # 挂载仓库只读供 kernel_session.py 使用；debian:13 基础镜像没有 curl，所以先装 python3。
+      - name: Linux 产物在 debian:13 里起得来且 /health 返回 200（含应用侧内核冒烟）
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          docker run --rm -v "$PWD/.build-dist/Cubby:/srv/Cubby:ro" -v "$PWD:/src:ro" -e CUBBY_HOME=/tmp/cubby-home debian:12 bash -lc '
+          docker run --rm -v "$PWD/.build-dist/Cubby:/srv/Cubby:ro" -v "$PWD:/src:ro" -e CUBBY_HOME=/tmp/cubby-home debian:13 bash -lc '
             set -euo pipefail
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq >/dev/null
@@ -266,14 +272,14 @@ jobs:
               sleep 0.5
             done
             if [ "$ok" != 1 ]; then
-              echo "::error::产物在 debian:12 里没有起来，或 /health 没有返回 200"
+              echo "::error::产物在 debian:13 里没有起来，或 /health 没有返回 200"
               tail -20 /tmp/cubby.log
               echo "--- /health 探测输出 ---"
               tail -5 /tmp/health.log 2>/dev/null || true
               exit 1
             fi
             python3 /src/tools/debug/kernel_session.py --app-url http://127.0.0.1:18080 --app-expect-no-video-decoder
-            echo "产物在 debian:12 里启动，/health 返回 200，应用侧 media_kernel_status 为 ready"
+            echo "产物在 debian:13 里启动，/health 返回 200，应用侧 media_kernel_status 为 ready"
           '
 
       # 与 release.yml 同一步、同一套断言：能起 --web-only 不代表能开窗。这里装 Xvfb 与
@@ -283,11 +289,11 @@ jobs:
       # --web-only 一直服务，被 timeout 杀掉，两条断言都会失败。
       # 放在这里（而不是只在 release.yml）：这份冒烟在 PR 阶段跑，spec / PyGObject
       # 版本 / 剔除规则出问题时，正好在改动它的 PR 上暴露，不必等打 tag。
-      - name: Linux 产物在 debian:12 里开得起 GTK 窗口
+      - name: Linux 产物在 debian:13 里开得起 GTK 窗口
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          docker run --rm -v "$PWD/.build-dist/Cubby:/srv/Cubby:ro" -e CUBBY_HOME=/tmp/cubby-home debian:12 bash -lc '
+          docker run --rm -v "$PWD/.build-dist/Cubby:/srv/Cubby:ro" -e CUBBY_HOME=/tmp/cubby-home debian:13 bash -lc '
             set -euo pipefail
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq >/dev/null
@@ -315,7 +321,7 @@ jobs:
               tail -40 /tmp/window.log
               exit 1
             fi
-            echo "Linux 产物在 debian:12 + Xvfb 里创建了 GTK 窗口，并按冒烟钩子自行退出"
+            echo "Linux 产物在 debian:13 + Xvfb 里创建了 GTK 窗口，并按冒烟钩子自行退出"
           '
 
       # 与 release.yml 同一步：Cubby-Web.cmd 除了存在，还真跑一次（启动 → /health →

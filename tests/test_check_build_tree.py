@@ -58,7 +58,7 @@ class BuildTreeGateTests(unittest.TestCase):
         self._write(check_build_tree.native_kernel_artifact(), b'fake-kernel', executable=True)
         self._write(check_build_tree.native_image_library_artifact(), b'fake-image-lib')
         if os.name != 'nt':
-            self._write('libpython3.12.so.1.0', b'fake-libpython')
+            self._write('libpython3.15.so.1.0', b'fake-libpython')
 
     def _write(self, rel: str, content: str | bytes, executable: bool = False) -> Path:
         path = self.dist / rel
@@ -207,6 +207,39 @@ class BuildTreeGateTests(unittest.TestCase):
         self.assertIn('进程内图像库', out)
         self.assertIn(image_rel, out)
 
+    def test_native_image_library_verify_abi_checks_version_and_errors(self):
+        image_rel = check_build_tree.native_image_library_artifact()
+
+        fake_lib = mock.MagicMock()
+        fake_lib.cubby_image_abi_version.return_value = 1
+        with mock.patch.object(check_build_tree.ctypes, 'CDLL', return_value=fake_lib) as cdll:
+            errors: list = []
+            check_build_tree.check_native_image_library(self.dist, errors, verify_abi=True)
+        cdll.assert_called_once_with(str(self.dist / image_rel))
+        self.assertEqual(errors, [])
+
+        fake_lib.cubby_image_abi_version.return_value = 2
+        with mock.patch.object(check_build_tree.ctypes, 'CDLL', return_value=fake_lib):
+            errors = []
+            check_build_tree.check_native_image_library(self.dist, errors, verify_abi=True)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn('ABI 版本不匹配', errors[0])
+
+        with mock.patch.object(check_build_tree.ctypes, 'CDLL', side_effect=OSError('bad elf')):
+            errors = []
+            check_build_tree.check_native_image_library(self.dist, errors, verify_abi=True)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn('加载失败', errors[0])
+
+        other_plat = 'posix' if os.name == 'nt' else 'nt'
+        with mock.patch.object(check_build_tree.ctypes, 'CDLL') as cdll:
+            errors = []
+            check_build_tree.check_native_image_library(
+                self.dist, errors, platform=other_plat, verify_abi=True,
+            )
+        cdll.assert_not_called()
+        self.assertEqual(errors, [])
+
     # ---------- 许可声明与许可文本 ----------
 
     def test_missing_license_notices_and_text_are_reported(self):
@@ -258,7 +291,7 @@ class BuildTreeGateTests(unittest.TestCase):
     def test_forbidden_content_is_still_reported(self):
         self._add_all_licenses()
         self._write('data/secret.json', '{}')
-        self._write('__pycache__/main.cpython-312.pyc', b'\x00')
+        self._write('__pycache__/main.cpython-315.pyc', b'\x00')
         self._write('requirements.lock.txt', 'flask==3\n')
 
         code, out = self._run_main()

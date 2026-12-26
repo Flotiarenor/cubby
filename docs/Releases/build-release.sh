@@ -4,7 +4,7 @@
 #
 # 功能：
 #   1. 构建 Vue 前端
-#   2. 在 python:3.12-slim-bookworm 容器内构建原生内核（glibc 2.36 基线）
+#   2. 在 python:3.15-slim-trixie 容器内构建原生内核（glibc 2.41 基线）
 #   3. 使用 PyInstaller 打包 Linux 可执行文件
 #   4. 校验产物、直跑产物内内核并压缩为 tar.gz 便携包
 #
@@ -17,9 +17,9 @@
 #       两个入口仍会把数据写进产物目录 —— 1.x 旧产物残留、以及便携模式（exe 旁放了
 #       portable.txt）。默认不删也不放行：发现残留直接中止打包。
 #
-# 前置：Python 3.12+、python3-venv、node/npm、binutils、Docker。内核只在容器内由
+# 前置：Python 3.15、python3-venv、node/npm、binutils、Docker。内核只在容器内由
 # tools/build_native.py 构建（容器装固定 Rust 工具链），不使用宿主 cargo 产物，保证
-# 打包出的 cubby-kernel 与 PyInstaller 产物同样以 glibc 2.36 为基线。
+# 打包出的 cubby-kernel 与 PyInstaller 产物同样以 glibc 2.41 为基线。
 #
 set -euo pipefail
 
@@ -113,10 +113,9 @@ success "Python 环境就绪"
 # 产物，GTK / WebKitGTK / glib / girepository 则由运行时的系统提供（见
 # cubby-linux.spec 与 spec_common.py 的剔除规则）。PyGObject 只发源码包，要在本机
 # 编译，所以除 pip 之外还要 C 工具链、ninja、gobject-introspection 与 cairo 的开发包。
-# 版本要与发布链一致（.github/workflows/release.yml 同一个 pin）：bookworm 的 glib
-# 是 2.74、gobject-introspection 是 1.74，只支持到 3.48.x；3.50 起改用
-# girepository-2.0（已并入 glib，要求 glib >= 2.80），在那里编不过。
-PYGOBJECT_VERSION="3.48.2"
+# 版本要与发布链一致（.github/workflows/release.yml 同一个 pin）：Debian 13
+# trixie 提供 libgirepository-2.0-dev，PyGObject 3.58.2 走 girepository-2.0。
+PYGOBJECT_VERSION="3.58.2"
 
 pygobject_system_deps=()
 if ! command -v cc >/dev/null 2>&1 && ! command -v gcc >/dev/null 2>&1; then
@@ -125,9 +124,9 @@ fi
 command -v ninja >/dev/null 2>&1 || pygobject_system_deps+=(ninja-build)
 if ! command -v pkg-config >/dev/null 2>&1; then
     # 没有 pkg-config 就无法判断下面两个开发包在不在，一并补上
-    pygobject_system_deps+=(pkg-config libgirepository1.0-dev libcairo2-dev)
+    pygobject_system_deps+=(pkg-config libgirepository-2.0-dev libcairo2-dev)
 else
-    pkg-config --exists gobject-introspection-1.0 || pygobject_system_deps+=(libgirepository1.0-dev)
+    pkg-config --exists girepository-2.0 || pygobject_system_deps+=(libgirepository-2.0-dev)
     pkg-config --exists cairo || pygobject_system_deps+=(libcairo2-dev)
 fi
 PY_INCLUDE=$("$PY" -c 'import sysconfig; print(sysconfig.get_paths()["include"])')
@@ -183,10 +182,10 @@ if ! command -v objdump >/dev/null 2>&1; then
     exit 1
 fi
 
-# ── 3.5 构建原生内核（python:3.12-slim-bookworm 容器）────────────────
-# 内核与 Linux 发布产物同一 glibc 基线：容器 python 3.12 / glibc 2.36，宿主 glibc 较新时
+# ── 3.5 构建原生内核（python:3.15-slim-trixie 容器）──────────────────
+# 内核与 Linux 发布产物同一 glibc 基线：容器 python 3.15 / glibc 2.41，宿主 glibc 不同时
 # 不得直接使用宿主 cargo 产物。channel/components 只从 native/rust-toolchain.toml 读。
-require_cmd docker "Docker（内核在 python:3.12-slim-bookworm 容器内构建；https://docs.docker.com/get-docker/）"
+require_cmd docker "Docker（内核在 python:3.15-slim-trixie 容器内构建；https://docs.docker.com/get-docker/）"
 RUST_TOOLCHAIN="$("$PY" - "$PROJECT_ROOT/native/rust-toolchain.toml" <<'PY'
 import sys
 import tomllib
@@ -204,11 +203,11 @@ if [ -z "$RUST_CHANNEL" ]; then
     exit 1
 fi
 
-info "构建原生内核（python:3.12-slim-bookworm 容器，Rust $RUST_CHANNEL，glibc 2.36 基线）..."
+info "构建原生内核（python:3.15-slim-trixie 容器，Rust $RUST_CHANNEL，glibc 2.41 基线）..."
 docker run --rm \
     -v "$PROJECT_ROOT:/src" -w /src \
     -e RUST_CHANNEL="$RUST_CHANNEL" -e RUST_COMPONENTS="$RUST_COMPONENTS" \
-    python:3.12-slim-bookworm bash -lc '
+    python:3.15-slim-trixie bash -lc '
         set -euo pipefail
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -qq
@@ -225,7 +224,7 @@ if [ ! -f "$PROJECT_ROOT/native/bin/linux-x86_64/cubby-kernel" ]; then
     error "容器构建后未找到 native/bin/linux-x86_64/cubby-kernel"
     exit 1
 fi
-success "原生内核构建完成（bookworm 容器）"
+success "原生内核构建完成（trixie 容器）"
 
 # ── 4. PyInstaller 打包 ───────────────────────────────────────────
 info "PyInstaller 打包 Linux 版本..."

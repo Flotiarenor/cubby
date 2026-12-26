@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import importlib.util
 import os
 import sys
@@ -153,8 +154,14 @@ def check_native_kernel(dist: Path, errors: list, platform: str | None = None,
 
 
 def check_native_image_library(dist: Path, errors: list,
-                               image_rel: str | None = None) -> None:
-    """产物必须带当前平台的进程内 Rust 图像库（桌面 Python 经 ctypes 加载）。"""
+                               image_rel: str | None = None,
+                               platform: str | None = None,
+                               verify_abi: bool = False) -> None:
+    """产物必须带当前平台的进程内 Rust 图像库（桌面 Python 经 ctypes 加载）。
+
+    当 ``verify_abi=True`` 且目标平台与当前运行平台一致时，用 ``ctypes.CDLL``
+    加载该库并校验 ``cubby_image_abi_version() == 1``。
+    """
     if image_rel is None:
         try:
             image_rel = native_image_library_artifact()
@@ -165,6 +172,20 @@ def check_native_image_library(dist: Path, errors: list,
     if not path.is_file() or path.stat().st_size <= 0:
         errors.append(f'产物缺少进程内图像库: {image_rel}'
                       f'（打包前要随 tools/build_native.py 构建并收集；运行时图像能力依赖它）')
+        return
+    if not verify_abi or _platform_name(platform) != _platform_name():
+        return
+    try:
+        lib = ctypes.CDLL(str(path))
+        abi_fn = lib.cubby_image_abi_version
+        abi_fn.argtypes = []
+        abi_fn.restype = ctypes.c_uint32
+        version = int(abi_fn())
+    except Exception as e:
+        errors.append(f'进程内图像库加载失败: {image_rel}（{e}）')
+        return
+    if version != 1:
+        errors.append(f'进程内图像库 ABI 版本不匹配: {image_rel}（期望 1，实际 {version}）')
 
 
 def check_licenses(dist: Path, errors: list,
@@ -308,6 +329,8 @@ def main(argv: list) -> int:
     parser = argparse.ArgumentParser(description='校验 PyInstaller 产物目录')
     parser.add_argument('dist_dir', help='PyInstaller 产物目录（COLLECT 输出）')
     parser.add_argument('--expect-exe', default=None, help='期望存在的可执行文件名')
+    parser.add_argument('--verify-image-abi', action='store_true',
+                        help='在匹配平台时用 ctypes 加载进程内图像库并校验 ABI 版本')
     args = parser.parse_args(argv[1:])
 
     dist = Path(args.dist_dir)
@@ -320,15 +343,15 @@ def main(argv: list) -> int:
     platform = _platform_name()
     check_required_files(dist, errors, platform)
     check_native_kernel(dist, errors, platform)
-    check_native_image_library(dist, errors)
+    check_native_image_library(dist, errors, platform=platform, verify_abi=args.verify_image_abi)
     check_licenses(dist, errors)
 
     # Linux 产物必须自带当前解释器的 libpython 共享库：目标发行版不像构建容器那样在
     # 系统路径里有 /usr/local/lib/libpython3.x.so.1.0；缺了它启动直接报 "Failed to
-    # load Python shared library"。这里固定为 Linux 发布链的 3.12（见
-    # docs/ci-and-release.md）；只检查 "存在某个 libpython" 会被 apt 带来的 3.11 骗过。
-    if platform != 'nt' and not any(dist.rglob('libpython3.12.so.1.0')):
-        errors.append('产物缺少 libpython3.12.so.1.0（启动时会找不到 Python 共享库）')
+    # load Python shared library"。这里固定为 Linux 发布链的 3.15；只检查 "存在某个
+    # libpython" 会被 apt 带来的发行版 Python 骗过。
+    if platform != 'nt' and not any(dist.rglob('libpython3.15.so.1.0')):
+        errors.append('产物缺少 libpython3.15.so.1.0（启动时会找不到 Python 共享库）')
 
     # .sh 启动器必须可执行（Windows 没有 POSIX 可执行位，只对非 Windows 产物判）
     launcher_name = _web_only_launcher(platform)

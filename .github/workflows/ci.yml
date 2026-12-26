@@ -29,11 +29,13 @@ name: ci
 # 检查算通过"这个开关。改用 job 级过滤：一个便宜的 changes job 先算出变更集，其余 job 用
 # `if:` 决定跑不跑 —— 被 `if` 跳过的 job 会以 Success 上报，必需检查因此不会被卡住。
 #
-#   只有 .md 改动  → changes + docs（约 10 秒），代码门禁全部跳过
-#   .md + 代码     → 全跑
-#   只有代码       → 除 docs 外全跑
+#   只有 .md 改动      → changes + docs（约 10 秒），代码门禁全部跳过
+#   只有 android/**    → changes（android=true，不触发桌面端门禁）
+#   .md + 桌面代码     → 全跑
+#   只有桌面代码       → 除 docs 外全跑
 #
-# 判定规则只有两条分支（见 changes job）：`*.md` 算文档，其余任何文件都算"动了代码"。
+# 判定规则有三条分支（见 changes job）：`*.md` 算文档，`android/*` 算 Android 端，
+# 其余任何文件都算"动了桌面代码"。
 # 因此 LICENSE / .gitignore 这类少见改动会照常全跑 —— 宁可多跑一次，不要少跑一次；
 # 判定不出变更集时（例如强推导致取不到比对点）同样按"动了代码"处理。
 # 哪些东西算"代码"：除 `*.md` 之外的一切，包括 docs/Releases/**（打包 spec 与资源，是构建
@@ -74,13 +76,15 @@ jobs:
     outputs:
       code: ${{ steps.classify.outputs.code }}
       docs: ${{ steps.classify.outputs.docs }}
+      android: ${{ steps.classify.outputs.android }}
     steps:
       - uses: actions/checkout@v4
         with:
           # 要与比对点算出完整变更集，浅克隆里没有那些对象
           fetch-depth: 0
 
-      # 判定只有两条分支：`*.md` 算文档，其余任何文件都算"动了代码"。
+      # 判定有三条分支：`*.md` 算文档，`android/*` 算 Android 端（不触发桌面端门禁），
+      # 其余任何文件都算"动了桌面代码"。
       # 用 bash 的 case 而不是 on: 上的 `**/*.md`：case 模式里 `*` 可以跨 `/`，根目录与
       # 任意层级的 .md 都命中，不依赖 `**` 是否匹配"零个目录"（这一点文档没有定论）。
       - id: classify
@@ -96,6 +100,7 @@ jobs:
             echo "手动触发：全部跑"
             echo "code=true" >> "$GITHUB_OUTPUT"
             echo "docs=true" >> "$GITHUB_OUTPUT"
+            echo "android=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -118,11 +123,13 @@ jobs:
 
           code=false
           docs=false
+          android=false
           while IFS= read -r f; do
             [ -z "$f" ] && continue
             case "$f" in
-              *.md) docs=true ;;
-              *)    code=true ;;
+              *.md)      docs=true ;;
+              android/*) android=true ;;
+              *)         code=true ;;
             esac
           done <<< "$changed"
 
@@ -134,6 +141,7 @@ jobs:
 
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "docs=$docs" >> "$GITHUB_OUTPUT"
+          echo "android=$android" >> "$GITHUB_OUTPUT"
 
   docs:
     name: docs（AGENTS.md 引用一致性）
@@ -198,8 +206,6 @@ jobs:
         run: python tools/check_plugins.py
 
       # 后端分层门禁：禁 Mixin 切分、文件行数上限、只有入口可以加载兄弟模块。
-      # 尚未迁移的插件靠 tools/layering_allowlist/<plugin>.txt 豁免（每个插件一份，
-      # 迁移完成即删除），因此这条步骤在迁移进行中是"逐插件收紧"的棘轮。
       - name: 插件后端分层检查
         run: python tools/check_plugin_layering.py
 
@@ -212,8 +218,8 @@ jobs:
       - name: 图标 sprite 一致性（sprite ↔ icon_data ↔ 引用）
         run: python tools/build_icons.py --check
 
-      # 图标是逐字节比对：只有几何绘制、不读字体，所以这一条能跑在 Linux 的 lint 上。
-      - name: 应用图标一致性（res/brand ↔ 生成脚本，逐字节、不读字体）
+      # 图标按像素比对（不比压缩字节，避免 zlib 版本差异导致误报）：只有几何绘制、不读字体，所以能跑在 Linux 的 lint 上。
+      - name: 应用图标一致性（res/brand ↔ 生成脚本，按像素比对、不读字体）
         run: python tools/build_brand.py --check-icons
 
       # 向导图只做形态校验（存在 / 可解码 / 尺寸对得上三档 DPI）：向导图要用 Windows
@@ -461,7 +467,7 @@ jobs:
             -e RUST_CHANNEL='${{ steps.rust.outputs.channel }}' \
             -e RUST_COMPONENTS='${{ steps.rust.outputs.components }}' \
             -e DISPLAY= \
-            python:3.12-slim-bookworm bash -lc '
+            python:3.15-slim-trixie bash -lc '
               set -euo pipefail
               export DEBIAN_FRONTEND=noninteractive
               apt-get update -qq
@@ -504,8 +510,6 @@ jobs:
             python: '3.15'
           - os: ubuntu-latest
             python: '3.15'
-          - os: ubuntu-latest
-            python: '3.12'
     steps:
       - uses: actions/checkout@v4
 
@@ -707,29 +711,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Windows 走 setup-python；Linux 用发行版 python3 + venv —— setup-python 那份
-      # libpython 与打包产物不兼容：产物启动时报
-      # "Failed to load Python shared library .../libpython3.12.so.1.0"（详见 release.yml
-      # build job 的注释）。venv 的 bin 追加到 GITHUB_PATH，后续 `python` 就是它。
+      # 两个平台都用 setup-python：Windows 在宿主跑 PyInstaller；Linux 的构建在
+      # python:3.15-slim-trixie 容器内完成，宿主 Python 只服务工具脚本（check_build_tree 等）。
       - uses: actions/setup-python@v5
-        if: runner.os == 'Windows'
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
           cache-dependency-path: |
             requirements.txt
             requirements-dev.txt
-
-      - name: Linux 构建前置（发行版 Python + venv + binutils）
-        if: runner.os == 'Linux'
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq python3 python3-venv python3-pip binutils
-          # venv 放在工作区**外面**：放进仓库会被 ruff 之类的工具当成源码扫到
-          # （extend-exclude 里没有 .venv-build，实测 verify 的 ruff 直接炸掉）。
-          python3 -m venv "$RUNNER_TEMP/cubby-build-venv"
-          echo "$RUNNER_TEMP/cubby-build-venv/bin" >> "$GITHUB_PATH"
 
       - name: 读取固定的 Rust 工具链（native/rust-toolchain.toml）
         id: rust
@@ -770,7 +760,7 @@ jobs:
           npm --prefix shell/frontend run build
 
       # 所有打包入口都在 PyInstaller 之前构建内核：Windows 宿主装固定 Rust 后构建；
-      # Linux 在 bookworm 容器内构建（见下一步），避免宿主 glibc 2.39 混进产物。
+      # Linux 在 trixie 容器内构建（见下一步），与发布产物保持同一 glibc 2.41 基线。
       - name: 构建原生内核（Windows 宿主）
         if: runner.os == 'Windows'
         run: |
@@ -787,21 +777,21 @@ jobs:
           --log-level WARN
           ${{ matrix.spec }}
 
-      # Linux 产物在 python:3.12-slim-bookworm 容器里构建（glibc 2.36 基线）：容器内装固定
+      # Linux 产物在 python:3.15-slim-trixie 容器里构建（glibc 2.41 基线）：容器内装固定
       # Rust 与既有构建依赖，先 build_native 再 PyInstaller；宿主不安装 Rust、也不用宿主二进制。
-      - name: 内核构建 + PyInstaller 打包（Linux，python:3.12-slim-bookworm 容器）
+      - name: 内核构建 + PyInstaller 打包（Linux，python:3.15-slim-trixie 容器）
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
           docker run --rm -v "$PWD:/src" -w /src \
             -e RUST_CHANNEL='${{ steps.rust.outputs.channel }}' \
             -e RUST_COMPONENTS='${{ steps.rust.outputs.components }}' \
-            python:3.12-slim-bookworm bash -lc '
+            python:3.15-slim-trixie bash -lc '
             set -euo pipefail
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq
             apt-get install -y -qq binutils build-essential ninja-build pkg-config \
-              libgirepository1.0-dev libcairo2-dev \
+              libgirepository-2.0-dev libcairo2-dev \
               gir1.2-gtk-3.0 gir1.2-webkit2-4.1 curl ca-certificates
             export RUSTUP_HOME=/tmp/rustup CARGO_HOME=/tmp/cargo
             export PATH="/tmp/cargo/bin:$PATH"
@@ -811,11 +801,11 @@ jobs:
             python -m venv /tmp/venv
             /tmp/venv/bin/pip install -q --upgrade pip
             /tmp/venv/bin/pip install -q -r requirements-dev.txt
-            /tmp/venv/bin/pip install -q "PyGObject==3.48.2"
+            /tmp/venv/bin/pip install -q "PyGObject==3.58.2"
             /tmp/venv/bin/python tools/build_native.py
             /tmp/venv/bin/python tools/build_native.py --check
             /tmp/venv/bin/python -m PyInstaller --workpath .build-work --distpath .build-dist --noconfirm --log-level WARN docs/Releases/cubby-linux.spec
-            # 产物内核在 bookworm 基线内构建；显式补可执行位（不依赖 PyInstaller 对数据文件权限的行为）
+            # 产物内核在 trixie 基线内构建；显式补可执行位（不依赖 PyInstaller 对数据文件权限的行为）
             chmod +x .build-dist/Cubby/native/bin/linux-x86_64/cubby-kernel
             # 只跑 HTTP 服务的启动器随 datas 进来不保留可执行位，check_build_tree 会断言可执行
             chmod +x .build-dist/Cubby/cubby-web.sh
@@ -840,11 +830,19 @@ jobs:
           python tools/debug/kernel_session.py --bin .build-dist/Cubby/${{ matrix.kernel }} --samples $samples
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: 产物内内核直跑冒烟（Linux）
+      # trixie 构建的内核以 glibc 2.41 为基线，ubuntu-latest 宿主 glibc 2.39 无法直接运行，
+      # 放到 debian:13 容器里直跑冒烟。
+      - name: 产物内内核直跑冒烟（Linux，debian:13 容器）
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          python tools/debug/kernel_session.py --bin .build-dist/Cubby/${{ matrix.kernel }} --samples "$RUNNER_TEMP/cubby-product-kernel-samples"
+          docker run --rm -v "$PWD:/src:ro" -w /src debian:13 bash -lc '
+            set -euo pipefail
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq >/dev/null
+            apt-get install -y -qq python3 >/dev/null
+            python3 tools/debug/kernel_session.py --bin .build-dist/Cubby/${{ matrix.kernel }} --samples /tmp/cubby-product-kernel-samples
+          '
 
       - name: 上传产物（供人工验证，非发布）
         uses: actions/upload-artifact@v4

@@ -199,7 +199,7 @@ def _copy_minimal_project(dest: Path, kernel_rel: str | None = None,
     # 噪声：缓存目录与字节码不应进包
     cache = plugin / '__pycache__'
     cache.mkdir()
-    (cache / 'main.cpython-312.pyc').write_bytes(b'\x00\x01')
+    (cache / 'main.cpython-315.pyc').write_bytes(b'\x00\x01')
 
     # 用户数据不应进包
     (dest / 'data').mkdir()
@@ -540,6 +540,7 @@ def check_hidden_imports(errors: list, plugins_dir: Path | None = None,
 # 这些库必须从产物里剔除：打进去会与系统 WebKitGTK 依赖的那份同时进进程。
 SYSTEM_LIBS_MUST_GO = [
     'libgirepository-1.0.so.1',
+    'libgirepository-2.0.so.0',
     'libglib-2.0.so.0',
     'libgobject-2.0.so.0',
     'libgio-2.0.so.0',
@@ -554,9 +555,9 @@ SYSTEM_LIBS_MUST_GO = [
 ]
 # 这些必须留在产物里：过滤规则只能命中系统 GUI 库，不能误伤解释器与加密库。
 SYSTEM_LIBS_MUST_STAY = [
-    '_gi.cpython-312-x86_64-linux-gnu.so',
+    '_gi.cpython-315-x86_64-linux-gnu.so',
     'libcairo.so.2',
-    'libpython3.12.so.1.0',
+    'libpython3.15.so.1.0',
     'libssl.so.3',
 ]
 # gi.repository.* 里至少这些命名空间要被排除（pywebview GTK 后端导入的，
