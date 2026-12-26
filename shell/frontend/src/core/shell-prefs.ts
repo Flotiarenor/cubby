@@ -248,19 +248,59 @@ export function setPluginAlpha(plugin: string, alpha: number | null): void {
 
 
 export function setShellVar(key: string, value: string): void {
-  if (!isValidVarName(key) || !isStorableVarValue(value)) {
-    console.warn('[ShellPrefs] 忽略非法的外观变量:', key, value)
-    return
-  }
-  const effective = clampGlassValue(key, value)
-  state.colors[key] = effective
-  patchShellPrefs({ colors: { [key]: effective } })
+  patchShellVars({ [key]: value })
 }
 
 /** 删除一个外观变量（恢复默认：留着旧值会永久压住 variables.css 的默认）。 */
 export function clearShellVar(key: string): void {
-  delete state.colors[key]
-  patchShellPrefs({ colors: { [key]: null } })
+  patchShellVars({ [key]: null })
+}
+
+/** 批量写入或删除外观变量（单次重画、单次合并补丁，避免切预设或重置时逐键抖动）。 */
+export function patchShellVars(vars: Record<string, string | null>): void {
+  const colorsPatch: Record<string, string | null> = {}
+  for (const [key, raw] of Object.entries(vars)) {
+    if (raw === null) {
+      if (key in state.colors) {
+        delete state.colors[key]
+      }
+      colorsPatch[key] = null
+      continue
+    }
+    if (!isValidVarName(key) || !isStorableVarValue(raw)) {
+      console.warn('[ShellPrefs] 忽略非法的外观变量:', key, raw)
+      continue
+    }
+    const effective = clampGlassValue(key, raw)
+    state.colors[key] = effective
+    colorsPatch[key] = effective
+  }
+  if (Object.keys(colorsPatch).length) {
+    patchShellPrefs({ colors: colorsPatch })
+  }
+}
+
+/** 原子切换主题并同步更新一组外观变量（切浅/深模式清理旧覆盖、应用主题预设共用）。 */
+export function setShellThemeWithVars(theme: Theme, vars: Record<string, string | null>): void {
+  state.theme = theme
+  const colorsPatch: Record<string, string | null> = {}
+  for (const [key, raw] of Object.entries(vars)) {
+    if (raw === null) {
+      delete state.colors[key]
+      colorsPatch[key] = null
+      continue
+    }
+    if (!isValidVarName(key) || !isStorableVarValue(raw)) {
+      console.warn('[ShellPrefs] 忽略非法的外观变量:', key, raw)
+      continue
+    }
+    const effective = clampGlassValue(key, raw)
+    state.colors[key] = effective
+    colorsPatch[key] = effective
+  }
+  const patch: Record<string, unknown> = { theme }
+  if (Object.keys(colorsPatch).length) patch.colors = colorsPatch
+  patchShellPrefs(patch)
 }
 
 export function setShellBackground(patch: Partial<BackgroundPrefs>): void {
