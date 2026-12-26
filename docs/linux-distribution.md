@@ -132,7 +132,7 @@ WantedBy=multi-user.target
 
 **用源码 + 依赖安装**（多阶段：Node 构建前端 → Python 运行时镜像），不复用 PyInstaller 产物：
 
-1. **glibc 与基镜像耦合**：PyInstaller 不打包 glibc，产物要求运行环境的 glibc ≥ 构建机的 glibc；CI 在 `ubuntu-latest` 上构建，基线偏高，塞进 `debian:bookworm-slim` 这类基镜像会动态链接失败，而源码镜像里解释器与基镜像同源。
+1. **glibc 与基镜像耦合**：PyInstaller 不打包 glibc，产物要求运行环境的 glibc ≥ 构建机的 glibc；源码镜像里解释器与基镜像同源，不会出现宿主 glibc 偏旧导致动态链接失败的问题。
 2. **多架构与体量**：PyInstaller 不能交叉编译，产物只有 x64 一份，而源码镜像同一份 Dockerfile 能出 arm64（§4.5）；`python:3.15-slim` 装的依赖与产物里那批是同一批，"用产物更小"不成立，源码镜像还能给出真实 traceback，与服务器定位一致。
 
 代价：镜像不经过 `tools/check_build_tree.py` 的冻结产物校验，验收只能靠"起得来 + `/health` + 页面能开"；前端产物必须显式 COPY —— 源码路径下缺 `shell/frontend/dist` 的表现是白屏。构建上下文另需 `.dockerignore`（排除 `venv/`、`shell/frontend/node_modules`、`shell/frontend/dist`、`.build-*`、`data/`、`.config/`），否则 `COPY shell/frontend/` 会把本机 `node_modules` 带进镜像。
@@ -140,12 +140,12 @@ WantedBy=multi-user.target
 ### 4.2 Dockerfile（仓库根）
 
 ```dockerfile
-FROM node:24-bookworm-slim AS frontend
+FROM node:24-trixie-slim AS frontend
 WORKDIR /src
 COPY shell/frontend/ /src/
 RUN npm ci && npm run build
 
-FROM python:3.15-slim-bookworm
+FROM python:3.15-slim-trixie
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 CUBBY_HOME=/data
 WORKDIR /app
 COPY requirements.txt ./
@@ -297,15 +297,14 @@ E 段另有两项人工判据：浏览器打开 `http://127.0.0.1:18080` 要能�
 
 ## 9. 风险与取舍
 
-- **glibc 基线（已实装）**：发布用的 Linux 产物在 `python:3.12-slim-bookworm` 容器里构建
-  （Python 3.12.16、glibc 2.36），覆盖 Debian 12 / Synology DSM 7 / TrueNAS SCALE。原因与证据：
-  在 `ubuntu-latest`（24.04，glibc 2.39）上构建出的 tar.gz 到那些机器上会报
-  `version 'GLIBC_2.36' not found`；改用容器后，产物在 `debian:12` 里启动并通过
-  `/health`，在 `ubuntu:22.04`（2.35）里仍失败。构建与冒烟步骤在 `release.yml` 与
-  `package-smoke.yml` 的 Linux 分支，机制见 [ci-and-release.md](./ci-and-release.md) 的
-  打包链路一节。Linux 容器固定 Python 3.12.16：PyGObject 3.48.2 不支持 3.15，而支持 3.15 的
-  PyGObject 3.59 需要 Debian 12 没有的 GLib 2.84；Windows 构建、CI 与本地开发已使用
-  Python 3.15.3。要 Linux 也用 3.15，需要同步提高 glibc 基线与 PyGObject 版本。
+- **glibc 基线（已实装）**：2.0 发布用的 Linux 产物在 `python:3.15-slim-trixie` 容器里构建
+  （Python 3.15、glibc 2.41、PyGObject 3.58.2、`libgirepository-2.0-dev`），并在 `debian:13`
+  容器里完成 `/health`、应用侧内核与 Xvfb 建窗冒烟。原因与证据：2.0 统一使用 Python 3.15，
+  支持 3.15 的 PyGObject 3.58.2 要求 girepository-2.0 与 GLib ≥ 2.80（Debian 13 提供 GLib 2.84）；
+  因此 tar.gz 产物要求宿主 glibc ≥ 2.41（覆盖 Debian 13+ 与现代发行版）。glibc 低于 2.41 的旧宿主
+  （如 Debian 12 / Synology DSM 7 / TrueNAS SCALE / Ubuntu 22.04）无法直接运行 tar.gz，应改走
+  容器镜像路径（§4）。构建与冒烟步骤在 `release.yml` 与 `package-smoke.yml` 的 Linux 分支，
+  机制见 [ci-and-release.md](./ci-and-release.md) 的打包链路一节。
 - **桌面窗口依赖系统 WebKitGTK（已实装）**：产物只带 Python 绑定 `gi` / `_gi`，GTK 3 与
   WebKitGTK 由用户系统提供，因此"能不能开窗"取决于发行版是否装了它们；缺的时候启动探测
   打印安装命令并退回 `--web-only`（日志

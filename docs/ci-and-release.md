@@ -22,14 +22,14 @@
 | 类型检查（测试） | `python -m pyright tests` | **本地按需**；仍是基线，不进 CI（见 §6） |
 | 单元测试 | `python tools/plugin_ci.py --core` + `--plugin <name>` | **failures=0 / errors=0**（硬门禁；CI 按插件矩阵拆分，见 §2；本地仍可跑全量 `unittest discover`） |
 | 浏览器冒烟（壳交互） | `python tools/shell_e2e_smoke.py` | **14 条用例通过 / 0 跳过**（硬门禁；CI 的 `shell-e2e` job 跑同一条：真实壳 + 无头 Chrome，跑壳整体链路（导航渲染 / iframe 挂载 / 生命周期通知 / 控制台错误）与分隔条（侧栏拖动逐帧跟随 / 落盘 / 把手占位）两条用例。缺 selenium / Chrome / 已构建的 `shell/frontend/dist`、有用例被跳过、用例数少于预期，一律以非 0 退出 —— 跳过不算通过。其余 7 个 `*_e2e.py` 不进 CI） |
-| 原生内核真实解码（`kernel-e2e`） | `python tools/debug/kernel_session.py --bin native/bin/<platform-key>/cubby-kernel[.exe] --samples <真实样本目录> --no-generate --expect-frame`（无解码器平台用合成样本 + `--expect-no-decoder`） | CI 的 `kernel-e2e` 三条 matrix：Windows 用 `choco install ffmpeg` + 真实 H.264 样本 `--expect-frame`；Linux with-gstreamer 装 `ffmpeg` 与 GStreamer 运行时插件后 `--expect-frame`；Linux no-gstreamer 在 `python:3.12-slim-bookworm` 干净容器内先断言 `ldconfig -p`/`dpkg -l` 无 GStreamer，再以 `DISPLAY=` 跑 `--expect-no-decoder`。ffmpeg 这里仅用于生成真实测试样本（测试夹具），不进入产品运行时。合成 `sample.mp4` 不能验证解码，旧 `--expect-no-decoder` 在 Windows 不再适用；断言失败即 job 失败，不使用跳过 |
+| 原生内核真实解码（`kernel-e2e`） | `python tools/debug/kernel_session.py --bin native/bin/<platform-key>/cubby-kernel[.exe] --samples <真实样本目录> --no-generate --expect-frame`（无解码器平台用合成样本 + `--expect-no-decoder`） | CI 的 `kernel-e2e` 三条 matrix：Windows 用 `choco install ffmpeg` + 真实 H.264 样本 `--expect-frame`；Linux with-gstreamer 装 `ffmpeg` 与 GStreamer 运行时插件后 `--expect-frame`；Linux no-gstreamer 在 `python:3.15-slim-trixie` 干净容器内先断言 `ldconfig -p`/`dpkg -l` 无 GStreamer，再以 `DISPLAY=` 跑 `--expect-no-decoder`。ffmpeg 这里仅用于生成真实测试样本（测试夹具），不进入产品运行时。合成 `sample.mp4` 不能验证解码，旧 `--expect-no-decoder` 在 Windows 不再适用；断言失败即 job 失败，不使用跳过 |
 | 运行时禁止 print | `python -m unittest tests.test_no_print_in_runtime` | 通过（硬门禁） |
 | 前端转义一致性 | `node tools/check_frontend_escape.cjs` | **OK**（硬门禁） |
 | 前端依赖漏洞 | `python tools/check_npm_audit.py` | **OK**（硬门禁；脚本内固定官方 registry，见下） |
 | 前端类型+构建 | `npm --prefix shell/frontend run build` | 通过（硬门禁） |
 | 图标 sprite 一致性 | `python tools/build_icons.py --check` | **OK**（硬门禁；校验 `res/icons/icons.svg` 与 `res/icons/icon_data.json` 同步，且模板/manifest 引用的图标全部已冻结） |
 | 图标与安装器图一致性 | 本地 `python tools/build_brand.py --check`（图标比像素、向导图比字节）；CI lint 跑 `--check-icons`（逐像素）与 `--check-banners`（形态：存在 / 可解码 / 尺寸） | **OK**（硬门禁；`res/brand/` 主图标与 `docs/Releases/installer-*.png` 都要与 `tools/build_brand.py` 及 `res/brand/source/` 母版对得上。为什么图标比像素不比字节：PNG 由 zlib 压缩，同一份 pillow 在不同发行版里链的 zlib 版本不同，压缩流就不同而解码像素完全一致 —— 逐字节会在 runner 上整批误报。为什么 CI 不比对向导图内容：向导图里的中文用 `C:/Windows/Fonts` 的系统字体渲染，runner 上没有那套字体、Windows Server 镜像的字体版本也与开发机不同，同一份脚本渲染出的像素会不同 —— 内容比对只在生成它们的机器上有意义，因此留在本地 `--check`；CI 的 `--check-banners` 只查存在/可解码/尺寸三档 DPI） |
-| 打包冒烟 + 产物校验 | `python tools/check_build_tree.py <dist>/Cubby --expect-exe <Cubby.exe|Cubby|Cubby.bin>`；随后 `python tools/debug/kernel_session.py --bin <dist>/Cubby/native/bin/<platform-key>/cubby-kernel[.exe] --samples <临时目录>` 直跑内核 | 通过（硬门禁；CI 里只在 push main / 手动触发 / 打包路径变更时跑。所有打包入口都直跑产物内内核；`--app-url` 应用侧冒烟只加在已有壳启动步骤的入口：`release.yml` Windows 与 `release.yml`/`package-smoke.yml` 的 Linux `debian:12` web-only 步骤） |
+| 打包冒烟 + 产物校验 | `python tools/check_build_tree.py <dist>/Cubby --expect-exe <Cubby.exe|Cubby|Cubby.bin>`；随后 `python tools/debug/kernel_session.py --bin <dist>/Cubby/native/bin/<platform-key>/cubby-kernel[.exe] --samples <临时目录>` 直跑内核 | 通过（硬门禁；CI 里只在 push main / 手动触发 / 打包路径变更时跑。所有打包入口都直跑产物内内核；`--app-url` 应用侧冒烟只加在已有壳启动步骤的入口：`release.yml` Windows 与 `release.yml`/`package-smoke.yml` 的 Linux `debian:13` web-only 步骤） |
 
 > `unittest` 这一行里包含插件前端的脚本契约用例：`tests/test_*_js.py` 包装器调用
 > `tests/js/*.mjs`（无 node 时自动 skip），覆盖 `image_viewer_app_split` /
@@ -99,9 +99,8 @@ node tools/check_frontend_escape.cjs
 > `[NOT_IMPLEMENTED] /-/npm/v1/security/* not implemented yet` —— 工具在跑、结论为空，
 > 这个仓库因此从来没检查过前端依赖漏洞（实装当天查出 5 条）。脚本内部固定
 > `--registry=https://registry.npmjs.org`，不依赖使用者配置；registry 不可达时跳过而非判失败。
-> 当前有 9 条例外（`vite` 八条 + `esbuild` 一条，均为 dev server 场景，只能随 vite 8 消除），
-> 登记在 `tools/check_npm_audit.py` 的 `ACCEPTED`；**登记项会自动过期**：上游修好后不删，
-> 门禁会因为它"已不在报告里"而报错。Vite 跨大版本升级见 §8。
+> 例外机制登记在 `tools/check_npm_audit.py` 的 `ACCEPTED`（当前已清空为 `{}`，旧例外随 Vite 8 升级移除）；**登记项会自动过期**：上游修好后不删，
+> 门禁会因为它"已不在报告里"而报错。
 
 ---
 
@@ -111,18 +110,18 @@ node tools/check_frontend_escape.cjs
 
 | job | runner | 内容 |
 | --- | --- | --- |
-| `changes` | ubuntu | 变更集判定：算出这次只动了文档还是动了代码，其余 job 靠它的输出决定跑不跑 |
+| `changes` | ubuntu | 变更集判定：算出这次只动了文档、只动了 Android 探测工程（`android/**`）还是动了桌面代码，其余 job 靠它的输出决定跑不跑 |
 | `plugins` | ubuntu | 从 `plugins/*/manifest.json` 读出插件名，输出 JSON 矩阵；不维护第二份插件清单 |
 | `lint` | ubuntu | ruff + 插件规范 + 插件后端分层 + 打包规则 + 版本一致性 + 图标 sprite + 应用图标一致性（`build_brand.py --check-icons`，逐像素、不读字体、不比字节）+ 安装器向导图形态（`--check-banners`：存在 / 可解码 / 尺寸）+ 测试文件可运行性 + 文档引用一致性 |
 | `docs` | ubuntu | **只在变更集含 `.md` 时跑**：文档引用一致性（`tools/check_docs.py`） |
 | `typecheck` | windows | pyright 内核 + 全部插件（零错误硬门禁） |
 | `native` | windows + ubuntu | 内核 Rust 质量门禁：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --locked`；不装 GStreamer 开发包，构建通过即证明内核没有构建期 GStreamer 硬链接 |
-| `test` | windows py3.15；ubuntu py3.12 + 3.15 | 共享测试（`tools/plugin_ci.py --core`，不含插件专属测试）；安装 `requirements-dev.txt`（含仅测试用的 Pillow 夹具），并运行 `test_no_pillow_runtime.py` 静态 AST + 屏蔽 PIL 导入的动态门禁 |
+| `test` | windows py3.15；ubuntu py3.15 | 共享测试（`tools/plugin_ci.py --core`，不含插件专属测试）；安装 `requirements-dev.txt`（含仅测试用的 Pillow 夹具），并运行 `test_no_pillow_runtime.py` 静态 AST + 屏蔽 PIL 导入的动态门禁 |
 | `plugin` | windows + ubuntu，py3.15 | **每个插件一条 job**：`tools/plugin_ci.py --plugin <name>`；安装 `requirements-dev.txt` 供 Pillow 夹具/对拍使用（运行时不导入 Pillow）；失败直接落到插件名 |
 | `frontend` | ubuntu | 转义门禁 + `npm ci` + `vue-tsc --noEmit` + `vite build` |
 | `shell-e2e` | ubuntu | 真实浏览器冒烟：构建前端后跑 `tools/shell_e2e_smoke.py`（真实壳 + 无头 Chrome，壳整体链路 + 分隔条，共 14 条用例）；缺环境或有用例被跳过都判失败 |
-| `kernel-e2e` | windows + ubuntu（3 条 matrix：windows / linux-with-gstreamer / linux-no-gstreamer） | 真实平台解码：按 `native/rust-toolchain.toml` 装固定 Rust、`tools/build_native.py` 构建内核（no-gstreamer 在 `python:3.12-slim-bookworm` 干净容器内构建）；Windows `choco install ffmpeg`；with-gstreamer 装 `ffmpeg` 与 `gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav`（ffmpeg 仅用于生成真实测试样本）；先由 `kernel_session.py` 合成构造补齐 17 种样本，再把 `sample.mp4` 覆盖为 ffmpeg 生成的真实 H.264，Windows/with-gstreamer 跑 `--samples <目录> --no-generate --expect-frame`，no-gstreamer 先断言 `ldconfig -p`/`dpkg -l` 无 GStreamer 再以 `DISPLAY=` 跑 `--expect-no-decoder`；断言失败即 job 失败，不使用跳过。`package` 的 `needs` 不纳入本 job |
-| `package` | windows + ubuntu | 真实跑「安装固定 Rust → `tools/build_native.py`（Linux 在 `python:3.12-slim-bookworm` 容器内）→ PyInstaller → `check_build_tree.py` → `kernel_session.py --bin` 直跑」；**只在 push `main` / 手动触发时跑**（日常 push 由 `package-smoke` 按路径兜底，产物仅作 artifact；`ci.yml` 的 `--expect-exe` 为 `Cubby.exe` / `Cubby.bin`） |
+| `kernel-e2e` | windows + ubuntu（3 条 matrix：windows / linux-with-gstreamer / linux-no-gstreamer） | 真实平台解码：按 `native/rust-toolchain.toml` 装固定 Rust、`tools/build_native.py` 构建内核（no-gstreamer 在 `python:3.15-slim-trixie` 干净容器内构建）；Windows `choco install ffmpeg`；with-gstreamer 装 `ffmpeg` 与 `gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav`（ffmpeg 仅用于生成真实测试样本）；先由 `kernel_session.py` 合成构造补齐 17 种样本，再把 `sample.mp4` 覆盖为 ffmpeg 生成的真实 H.264，Windows/with-gstreamer 跑 `--samples <目录> --no-generate --expect-frame`，no-gstreamer 先断言 `ldconfig -p`/`dpkg -l` 无 GStreamer 再以 `DISPLAY=` 跑 `--expect-no-decoder`；断言失败即 job 失败，不使用跳过。`package` 的 `needs` 不纳入本 job |
+| `package` | windows + ubuntu | 真实跑「安装固定 Rust → `tools/build_native.py`（Linux 在 `python:3.15-slim-trixie` 容器内）→ PyInstaller → `check_build_tree.py` → `kernel_session.py --bin` 直跑」；**只在 push `main` / 手动触发时跑**（日常 push 由 `package-smoke` 按路径兜底，产物仅作 artifact；`ci.yml` 的 `--expect-exe` 为 `Cubby.exe` / `Cubby.bin`） |
 
 **真实浏览器门禁的依赖从哪来**（`shell-e2e`）：
 
@@ -144,7 +143,7 @@ node tools/check_frontend_escape.cjs
 | `.md` + 代码 | 全跑 |
 | 只有代码 | 除 `docs` 外全跑 |
 
-判定规则只有两条分支（`changes` job）：`*.md` 算文档，**其余任何文件都算"动了代码"**——
+判定规则区分三类输出（`changes` job）：`*.md` 算文档，`android/**` 单独归为 Android 探测工程改动（不触发桌面 `code` 门禁），**其余任何文件都算"动了桌面代码"**——
 包括 `docs/Releases/**`（是 PyInstaller spec 与打包资源，属构建输入而非文档）、
 `.github/workflows/**`（工作流自身改动必须验证，改坏一次会静默失去所有门禁）、
 `tools/**` 与 `tests/**`。`LICENSE` / `.gitignore` / `.gitattributes` 这类少见改动因此
@@ -163,7 +162,7 @@ node tools/check_frontend_escape.cjs
 「只改注释/格式」的代码改动**无法按路径识别**，只能照常跑全量——这是刻意接受的
 代价：判定宁可多跑，不要少跑。
 
-**日常 push 实际跑的 job**：`changes` + `plugins` + `lint` + `typecheck` + `test`×4 +
+**日常 push 实际跑的 job**：`changes` + `plugins` + `lint` + `typecheck` + `test`×2（`windows/3.15`、`ubuntu/3.15`）+
 `plugin`×（插件数 × 2 平台，当前 8 个插件 = 16）+ `frontend` + `shell-e2e` + `native`×2 +
 `kernel-e2e`×3。`package`×2 被 `if:`
 关在 push `main` / 手动触发上（被跳过的 job 仍会列在运行页面上显示 `skipped`，但不消耗
@@ -211,14 +210,14 @@ spec + `check_build_tree.py` 产物校验。插件矩阵按插件拆分，失败
 目的是让"打包坏了"在 PR 阶段暴露，而不是等到打 tag。
 
 两条判据与发版共用同一条内核构建 + PyInstaller + 产物校验路径，而且都在 PyInstaller 之前构建内核（Windows 宿主装固定 Rust；
-Linux 在 `python:3.12-slim-bookworm` 容器内装固定 Rust + `tools/build_native.py`，产物
+Linux 在 `python:3.15-slim-trixie` 容器内装固定 Rust + `tools/build_native.py`，产物
 `cubby-kernel` 补可执行位）：
 
 - Windows 分支编译一次安装器并做静默安装/卸载冒烟（与 `release.yml` 共用
   `.github/actions/windows-installer`），并把产物里的 `Cubby-Web.cmd` 真跑一次
   （启动 → 轮询 `/health` → `taskkill /T /F`）；**不做** `--app-url` 应用冒烟，只跑
   `kernel_session.py --bin` 直跑产物内内核。
-- Linux 分支在 `debian:12` 容器里运行已有壳启动步骤：经 `cubby-web.sh` 起服务、由容器内的
+- Linux 分支在 `debian:13` 容器里运行已有壳启动步骤：经 `cubby-web.sh` 起服务、由容器内的
   `python3` 发一次 HTTP `GET /health` 等到 200（只连端口不算数：端口通但 `/health` 返回
   500 同样是坏的），随后在同一容器内（只读挂载仓库取脚本）跑
   `python3 /src/tools/debug/kernel_session.py --app-url http://127.0.0.1:18080` 断言
@@ -236,16 +235,16 @@ Linux 在 `python:3.12-slim-bookworm` 容器内装固定 Rust + `tools/build_nat
 
 - **触发**：`push: tags: ['v*']`。打 tag 就是"我决定发这个版本"的声明；
   `workflow_dispatch` 保留作手动兜底（重跑某次发布、或只跑 `dry_run` 取产物）。
-- **自动做完**：版本一致性校验（tag ↔ pyproject ↔ package.json ↔ package-lock.json）、ruff / 插件规范 /
-  打包规则 / 图标 sprite 一致性 / 应用图标一致性（`build_brand.py --check-icons`）/ 测试文件可运行性 /
-  全量单测 / 前端转义门禁、双平台构建（Windows 宿主装固定 Rust、Linux 在
-  `python:3.12-slim-bookworm` 容器内装固定 Rust，均先 `tools/build_native.py` 再 PyInstaller）、
+- **自动做完**：`verify` 在 Python 3.15 上跑完整发布前门禁——版本一致性校验（tag ↔ pyproject ↔ package.json ↔ package-lock.json）、ruff / pyright（`main.py shell tools plugins` 零错误）/ 插件规范与后端分层 /
+  打包规则 / 图标 sprite 一致性 / 应用图标一致性（`build_brand.py --check-icons`）与向导图形态（`--check-banners`）/ 测试文件可运行性 / 文档引用一致性 /
+  全量单测 / 前端转义门禁；双平台构建（Windows 宿主装固定 Rust、Linux 在
+  `python:3.15-slim-trixie` 容器内装固定 Rust，均先 `tools/build_native.py` 再 PyInstaller）、
   `check_build_tree.py` 产物校验（含产物内 `native/bin/<platform-key>/cubby-kernel[.exe]`、
   同目录 `cubby_image_ffi.dll`/`libcubby_image_ffi.so` 与 `licenses/`）、`kernel_session.py --bin`
   直跑产物内内核、打 zip / tar.gz、
-  Linux 产物在 `debian:12` + Xvfb 里开一次 GTK 窗口（`CUBBY_WINDOW_SMOKE_MS` 到时自动关窗，
+  Linux 产物在 `debian:13` + Xvfb 里开一次 GTK 窗口（`CUBBY_WINDOW_SMOKE_MS` 到时自动关窗，
   断言进程以 0 退出且日志出现 `[Cubby] 桌面窗口已创建`）、
-  Linux 的 `/health` 冒烟经包内 `cubby-web.sh` 启动、并在同一 `debian:12` web-only 步骤内跑
+  Linux 的 `/health` 冒烟经包内 `cubby-web.sh` 启动、并在同一 `debian:13` web-only 步骤内跑
   `kernel_session.py --app-url` 应用侧内核冒烟（HTTP 200 之后、进程清理之前）、
   Windows 产物里的 `Cubby-Web.cmd` 真跑一次（启动 → 轮询 `/health` →
   `kernel_session.py --app-url --token-file <令牌文件>` 应用侧内核冒烟 → `taskkill /T /F`）、
@@ -253,7 +252,7 @@ Linux 在 `python:3.12-slim-bookworm` 容器内装固定 Rust + `tools/build_nat
   生成各产物的 `.sha256`、建**草稿** Release 并挂上产物。
   （向导图的比对不在发布链里：它要 Windows 系统字体，不同镜像渲染出的字节/像素不同；
   发布链靠 ISCC 编译 `.iss` 时校验向导图文件在位，逐字节留给本地 `--check`。图标则不同：
-  它只做几何绘制，像素跨平台一致，但 PNG 压缩字节随 zlib 版本变，所以 CI 的
+  它由母版缩放生成，不依赖系统字体，像素跨平台一致，但 PNG 压缩字节随 zlib 版本变，所以 CI 的
   `--check-icons` 比像素不比字节。）
 - **留给人**：只有"公开"这一下。草稿不进 Releases 列表、不产生 `latest`、不发通知，
   只有对仓库有写权限的人能看到。核对后点 **Publish release**
@@ -336,7 +335,7 @@ Linux 在 `python:3.12-slim-bookworm` 容器内装固定 Rust + `tools/build_nat
   `licenses/**`（含 `licenses/python/` 与 `licenses/rust/`）原样收到 `licenses/`。目标平台内核缺失或平台组合
   不受支持时 `collect_data_files` 硬失败；`check_build_tree.py` 按平台断言内核存在（Linux
   还要求可执行位）、图像库存在且非空、许可文件齐全，并禁止产物出现 Pillow 的 PYZ 模块/目录/C 扩展。
-  Pillow 只在 `requirements-dev.txt`，不进运行时依赖。Linux 内核与图像库在 `python:3.12-slim-bookworm` 容器内由
+  Pillow 只在 `requirements-dev.txt`，不进运行时依赖。Linux 内核与图像库在 `python:3.15-slim-trixie` 容器内由
   `tools/build_native.py` 构建，PyInstaller 之后各入口再显式
   `chmod +x .build-dist/Cubby/native/bin/linux-x86_64/cubby-kernel`（不依赖 PyInstaller
   对数据文件权限的行为）。
@@ -346,7 +345,7 @@ Linux 在 `python:3.12-slim-bookworm` 容器内装固定 Rust + `tools/build_nat
   `release.yml`、`build-release.ps1`；Linux 容器：`ci.yml` 的 `package`、
   `package-smoke.yml`、`release.yml`、`build-release.sh`（容器内
   `apt-get` 装常用编译依赖 + Rust，`tools/build_native.py` 产出内核，再 PyInstaller）。
-  本地 `build-release.sh` 只有内核在 bookworm 容器内构建，PyInstaller 仍按宿主流程，
+  本地 `build-release.sh` 只有内核在 trixie 容器内构建，PyInstaller 仍按宿主流程，
   因此 Docker 成为该脚本的新前置；`build-release.ps1` 在缺少 `rustup`/`cargo` 时以非 0
   退出并给出安装说明，不静默跳过。
 - **产物冒烟矩阵**：**直跑冒烟**（`kernel_session.py --bin <产物内内核> --samples <临时目录>`，
@@ -357,60 +356,53 @@ Linux 在 `python:3.12-slim-bookworm` 容器内装固定 Rust + `tools/build_nat
   `media_kernel_status.result.state == 'ready'`）只加在已有壳启动步骤的入口：
   `release.yml` Windows 的 `Cubby-Web.cmd` 步骤内（`/health` 200 之后、`taskkill` 之前，传
   `--token-file <CUBBY_HOME>/.config/auth_token.txt`）与 `release.yml` / `package-smoke.yml`
-  的 Linux `debian:12` web-only 步骤内（只读挂载仓库取 `kernel_session.py`，`/health` 200
+  的 Linux `debian:13` web-only 步骤内（只读挂载仓库取 `kernel_session.py`，`/health` 200
   之后、trap 清理壳进程之前，在容器内运行）。`ci.yml` 的 `package` 与
   `package-smoke.yml` Windows 不做应用冒烟。
 - **产物校验**：`tools/check_build_tree.py` 断言必需文件存在、禁止内容不出现
-  （含字节码与用户数据目录），并且会**解析产物 exe 里的 PYZ**，确认
+  （含字节码、用户数据目录与 `FORBIDDEN_TOP_FILES`），并且会**解析产物 exe 里的 PYZ**，确认
   `HIDDEN_IMPORTS` 声明的纯 Python 模块真的打进去了 —— 插件是动态加载的，
-  PyInstaller 找不到时只打一条 warning 就跳过，必须靠这道检查兜住；同时保留
-  `PYZ_FORBIDDEN_MODULES` 通用机制拒绝登记在案的禁用模块（默认空列表，需要时由
-  调用方传入或登记模块名）。
+  PyInstaller 找不到时只打一条 warning 就跳过，必须靠这道检查兜住；同时用
+  `PYZ_FORBIDDEN_MODULES = ('PIL',)` 拒绝 PYZ 里的禁用模块，并由
+  `check_forbidden_pillow_files()` 扫描产物树禁止出现 Pillow 包目录或 `_imaging*` C 扩展。
 - **web-only 启动器也是产物**：`check_build_tree.py` 的 `WEB_ONLY_LAUNCHER` 断言产物根目录里
   有对应平台的启动器（Windows `Cubby-Web.cmd`、Linux `cubby-web.sh`），非 Windows 产物还要求
   `.sh` 带可执行位 —— 打包步骤漏了 `chmod +x` 时用户运行 `./cubby-web.sh` 会报
   `Permission denied`，CI 里的 `chmod` 不能替代对产物本身的断言。
-- **Linux 产物在 `debian:12` 容器里构建**：PyInstaller 不打包 glibc，产物继承构建机的
-  基线。runner 是 `ubuntu-latest`（24.04，glibc 2.39），在它上面构建出的 tar.gz 到
-  Debian 12 / Synology DSM 7 / TrueNAS SCALE（glibc 2.36）上会报
-  `version 'GLIBC_2.36' not found`（本机实测）。因此 `release.yml`、`package-smoke.yml`
-  与 `ci.yml` 的 `package` 的 Linux 分支都在 `docker run ... python:3.12-slim-bookworm`
-  里完成内核构建与 PyInstaller：容器里的 Python 3.12.16 与 glibc 2.36 一并作为基线，
-  容器内装固定 Rust（从 `native/rust-toolchain.toml` 读 channel/components）并运行
-  `tools/build_native.py`，前端由宿主机构建后经挂载点带进容器，产物基线因此是 2.36；
+- **Linux 产物在 `python:3.15-slim-trixie` 容器里构建**：PyInstaller 不打包 glibc，产物继承构建机的
+  基线。2.0 已将 Linux 构建与运行基线整体迁移到 `python:3.15-slim-trixie` / `debian:13`
+  （Python 3.15、glibc 2.41、`PyGObject==3.58.2`、`libgirepository-2.0-dev`），与 Windows 构建、
+  本地开发和 CI 测试统一为 `requires-python = ">=3.15,<3.16"`（3.11 / 3.12 已停止支持）。
+  `release.yml`、`package-smoke.yml` 与 `ci.yml` 的 `package` 的 Linux 分支都在
+  `docker run ... python:3.15-slim-trixie` 里完成内核构建与 PyInstaller：容器内装固定 Rust
+  （从 `native/rust-toolchain.toml` 读 channel/components）并运行 `tools/build_native.py`，
+  前端由宿主机构建后经挂载点带进容器，产物基线因此是 glibc 2.41；
   打包后再给内核与启动器补可执行位（
   `chmod +x .build-dist/Cubby/native/bin/linux-x86_64/cubby-kernel` 与
   `.build-dist/Cubby/cubby-web.sh`，datas 拷贝不保留权限）。`/health` 冒烟
   通过发布包里的 `cubby-web.sh` 启动（`cd /srv/Cubby && ./cubby-web.sh --port 18080`），
   由容器内的 `python3` 发一次 HTTP `GET /health` 并等到 200：启动器本身也是产物，路径解析
   与参数透传坏了必须在这里暴露。只连端口不算判据：服务绑上了端口但 `/health` 返回 500
-  同样是坏的（运行验证容器仍是 debian:12，没有 curl，探针先 `apt-get install python3`）；
+  同样是坏的（运行验证容器是 `debian:13`，没有 curl，探针先 `apt-get install python3`）；
   `release.yml` 与 `package-smoke.yml` 在该步骤内继续跑 `kernel_session.py --app-url`，
-  壳进程保持到应用冒烟结束（trap 清理）。
-  本地开发、Windows 构建与 CI 测试已切到 Python 3.15.3；Linux 发布容器保留 Python 3.12.16：
-  PyGObject 3.48.2 不支持 3.15，而支持 3.15 的 PyGObject 3.59 要求 GLib ≥ 2.84
-  （Debian 12 只有 2.74）。要 Linux 产物也升到 3.15，需要同步提高 glibc 基线并更换
-  PyGObject，属于单独的兼容性决策。3.11 已停止支持。
-  过渡安排：当前版本系列暂时保留 3.12.16，并作为最后一个支持 3.12 的版本；2.0.0 正式
-  发布前必须完成 Linux 的 3.15 迁移（提高 glibc 基线并升级 PyGObject），之后只保留 3.15.3。
+  壳进程保持到应用冒烟结束（trap 清理）。glibc 低于 2.41 的旧宿主（如 Debian 12 / NAS）应走
+  容器镜像路径（见 [linux-distribution.md](linux-distribution.md)）。
 - **Linux 产物只带窗口的 Python 绑定**：`docs/Releases/spec_common.py` 的
   `gi_hidden_imports()` 在构建环境装了 PyGObject 时才声明 `gi` / `gi.repository` /
   `gi.overrides`；`GI_REPOSITORY_EXCLUDES` 让 PyInstaller 的 gi 钩子没有触发点（否则
   它会按 typelib 把 GTK / WebKitGTK 连同整条依赖链收进产物），`filter_system_libraries()`
   与 `filter_system_data()` 再把 glib / girepository / GTK / WebKit 的共享库与 `gi_typelibs/`
-  挡在产物外。实测发布产物 80.1 MB / 529 个文件，其中窗口相关的只有
-  `gi/_gi.cpython-312-x86_64-linux-gnu.so`：没有任何 typelib，也没有
-  libglib / libgirepository / GTK / WebKit 的库。GLib 在同一进程里只能有一份（两份同时在
+  挡在产物外。产物里窗口相关的只有 `gi/_gi.cpython-315-x86_64-linux-gnu.so`：没有任何 typelib，
+  也没有 libglib / libgirepository / GTK / WebKit 的库。GLib 在同一进程里只能有一份（两份同时在
   进程里时 GType 与信号注册表互不认识），这条边界是把它排除在产物外的原因。
 - **构建容器里编 PyGObject**：`release.yml` 与 `package-smoke.yml` 的 Linux 打包步骤在
-  `python:3.12-slim-bookworm` 里装
-  `build-essential ninja-build pkg-config libgirepository1.0-dev libcairo2-dev` 与
-  `gir1.2-gtk-3.0 gir1.2-webkit2-4.1`，再 `pip install "PyGObject==3.48.2"`。绑定必须与
-  冻结进产物的 CPython 同一份（容器里的 Python 3.12）才有 ABI 一致性；固定 3.48.2 是因为
-  bookworm 的 glib 是 2.74、gobject-introspection 是 1.74，3.48.x 仍走 girepository-1.0，
-  而 3.50 起改用 girepository-2.0（已并入 glib）、要求 glib ≥ 2.80，在 bookworm 上编不过。
+  `python:3.15-slim-trixie` 里装
+  `build-essential ninja-build pkg-config libgirepository-2.0-dev libcairo2-dev` 与
+  `gir1.2-gtk-3.0 gir1.2-webkit2-4.1`，再 `pip install "PyGObject==3.58.2"`。绑定必须与
+  冻结进产物的 CPython 同一份（容器里的 Python 3.15）才有 ABI 一致性；trixie 提供 GLib 2.84
+  与 `libgirepository-2.0-dev`，直接满足 PyGObject 3.58.2 对 Python 3.15 与 girepository-2.0 的要求。
 - **Xvfb 里开一次真窗口**：`release.yml` 与 `package-smoke.yml` 的 Linux 分支都有
-  「Linux 产物在 debian:12 里开得起 GTK 窗口」步骤，装
+  「Linux 产物在 debian:13 里开得起 GTK 窗口」步骤，装
   `xvfb xauth dbus-x11 libwebkit2gtk-4.1-0 gir1.2-webkit2-4.1 gir1.2-gtk-3.0`，设
   `WEBKIT_DISABLE_DMABUF_RENDERER=1`（Xvfb 没有 GPU，WebKitGTK 2.42 起默认的 DMA-BUF
   渲染器会失败）、`LIBGL_ALWAYS_SOFTWARE=1` 与 `CUBBY_WINDOW_SMOKE_MS=8000`，用
@@ -418,11 +410,11 @@ Linux 在 `python:3.12-slim-bookworm` 容器内装固定 Rust + `tools/build_nat
   缺 WebKitGTK 时进程会降级成 `--web-only` 一直服务，被 `timeout` 杀掉，两条断言都失败。
 - **宿主机上的 `actions/setup-python` 只服务工具脚本**（`check_build_tree.py`、
   `sha256`、`pip freeze`、`kernel_session.py`），不用于构建：那份 libpython 与我们的 spec 不兼容，产物启动即报
-  `Failed to load Python shared library .../libpython3.12.so.1.0`（它会让
+  `Failed to load Python shared library .../libpython3.15.so.1.0`（它会让
   PyInstaller 把 `_struct`/`_zlib` 嵌进 exe，bootloader 于是按 onefile 去
   `/tmp/_MEIxxx` 找 libpython；即便找到，初始化 `struct` 也会报
   `Module object for struct is NULL!`）。`ci.yml` 的 `package` job 只做冒烟、不产出
-  发布物：Windows 在宿主机上构建内核与 PyInstaller，Linux 则在 `python:3.12-slim-bookworm`
+  发布物：Windows 在宿主机上构建内核与 PyInstaller，Linux 则在 `python:3.15-slim-trixie`
   容器内完成内核构建与 PyInstaller（保留 `Cubby.bin` 产物名，用
   `--expect-exe Cubby.bin` 校验）。
 
@@ -431,18 +423,18 @@ Linux 在 `python:3.12-slim-bookworm` 容器内装固定 Rust + `tools/build_nat
 ```powershell
 # Windows（需要 rustup/cargo：脚本会读 native/rust-toolchain.toml 安装固定工具链并构建内核）
 powershell -ExecutionPolicy Bypass -File docs/Releases/build-release.ps1
-# Linux（需要 Docker：内核在 python:3.12-slim-bookworm 容器内构建，PyInstaller 在宿主）
+# Linux（需要 Docker：内核在 python:3.15-slim-trixie 容器内构建，PyInstaller 在宿主）
 bash docs/Releases/build-release.sh
 ```
 
 两个脚本在 PyInstaller 之后都会跑 `tools/check_build_tree.py` 与
 `venv/.../python tools/debug/kernel_session.py --bin <产物内内核> --samples <临时目录>`
 直跑冒烟；不做 `--app-url` 应用冒烟。`build-release.ps1` 在检测不到 `rustup`/`cargo` 时
-以非 0 退出并给出安装说明，`build-release.sh` 通过 `tools/build_native.py` 在 bookworm
+以非 0 退出并给出安装说明，`build-release.sh` 通过 `tools/build_native.py` 在 trixie
 容器内构建内核（不会使用宿主 glibc 构建出的二进制），启动器与产物内核由脚本自己补可执行位
 并检查存在（`cubby-web.sh` / `native/bin/linux-x86_64/cubby-kernel` / 同目录
 `libcubby_image_ffi.so` 不在产物里会直接报错），
-不需要手工 `chmod`。Linux 本地构建还会固定安装 `PyGObject==3.48.2` 并检查 `import gi`（缺编译
+不需要手工 `chmod`。Linux 本地构建还会固定安装 `PyGObject==3.58.2` 并检查 `import gi`（缺编译
 依赖时脚本按报错提示先装系统包）；它与 CI 用同一版本。
 
 - **`requirements.lock.txt` 的落点**：本地 `build-release.ps1` / `build-release.sh` 写仓库根
@@ -511,37 +503,37 @@ tar -tzf Cubby-linux-x64.tar.gz | grep -E '^Cubby/(\.config|data)'    # 应为�
    `package-smoke` 上手动触发 → ubuntu runner 构建 → 下载 artifact。
    不占本地环境，且产物出自干净的 Linux 环境。
 2. **WSL2**（Windows 自带）：`wsl --install -d Ubuntu`，在发行版里
-   `bash docs/Releases/build-release.sh`（需要 Python 3.12+、`python3-venv`、`node`/`npm`、`binutils` 与 Docker；
-   脚本在 `python:3.12-slim-bookworm` 容器内构建内核）。
+   `bash docs/Releases/build-release.sh`（需要 Python 3.15、`python3-venv`、`node`/`npm`、`binutils` 与 Docker；
+   脚本在 `python:3.15-slim-trixie` 容器内构建内核）。
 3. **Docker Desktop（与 CI 同一条路）**：`bash docs/Releases/build-release.sh` 会做完整链路；
-   手工在 `python:3.12-slim-bookworm` 里跑时，前端先在宿主机构建，并在同一容器里先装 Rust
+   手工在 `python:3.15-slim-trixie` 里跑时，前端先在宿主机构建，并在同一容器里先装 Rust
    （`native/rust-toolchain.toml` 的 channel/components）与 `curl`/`ca-certificates`/`build-essential`、运行
    `python tools/build_native.py`，再做 PyInstaller（否则 spec 会因缺内核硬失败）；容器里还要装
    PyGObject 的编译依赖与 GTK/WebKitGTK 的 typelib，否则产物里没有 `gi`/`_gi`、
    开不了窗（`gi_hidden_imports()` 在构建环境没有 PyGObject 时返回空列表）：
    ```bash
-   docker run --rm -v "$PWD:/src" -w /src python:3.12-slim-bookworm bash -lc '
+   docker run --rm -v "$PWD:/src" -w /src python:3.15-slim-trixie bash -lc '
      export DEBIAN_FRONTEND=noninteractive
      apt-get update -qq && apt-get install -y -qq binutils \
        build-essential ninja-build pkg-config \
-       libgirepository1.0-dev libcairo2-dev gir1.2-gtk-3.0 gir1.2-webkit2-4.1
+       libgirepository-2.0-dev libcairo2-dev gir1.2-gtk-3.0 gir1.2-webkit2-4.1
      python -m venv /tmp/venv && /tmp/venv/bin/pip install -q -r requirements-dev.txt
-     /tmp/venv/bin/pip install -q "PyGObject==3.48.2"
+     /tmp/venv/bin/pip install -q "PyGObject==3.58.2"
      /tmp/venv/bin/python -m PyInstaller --workpath .build-work --distpath .build-dist \
        --noconfirm --log-level WARN docs/Releases/cubby-linux.spec
      mv -f .build-dist/Cubby/Cubby.bin .build-dist/Cubby/Cubby
      chmod +x .build-dist/Cubby/Cubby .build-dist/Cubby/cubby-web.sh'
    ```
-   本机实测：产物在 `debian:12` 里正常启动并通过 `/health`，在 `ubuntu:22.04`
-   （glibc 2.35）里报 `version 'GLIBC_2.36' not found`；开窗冒烟在 CI 的 `release.yml` 与
+   产物在 `debian:13`（glibc 2.41）里正常启动并通过 `/health`，开窗冒烟在 CI 的 `release.yml` 与
    `package-smoke.yml` 里都跑，本机要验窗口就按上面的 Xvfb 步骤自己起一次。
 
 **glibc 基线**：PyInstaller **不**打包 glibc，产物只对新版 glibc 前向兼容，所以要在
-"你想支持的最旧发行版"上构建。发布用的 Linux 产物统一在
-`python:3.12-slim-bookworm` 容器里构建（Python 3.12.16、glibc 2.36），覆盖 Debian 12、
-Synology DSM 7、TrueNAS SCALE 这些 NAS 目标；Ubuntu 22.04（2.35）不在范围内。
-Windows 构建、CI 与本地开发使用 Python 3.15.3；Linux 用 3.12.16 是因为 PyGObject 3.48.2
-不支持 3.15，而支持 3.15 的 PyGObject 3.59 需要 Debian 12 没有的 GLib 2.84。3.11 已停止支持。
+"你想支持的最旧发行版"上构建。2.0 发布用的 Linux 产物统一在
+`python:3.15-slim-trixie` 容器里构建（Python 3.15、glibc 2.41、`PyGObject==3.58.2`、
+`libgirepository-2.0-dev`），覆盖 Debian 13+ 等现代发行版；glibc 低于 2.41 的旧宿主
+（如 Debian 12 / Synology DSM 7 / TrueNAS SCALE / Ubuntu 22.04）应使用容器镜像路径。
+Windows 构建、CI 与本地开发统一使用 Python 3.15（`requires-python = ">=3.15,<3.16"`），
+3.11 与 3.12 已停止支持。
 
 ---
 
@@ -702,7 +694,7 @@ RUF100（未使用的 noqa）会把这些标注判为冗余并删除——它们
      安装器与草稿 Release 都不会产出 —— 不需要再到本机验证"装得上、卸得掉"。
      编译用的 Inno Setup 版本固定在 `.github/actions/windows-installer` 里
      （`choco install innosetup --version=…`），不取"最新"，否则安装器行为会随上游漂移。
-   - **Linux 建窗冒烟在 build job 里跑过**：`release.yml` 的 Linux 分支在 `debian:12` 容器里
+   - **Linux 建窗冒烟在 build job 里跑过**：`release.yml` 的 Linux 分支在 `debian:13` 容器里
      装 Xvfb 与系统 WebKitGTK，用 `xvfb-run` 起一次真实窗口，`CUBBY_WINDOW_SMOKE_MS=8000`
      让窗口到时自动关掉；任意一条失败（退出码非 0、日志里没有 `[Cubby] 桌面窗口已创建`）
      都让 job 直接红。手工验证见 §4 的 Docker 命令。

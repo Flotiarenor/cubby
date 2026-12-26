@@ -363,8 +363,8 @@ Windows 构建（[release.yml](../.github/workflows/release.yml) 的 Windows bui
 4. 安装器的编译与冒烟（第 1、2 步）抽在 `.github/actions/windows-installer` 里，
    `package-smoke.yml` 调用同一份 —— 改动它列出的打包输入（`.iss`、spec、安装器资源、
    `docs/Releases/web-only/**` 等）时就会真编一次，不必等到打 tag。
-5. Linux 分支改为在 `debian:12` 容器里构建（glibc 2.36），给包内 `cubby-web.sh` 补可执行位，
-   并在同一镜像里经它起服务探 `/health`；宿主的 setup-python 只服务工具脚本，不用于构建。
+5. Linux 分支在 `python:3.15-slim-trixie` 容器里构建（glibc 2.41），给包内 `cubby-web.sh` 与内核补可执行位，
+   并在 `debian:13` 镜像里经它起服务探 `/health` 与 `kernel_session.py --app-url`；宿主的 setup-python 只服务工具脚本，不用于构建。
 6. publish job 在创建或刷新草稿 Release 之后，用
    `gh release upload "$TAG" docs/Releases/migrate-to-2.0.cmd docs/Releases/migrate-to-2.0.ps1 --clobber`
    把 1.4.0 → 2.0 的迁移脚本挂到同一个 Release 上；已发布过的 Release 在更早的分支里已经
@@ -397,8 +397,11 @@ https://github.com/Flotiarenor/Cubby/releases/latest/download/<资产名>
 
 ### 6.3 门禁脚本的配合
 
-- [check_build_tree.py](../tools/check_build_tree.py) **不变**：判据仍是"产物目录里必需
-  文件齐全、不得含用户数据与字节码"。
+- [check_build_tree.py](../tools/check_build_tree.py) 覆盖产物目录的完整发布门禁：除必需
+  文件齐全与不得含用户数据/字节码外，还校验平台对应的 web-only 启动器（Linux 要求 `.sh`
+  可执行位）、原生内核与进程内 Rust 图像库、随包许可文件、顶层禁止文件 `FORBIDDEN_TOP_FILES`
+  （如 `requirements.lock.txt`）、`PYZ_FORBIDDEN_MODULES = ('PIL',)` 与
+  `check_forbidden_pillow_files()`。
 - [check_docs.py](../tools/check_docs.py) 已支持两类新引用：`.iss` 作为仓库路径（安装器
   脚本要能写进 `AGENTS.md` 的文件表），`.exe` 作为产物名（安装器与发布文档会按名字提到
   `Cubby.exe`，它只存在于构建输出目录）。它只扫 `AGENTS.md`，因此这两条改动不改变
@@ -438,15 +441,15 @@ profile，以及本机访问令牌与设备身份；漫游目录会在每次登�
 | 步骤 | 状态 | 依据 | 下一步 |
 | --- | --- | --- | --- |
 | M1：数据根与安装目录解耦（`CUBBY_HOME` / 开发模式 / 便携 marker / 默认数据根） | **已实装** | [paths.py](../shell/backend/paths.py)、`tests/test_paths_user_data.py` | 由发布说明告知用户"升级不需要搬数据" |
-| M2：Windows Inno Setup 安装器与发布链接入 | **已实装**（本机实测编译、静默安装与卸载） | [cubby.iss](Releases/cubby.iss)、[release.yml](../.github/workflows/release.yml) 的 Windows build（安装 + 冒烟 + `.sha256`） | CI 首跑确认 iscc 定位与冒烟；再做一次跨版本覆盖安装 |
+| M2：Windows Inno Setup 安装器与发布链接入 | **已实装**（`.github/actions/windows-installer` 已接入 `package-smoke.yml` 与 `release.yml`） | [cubby.iss](Releases/cubby.iss)、[`.github/actions/windows-installer`](../.github/actions/windows-installer/action.yml)、`package-smoke.yml`、[release.yml](../.github/workflows/release.yml)（编译 + 静默安装/卸载冒烟 + `.sha256`） | 做一次跨版本覆盖安装实测 |
 | 发布包内的 web-only 启动器（`Cubby-Web.cmd` / `cubby-web.sh`） | **已实装** | [spec_common.py](Releases/spec_common.py) 的 `web_only_launchers()`、[check_build_tree.py](../tools/check_build_tree.py) 对产物里启动器（含 `.sh` 可执行位）的断言、[release.yml](../.github/workflows/release.yml) 与 `package-smoke.yml` 的启动器冒烟 | 首个带启动器的产物发布后，在 Windows 安装版与 Linux tar.gz 里各跑一次，确认参数透传与打印的地址 |
 | 应用内检查更新（A 检查与提示 / B 下载与校验） | **已实装** | [update-check.md](./update-check.md)、`shell/backend/update_check.py`、`tests/test_update_check.py` | 真机点一次，确认 `cubby.log` 有一行检查结果 |
 | 应用内一键升级（安装器路径 / zip 自替换） | 设计定稿，排到 2.1 | [update-check.md](./update-check.md) §7、§12 的 C、D | 先在真机验证覆盖安装与目录改名 |
 | winget 清单 | 设计定稿，未实装 | [distribution-channels.md](./distribution-channels.md) | 先在临时机器用 `winget install --manifest` 试装 |
 | Scoop bucket | 设计定稿，未实装 | [distribution-channels.md](./distribution-channels.md) §4 | 建 `Flotiarenor/scoop-cubby` 并试装 |
 | Linux `install.sh` / systemd / `ghcr.io` 镜像 | 设计定稿，未实装 | [linux-distribution.md](./linux-distribution.md) | 按该文档 §8 的 A–E 段验收 |
-| Linux 产物的 glibc 基线 | **已实装** | [linux-distribution.md](./linux-distribution.md) §9、[ci-and-release.md](./ci-and-release.md) 的打包链路 | 首个用容器构建的 tar.gz 发布后，在 Debian 12 上实跑一次 |
-| Linux 桌面窗口（`gi` / `_gi` 绑定、启动探测与降级、CI 建窗冒烟） | **已实装**（构建容器实测 PyGObject 3.48.2 编译、Gtk/WebKit2 4.1 typelib 可加载） | [main.py](../main.py) 的 `_probe_window_backend()` / `_resolve_startup_route()`、[cubby-linux.spec](Releases/cubby-linux.spec)、[release.yml](../.github/workflows/release.yml) 的 Xvfb 步骤、`tests/test_main_window_fallback.py` | 在 Debian 12 / Fedora / Arch 上各开一次窗，核对提示里的包名与实际发行版一致 |
+| Linux 产物的 glibc 基线 | **已实装**（`python:3.15-slim-trixie` / glibc 2.41，`debian:13` 冒烟） | [linux-distribution.md](./linux-distribution.md) §9、[ci-and-release.md](./ci-and-release.md) 的打包链路 | 首个 2.0 tar.gz 发布后，在 Debian 13 上实跑一次；glibc < 2.41 的旧宿主走容器镜像路径 |
+| Linux 桌面窗口（`gi` / `_gi` 绑定、启动探测与降级、CI 建窗冒烟） | **已实装**（构建容器实测 PyGObject 3.58.2 编译、Gtk/WebKit2 4.1 typelib 可加载） | [main.py](../main.py) 的 `_probe_window_backend()` / `_resolve_startup_route()`、[cubby-linux.spec](Releases/cubby-linux.spec)、[release.yml](../.github/workflows/release.yml) 的 Xvfb 步骤、`tests/test_main_window_fallback.py` | 在 Debian 13 / Fedora / Arch 上各开一次窗，核对提示里的包名与实际发行版一致 |
 | 1.4.0 → 2.0 数据迁移脚本 | **已实装**（本机按七类场景实测过） | [migrate-to-2.0.ps1](Releases/migrate-to-2.0.ps1)、[migrate-to-2.0.cmd](Releases/migrate-to-2.0.cmd)、[release.yml](../.github/workflows/release.yml) 的 publish job | 在一台真装过 1.4.0 的机器上先预演再落盘，确认 2.0 读到设置与索引 |
 
 「已实装」指代码与发布链在同一次改动里落地；「设计定稿」指方案与判据已写进对应文档、

@@ -103,11 +103,11 @@ graph TB
 
 ### 环境要求
 
-- Python 3.12–3.15（测试基线 3.12.16 与 3.15.3，推荐 3.15.3；3.11 已停止支持；Linux 发布构建用 3.12.16）
+- Python 3.15（`requires-python = ">=3.15,<3.16"`；3.11 / 3.12 已停止支持）
 - Node.js 24+（Vite 8 要求至少 20.19 / 22.12；构建与 CI 统一使用 24）
 - npm 10+
-- Windows：PowerShell 5.1+
-- Linux：bash / Python venv
+- Windows：PowerShell 5.1+；打包发布另需 Rust（`rustup` / `cargo`，按 `native/rust-toolchain.toml` 构建原生内核与图像库）
+- Linux：bash / Python 3.15 venv；桌面窗口编译 PyGObject 需 `libgirepository-2.0-dev`；打包发布另需 Docker（在 `python:3.15-slim-trixie` 容器内构建内核与图像库）
 
 ### Windows 一键安装与运行
 
@@ -142,8 +142,8 @@ bash setup-venv.sh           # 统一环境入口：创建 venv + 安装依赖
 # 桌面窗口：系统提供 GTK 3 与 WebKitGTK 的 typelib，venv 里要有 gi（PyGObject）。
 # Debian/Ubuntu 一条装齐系统侧；编译 PyGObject 还要开发包与 ninja。
 sudo apt install gir1.2-gtk-3.0 gir1.2-webkit2-4.1 \
-  libgirepository1.0-dev libcairo2-dev pkg-config python3-dev build-essential ninja-build
-venv/bin/pip install PyGObject
+  libgirepository-2.0-dev libcairo2-dev pkg-config python3-dev build-essential ninja-build
+venv/bin/pip install "PyGObject==3.58.2"
 
 cd shell/frontend
 npm ci                       # 按 package-lock.json 安装（可复现）
@@ -261,24 +261,27 @@ http://127.0.0.1:18080
 
 ### Windows
 
+前置：Python 3.15、Node.js 24+、Rust（`rustup` / `cargo`，脚本按 `native/rust-toolchain.toml` 安装固定工具链并构建原生内核与图像库）。
+
 ```powershell
 powershell -ExecutionPolicy Bypass -File docs/Releases/build-release.ps1
 ```
 
-- 会自动构建前端
+- 会自动构建前端与原生内核/图像库（`tools/build_native.py`）
 - 自动通过 `setup-venv.ps1 -Install -Dev` 准备虚拟环境与依赖（含 PyInstaller），再用项目 venv 的 Python 执行 PyInstaller
-- 输出到 `docs/Releases/`
+- 输出到 `docs/Releases/`，并执行 `tools/check_build_tree.py` 与产物内内核直跑冒烟
 
 ### Linux
+
+前置：Python 3.15、Node.js 24+、Docker（内核与图像库在 `python:3.15-slim-trixie` 容器内构建）、`libgirepository-2.0-dev` 等 PyGObject 编译依赖。
 
 ```bash
 bash docs/Releases/build-release.sh
 ```
 
-- 会自动构建前端
-- 自动通过 `setup-venv.sh --dev` 准备虚拟环境与依赖（含 PyInstaller），再用项目 venv 的 Python 执行 PyInstaller
-- 输出到 `docs/Releases/Cubby/`
-- 并生成 `Cubby_日期.tar.gz`
+- 会自动构建前端，并在 `python:3.15-slim-trixie` 容器内构建原生内核与图像库
+- 自动通过 `setup-venv.sh --dev` 准备虚拟环境与依赖（含 PyInstaller 与 `PyGObject==3.58.2`），再用项目 venv 的 Python 执行 PyInstaller
+- 输出到 `docs/Releases/Cubby/`，并生成 `Cubby_日期.tar.gz`，随后执行 `tools/check_build_tree.py` 与产物内内核直跑冒烟
 
 > 构建脚本与部署脚本共享统一环境入口（`setup-venv.ps1` / `setup-venv.sh`），依赖管理不再各自内联。
 
@@ -290,7 +293,7 @@ bash docs/Releases/build-release.sh
 
 | 工作流 | 触发 | 作用 |
 | --- | --- | --- |
-| `ci.yml` | 每次 push / PR（纯文档改动只跑 `changes` + `docs`） | ruff、pyright（内核零错误）、插件规范、打包规则、版本一致性、单元测试（Windows + Linux）、前端转义门禁与构建；PyInstaller 打包冒烟只在 push `main` / 手动触发时跑 |
+| `ci.yml` | 每次 push / PR（纯文档改动只跑 `changes` + `docs`；`android/**` 与桌面 `code` 分离） | ruff、pyright（`main.py shell tools plugins` 零错误）、插件规范与后端分层、打包规则、版本一致性、图标与品牌资源校验（`build_icons.py` / `build_brand.py`）、`native`（Rust fmt/clippy/test）、核心单测（`test`×2，Windows + Linux Python 3.15）、插件矩阵测试（`plugin`）、前端转义门禁与构建、`shell-e2e`（无头 Chrome 冒烟）、`kernel-e2e`（三平台真实解码）；PyInstaller 打包冒烟只在 push `main` / 手动触发时跑 |
 | `package-smoke.yml` | 打包相关文件变动 | 真实跑一遍 PyInstaller 并校验产物内容 |
 | `release.yml` | 推送 `v*` tag（tag 指向提交须在 `main` 上） | 校验版本 → 双平台构建 → 创建**草稿** Release 并上传产物与 `.sha256`，人工 Publish 才公开 |
 
