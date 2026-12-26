@@ -28,10 +28,14 @@ Object.assign(MediaPlayerApp.prototype, {
     // 变量写在 #app 上：面板是 #app 的子元素（与 .mp-main 平级），写在内层 .mp-main 上
     // 不会继承到面板，var() 会静默退回兜底值。
     _positionPops() {
-        const bar = document.getElementById('player-bar');
         const host = document.getElementById('app');
-        if (!bar || !host) return;
-        const gap = 28;
+        if (!host) return;
+        const inLyrics = this.lyrics && this.lyrics.isVisible();
+        const bar = inLyrics
+            ? document.querySelector('#lyrics-page .mp-lyrics-dock')
+            : document.getElementById('player-bar');
+        if (!bar) return;
+        const gap = inLyrics ? 14 : 28;
         const offset = Math.round(window.innerHeight - bar.getBoundingClientRect().top + gap);
         host.style.setProperty('--mp-pop-bottom', `${Math.max(gap, offset)}px`);
     },

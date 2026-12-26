@@ -24,9 +24,31 @@ Object.assign(MediaPlayerApp.prototype, {
         document.getElementById('btn-toggle-fav').addEventListener('click', () => this._toggleCurrentFavorite());
         document.getElementById('player-cover').addEventListener('click', () => this._toggleLyrics());
 
+        const bindSeekTooltip = (wrapId, rangeEl, tipId) => {
+            const wrap = document.getElementById(wrapId);
+            const tip = document.getElementById(tipId);
+            if (!wrap || !rangeEl || !tip) return;
+            const updateTip = (e) => {
+                const el = this.core && this.core.mediaElement;
+                if (!el || !el.duration || !isFinite(el.duration)) {
+                    tip.classList.remove('show');
+                    return;
+                }
+                const rect = wrap.getBoundingClientRect();
+                if (!rect.width) return;
+                const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                tip.textContent = MPUtils.formatTime(ratio * el.duration);
+                tip.style.left = `${ratio * 100}%`;
+                tip.classList.add('show');
+            };
+            wrap.addEventListener('pointermove', updateTip);
+            wrap.addEventListener('pointerleave', () => tip.classList.remove('show'));
+        };
+
         const progress = document.getElementById('progress-bar');
         progress.addEventListener('input', () => this.core.seekTo(parseFloat(progress.value)));
         progress.addEventListener('change', () => this.core.seekTo(parseFloat(progress.value)));
+        bindSeekTooltip('player-seek-wrap', progress, 'player-seek-tip');
 
         // 音量
         const volumeBar = document.getElementById('volume-bar');
@@ -57,16 +79,29 @@ Object.assign(MediaPlayerApp.prototype, {
             if (this._isVideoShowing()) this.core.togglePlay();
         });
 
-        // 歌词页
+        // 音乐全屏沉浸页
         document.getElementById('btn-lyrics-back').addEventListener('click', () => this.lyrics.hide());
-        document.getElementById('btn-lyrics-settings').addEventListener('click', () => {
-            this.lyrics.hide();
-            this._openSettings('歌词与播放设置');
+        document.getElementById('btn-lyrics-exit').addEventListener('click', () => this.lyrics.hide());
+        document.getElementById('btn-lyrics-style').addEventListener('click', () => this.lyrics.toggleVisualMode());
+        document.getElementById('btn-lyrics-play').addEventListener('click', () => this.core.togglePlay());
+        document.getElementById('btn-lyrics-prev').addEventListener('click', () => this.core.prev());
+        document.getElementById('btn-lyrics-next').addEventListener('click', () => this.core.next(false));
+        document.getElementById('btn-lyrics-mode').addEventListener('click', () => this.core.cyclePlayMode());
+        document.getElementById('btn-lyrics-fav').addEventListener('click', () => this._toggleCurrentFavorite());
+        document.getElementById('btn-lyrics-queue').addEventListener('click', () => this._toggleQueue());
+        document.getElementById('btn-lyrics-volume-icon').addEventListener('click', () => this.core.toggleMute());
+        const lyricsVolBar = document.getElementById('lyrics-volume-bar');
+        lyricsVolBar.addEventListener('input', () => {
+            this.core.volume = parseFloat(lyricsVolBar.value);
         });
         const lyricsProgress = document.getElementById('lyrics-progress-bar');
         lyricsProgress.addEventListener('input', () => {
             this.core.seekTo(parseFloat(lyricsProgress.value));
         });
+        lyricsProgress.addEventListener('change', () => {
+            this.core.seekTo(parseFloat(lyricsProgress.value));
+        });
+        bindSeekTooltip('lyrics-seek-wrap', lyricsProgress, 'lyrics-seek-tip');
 
         // 歌单弹窗
         document.getElementById('btn-playlist-cancel').addEventListener('click', () => MPUtils.closeModal('modal-playlist'));
@@ -125,7 +160,9 @@ Object.assign(MediaPlayerApp.prototype, {
     _onDocumentClick(e) {
         const queue = document.getElementById('queue-popup');
         const queueBtn = document.getElementById('btn-queue');
-        if (queue && !queue.classList.contains('hidden') && !this._isClickInside(e.target, queue, queueBtn)) {
+        const lyricsQueueBtn = document.getElementById('btn-lyrics-queue');
+        if (queue && !queue.classList.contains('hidden')
+            && !this._isClickInside(e.target, queue, queueBtn, lyricsQueueBtn)) {
             queue.classList.add('hidden');
         }
         const eq = document.getElementById('eq-panel');
