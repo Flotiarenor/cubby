@@ -288,7 +288,7 @@ def open_document(path: str, kind: str, *, read_text: Callable[[str, str], str],
 def open_with_system(path: Path) -> None:
     """用系统默认程序打开文件（三个平台的惯例各一行，不阻塞）。"""
     target = str(path)
-    if sys.platform.startswith('win'):
+    if sys.platform == 'win32':
         os.startfile(target)  # Windows 上等价于双击
     elif sys.platform == 'darwin':
         subprocess.Popen(['open', target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
