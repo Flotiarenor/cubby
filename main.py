@@ -738,7 +738,7 @@ def _log_window_backend_install_hint(platform_name: str) -> None:
     """把"缺什么、执行哪条命令"直接写进日志：用户看的是日志，不是文档。"""
     if platform_name in ('Linux', 'OpenBSD'):
         log.warning('[Cubby] 安装桌面窗口依赖: Debian/Ubuntu 执行 '
-                    '`sudo apt install gir1.2-gtk-3.0 gir1.2-webkit2-4.1`；Fedora 执行 '
+                    '`sudo apt install gir1.2-gtk-3.0 gir1.2-webkit2-4.1 libgirepository-2.0-0`；Fedora 执行 '
                     '`sudo dnf install gtk3 webkit2gtk4.1`；Arch 执行 '
                     '`sudo pacman -S webkit2gtk-4.1`')
         return

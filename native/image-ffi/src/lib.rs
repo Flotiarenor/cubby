@@ -819,12 +819,11 @@ pub unsafe extern "C" fn cubby_image_reorder_strips(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use std::ffi::CString;
 
-    #[cfg(windows)]
     #[test]
     fn path_from_c_rejects_windows_device_namespaces_and_normalizes_long_paths() {
         for bad in [

@@ -299,7 +299,7 @@ jobs:
             apt-get update -qq >/dev/null
             # xvfb / xauth 提供虚拟显示；dbus-x11 提供会话总线的启动器（GTK 缺它会告警）；
             # 系统 WebKitGTK 与 GTK 的 typelib 是运行时依赖，产物里只有 Python 绑定。
-            apt-get install -y -qq xvfb xauth dbus-x11 libwebkit2gtk-4.1-0 gir1.2-webkit2-4.1 gir1.2-gtk-3.0 >/dev/null
+            apt-get install -y -qq xvfb xauth dbus-x11 libwebkit2gtk-4.1-0 gir1.2-webkit2-4.1 gir1.2-gtk-3.0 libgirepository-2.0-0 >/dev/null
             export HOME=/tmp/cubby-home
             export XDG_RUNTIME_DIR=/tmp/xdg-runtime
             mkdir -p "$HOME" "$XDG_RUNTIME_DIR"

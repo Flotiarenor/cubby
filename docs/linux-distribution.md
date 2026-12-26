@@ -283,7 +283,7 @@ docker run --rm --platform linux/arm64 cubby:arm64 python -c "import webview, fl
 
 # G. 桌面窗口（解压后的产物 + xvfb 虚拟显示，不需要真实桌面）
 tar -xzf Cubby-linux-x64.tar.gz
-sudo apt install xvfb xauth dbus-x11 gir1.2-gtk-3.0 gir1.2-webkit2-4.1
+sudo apt install xvfb xauth dbus-x11 gir1.2-gtk-3.0 gir1.2-webkit2-4.1 libgirepository-2.0-0
 export WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1 CUBBY_WINDOW_SMOKE_MS=8000
 export CUBBY_HOME="$(mktemp -d)" HOME="$(mktemp -d)"
 timeout 120 xvfb-run --auto-servernum --server-args="-screen 0 1280x800x24" \

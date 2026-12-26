@@ -403,7 +403,7 @@ Linux 在 `python:3.15-slim-trixie` 容器内装固定 Rust + `tools/build_nativ
   与 `libgirepository-2.0-dev`，直接满足 PyGObject 3.58.2 对 Python 3.15 与 girepository-2.0 的要求。
 - **Xvfb 里开一次真窗口**：`release.yml` 与 `package-smoke.yml` 的 Linux 分支都有
   「Linux 产物在 debian:13 里开得起 GTK 窗口」步骤，装
-  `xvfb xauth dbus-x11 libwebkit2gtk-4.1-0 gir1.2-webkit2-4.1 gir1.2-gtk-3.0`，设
+  `xvfb xauth dbus-x11 libwebkit2gtk-4.1-0 gir1.2-webkit2-4.1 gir1.2-gtk-3.0 libgirepository-2.0-0`，设
   `WEBKIT_DISABLE_DMABUF_RENDERER=1`（Xvfb 没有 GPU，WebKitGTK 2.42 起默认的 DMA-BUF
   渲染器会失败）、`LIBGL_ALWAYS_SOFTWARE=1` 与 `CUBBY_WINDOW_SMOKE_MS=8000`，用
   `xvfb-run` 运行产物。两条断言：退出码为 0；日志里出现 `[Cubby] 桌面窗口已创建`。

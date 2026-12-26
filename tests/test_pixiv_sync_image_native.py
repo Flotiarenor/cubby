@@ -239,7 +239,7 @@ class UgoiraWiringTests(unittest.TestCase):
             ugoira.convert(self.zip_path, self.frames, out)
         self.assertIn('动画 WebP 编码失败', str(caught.exception))
         self.assertEqual(out.read_bytes(), b'old-target')
-        self.assertEqual([p.name for p in self.dir.iterdir()],
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()),
                          ['frames.zip', 'out.webp'])
 
 
