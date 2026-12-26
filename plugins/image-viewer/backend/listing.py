@@ -98,7 +98,7 @@ class Listing:
         except (FileNotFoundError, TypeError, AttributeError):
             pass
 
-        # 并行读取尺寸：首次扫描大文件夹时 Pillow 打开文件是主要开销
+        # 并行读取尺寸：首次扫描大文件夹时进程内 Rust 库读文件头是主要开销
         self._thumbs.fill_image_sizes(images)
 
         for image in images:

@@ -1,5 +1,5 @@
 /**
- * This product includes software developed by flotiarenor.Copyright 2026 flotiarenor
+ * This product includes software developed by Flotiarenor. Copyright 2026 Flotiarenor
  * 共享运行时 · 宿主通道（HostChannel）：内嵌插件页请上层用自己的文档渲染 chrome，而不是
  * 自造一套 UI 或伸手读上层对象。
  *
@@ -31,13 +31,13 @@
  * 而壳是直投顶层 iframe 的 —— 内嵌页的 parent 是宿主而不是壳，套那条会全部被拒。
  */
 window.HostChannel = (function() {
-  var REQUEST = 'omnibox:host-request';
-  var REPLY = 'omnibox:host-reply';
-  var PROBE = 'omnibox:host-probe';
-  var MOUNT = 'omnibox:host-mount';
-  var RUN = 'omnibox:host-run';
-  var CALLBACK = 'omnibox:host-callback';
-  var CALLBACK_REPLY = 'omnibox:host-callback-reply';
+  var REQUEST = 'cubby:host-request';
+  var REPLY = 'cubby:host-reply';
+  var PROBE = 'cubby:host-probe';
+  var MOUNT = 'cubby:host-mount';
+  var RUN = 'cubby:host-run';
+  var CALLBACK = 'cubby:host-callback';
+  var CALLBACK_REPLY = 'cubby:host-callback-reply';
   var PROBE_TIMEOUT = 500;
   var MOUNT_TIMEOUT = 2000;    // 挂载是渲染请求，不通就立刻把源按钮放回来，别拖
   var DEFAULT_TIMEOUT = 30000;
@@ -147,7 +147,7 @@ window.HostChannel = (function() {
         try { el = document.querySelector(data.id); } catch (e) { el = null; }
       }
       if (el) el.click();
-      else console.warn('[OmniBox] 上层点了按钮但本页找不到它:', data.id);
+      else console.warn('[Cubby] 上层点了按钮但本页找不到它:', data.id);
       return;
     }
     if (data.type === CALLBACK) {
@@ -180,7 +180,7 @@ window.HostChannel = (function() {
    *
    * 按钮定义留在子插件（宿主的代码里一个按钮名都不出现）；上层匹配"哪个 iframe 发的"
    * 用 `iframe.src` 与子页 `location.href` 比对，不靠插件名。点击时上层回发
-   * `{type:'omnibox:host-run', id}`，本模块在子页里点那个源按钮 —— 所以处理逻辑
+   * `{type:'cubby:host-run', id}`，本模块在子页里点那个源按钮 —— 所以处理逻辑
    * 仍然只有一份，就在子页里。
    *
    * `selector` 传了的话，挂载成功后把内嵌页里那个源节点藏起来，避免两处重复；
@@ -206,7 +206,7 @@ window.HostChannel = (function() {
     ).then(function(res) {
       if (res.ok) return;
       if (toHide) toHide.style.display = toHide.__obxDisplay || '';
-      console.warn('[OmniBox] 上层没有可挂载的工具栏，按钮留在本页:', res.data && res.data.error);
+      console.warn('[Cubby] 上层没有可挂载的工具栏，按钮留在本页:', res.data && res.data.error);
     });
   }
 
@@ -326,7 +326,7 @@ window.HostChannel = (function() {
       values = await Bridge.call('get_settings');
     } catch (e) {
       // 取不到字段清单就让上层弹"暂无设置项"：比在本页弹一个字段不对的强
-      console.error('[OmniBox] 读取设置字段失败:', e);
+      console.error('[Cubby] 读取设置字段失败:', e);
     }
     var res = await request('ui', {
       kind: 'settings',
@@ -429,7 +429,7 @@ window.HostChannel = (function() {
             // 保存的成败由子插件回传；抛错时 openModal 会保住弹窗并提示原因
             onSave: function(values) { return commit(values); },
           }).catch(function(err) {
-            console.error('[OmniBox] 宿主弹窗渲染失败:', err);
+            console.error('[Cubby] 宿主弹窗渲染失败:', err);
             if (window.Toast) Toast.error('设置弹窗打开失败');
           });
         }, 0);

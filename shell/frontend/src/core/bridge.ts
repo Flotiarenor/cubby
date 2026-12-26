@@ -1,7 +1,7 @@
 // shell/frontend/src/core/bridge.ts
 
 // 在普通浏览器（无 PyWebView）中，将后端 API 映射为 HTTP 请求。
-// 这样 OmniBox 的前端也可以通过 nginx/SSL 部署到局域网浏览器访问。
+// 这样 Cubby 的前端也可以通过 nginx/SSL 部署到局域网浏览器访问。
 function createHttpApi(): PyWebViewAPI {
   const httpApi: Record<string, (...args: any[]) => Promise<any>> = {}
 
@@ -22,7 +22,7 @@ function createHttpApi(): PyWebViewAPI {
           const data = await response.json().catch(() => ({}))
           if (!response.ok || data.error) {
             // 通知 Shell 显示 API 状态（401/403/404/5xx），同时抛错给调用方
-            window.dispatchEvent(new CustomEvent('omnibox:api-error', {
+            window.dispatchEvent(new CustomEvent('cubby:api-error', {
               detail: { status: response.status, method: String(prop) },
             }))
             throw new Error(data.error || `API ${prop} 请求失败 (HTTP ${response.status})`)

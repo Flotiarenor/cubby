@@ -13,6 +13,8 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
+from shell.backend.atomic_write import atomic_write_bytes
+
 log = logging.getLogger(__name__)
 
 #: 名单模板：open_config 每次重写它，用户始终能在文件里看到用法说明。
@@ -86,7 +88,6 @@ class ArtistSelection:
         """
         try:
             file = self._paths.selected_file()
-            file.parent.mkdir(parents=True, exist_ok=True)
             artists: List[str] = []
             if file.exists():
                 for line in read_text_robust(file).splitlines():
@@ -96,7 +97,7 @@ class ArtistSelection:
             body = _SELECTED_TEMPLATE
             if artists:
                 body += "\n" + "\n".join(artists) + "\n"
-            file.write_text(body, encoding="utf-8")
+            atomic_write_bytes(file, body.encode("utf-8"))
             self._open_folder(file.parent)
             return {"ok": True, "file": str(file)}
         except Exception as e:

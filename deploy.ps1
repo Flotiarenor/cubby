@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-# OmniBox Windows 一键部署脚本
+# Cubby Windows 一键部署脚本
 # 用法：
 #   .\deploy.ps1
 #   .\deploy.ps1 -NoPause        # 不等待按键（自动化 / CI 调用）
@@ -46,16 +46,16 @@ function Build-VueFrontend {
     }
 
     if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-        Write-Host "错误: 未找到 Node.js。请安装 Node.js 18+ 并添加到 PATH。" -ForegroundColor $ColorError
+        Write-Host "错误: 未找到 Node.js。请安装 Node.js 24+ 并添加到 PATH。" -ForegroundColor $ColorError
         exit 1
     }
     if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
-        Write-Host "错误: 未找到 npm。请安装 npm 9+。" -ForegroundColor $ColorError
+        Write-Host "错误: 未找到 npm。请安装 npm 10+。" -ForegroundColor $ColorError
         exit 1
     }
 
-    Assert-CommandVersion -VersionOutput ((& node -v).Trim()) -MinimumMajor 18 -DisplayName "Node.js"
-    Assert-CommandVersion -VersionOutput ((& npm -v).Trim()) -MinimumMajor 9 -DisplayName "npm"
+    Assert-CommandVersion -VersionOutput ((& node -v).Trim()) -MinimumMajor 24 -DisplayName "Node.js"
+    Assert-CommandVersion -VersionOutput ((& npm -v).Trim()) -MinimumMajor 10 -DisplayName "npm"
 
     Push-Location $frontendDir
     try {
@@ -84,7 +84,7 @@ function Build-VueFrontend {
 # ========== 主流程 ==========
 
 Write-Host "========================================" -ForegroundColor $ColorMenu
-Write-Host "    OmniBox 一键部署脚本      " -ForegroundColor $ColorMenu
+Write-Host "    Cubby 一键部署脚本        " -ForegroundColor $ColorMenu
 Write-Host "========================================" -ForegroundColor $ColorMenu
 
 $ProjectRoot = $PSScriptRoot

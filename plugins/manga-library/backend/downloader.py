@@ -23,6 +23,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from shell.backend.json_cache import write_json
+
 #: 估算速度时按每张图 500 KB 计：接口不返回图片大小，只能取一个经验值。
 BYTES_PER_IMAGE = 500 * 1024
 #: 每写这么多张图落一次进度快照（每次落盘都要序列化整条任务，不必每张都写）。
@@ -227,16 +229,17 @@ class ProgressCallback:
         if not self.album_info:
             return
         try:
-            path = os.path.join(self.download_dir, 'album_info.json')
-            with open(path, 'w', encoding='utf-8') as handle:
-                json.dump(self.album_info, handle, ensure_ascii=False, indent=2, default=str)
+            path = Path(self.download_dir) / 'album_info.json'
+            payload = json.loads(json.dumps(self.album_info, ensure_ascii=False, default=str))
+            if not write_json(path, payload, indent=2, create_parent=True):
+                raise OSError(f'写入失败: {path}')
         except Exception as error:
             if self.logger:
                 self.logger.error(f'保存 album_info.json 失败: {error}')
 
     def _save_state(self) -> None:
         try:
-            path = os.path.join(self.state_dir, f'progress_{self.task.id}.json')
+            path = Path(self.state_dir) / f'progress_{self.task.id}.json'
             state = {
                 'task_id': self.task.id,
                 'album_id': self.task.album_id,
@@ -246,8 +249,8 @@ class ProgressCallback:
                 'eta': self.task.eta,
                 'status': self.task.status,
             }
-            with open(path, 'w', encoding='utf-8') as handle:
-                json.dump(state, handle, ensure_ascii=False)
+            if not write_json(path, state, indent=None, create_parent=True):
+                raise OSError(f'写入失败: {path}')
         except Exception as error:
             if self.logger:
                 self.logger.error(f'保存进度状态失败: {error}')

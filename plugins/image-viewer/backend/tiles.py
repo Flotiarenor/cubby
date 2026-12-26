@@ -29,7 +29,7 @@ class AlbumTiles:
     """子目录卡片、瓦片补齐与灯箱序列。"""
 
     def __init__(self, paths: Any, entries: Any, settings: Any, thumbs: Any,
-                 naming: Any, extensions: Any, limits: Any) -> None:
+                 naming: Any, extensions: Any, limits: Any, labels: Any = None) -> None:
         self._paths = paths
         self._entries = entries
         self._settings = settings
@@ -37,7 +37,13 @@ class AlbumTiles:
         self._naming = naming
         self._extensions = extensions
         self._limits = limits
+        self._labels = labels
 
+    def _label(self, rel_path: str, fallback: str) -> str:
+        """子目录卡片的展示标签；没有注入映射组件时回退物理目录名。"""
+        if self._labels is None:
+            return fallback
+        return self._labels.label_for(rel_path, fallback)
     # ===== 子目录扫描 =====
 
     def scan_items(self, rel_path: str, sub_dirs: List[str],
@@ -109,6 +115,7 @@ class AlbumTiles:
             card = {
                 'type': 'album', 'path': sub_rel,
                 'name': name[len(self._paths.marker):],
+                'display_name': self._label(sub_rel, name[len(self._paths.marker):]),
                 'cover': cover, 'cover_mtime': cover_mtime,
                 'image_count': 0, 'total_count': total,
                 'has_children': True, 'mtime': mtime,
@@ -183,6 +190,7 @@ class AlbumTiles:
             'type': 'album',
             'path': sub_rel,
             'name': name,
+            'display_name': self._label(sub_rel, name),
             'cover': cover,
             'cover_mtime': cover_mtime,
             'image_count': direct_count,
@@ -240,12 +248,12 @@ class AlbumTiles:
     def load_album_tiles(self, paths: List[str]) -> Dict:
         """按批补齐相册瓦片：封面、递归图片数与封面尺寸（分级加载的第二级）。
 
-        首屏（`list_folder_items`）只读当前目录一层，容器子目录以 `pending=True` 的
-        占位卡片返回；前端对**进入视口**的瓦片调用本方法，每批十几个目录。已经算过的
-        子树走 `children_total` 的缓存，重复请求不重扫磁盘。
+        首屏只读当前目录一层，容器子目录以 `pending=True` 占位返回；前端对进入视口的
+        瓦片调用本方法，每批十几个目录。已算过的子树走 `children_total` 缓存，不重扫盘。
 
-        返回 `{'tiles': {path: {cover, cover_mtime, total_count, image_count, width,
-        height, use_time_name}}}`；`paths` 里的非法路径或不存在目录直接不出现在结果里。
+        返回 `{'tiles': {path: {path, display_name, cover, cover_mtime, total_count,
+        image_count, width, height, use_time_name, mtime}}}`；`path`/`cover` 仍是物理
+        相对路径，`display_name` 是展示标签（无映射时等于目录名）；非法路径不返回。
         """
         tiles: Dict[str, Dict] = {}
         for rel in paths or []:
@@ -294,8 +302,12 @@ class AlbumTiles:
                     width, height = self._thumbs.get_image_size(str(cover_path), stat.st_mtime)
                 except (OSError, AttributeError):
                     pass
+            fallback_name = (rel[len(self._paths.marker):]
+                             if self._paths.is_namespace_node(rel)
+                             else rel.rsplit('/', 1)[-1])
             tiles[rel] = {
                 'path': rel,
+                'display_name': self._label(rel, fallback_name),
                 'cover': cover,
                 'cover_mtime': cover_mtime,
                 'total_count': total,

@@ -1430,8 +1430,14 @@ class AutoDiscoveryTest(unittest.TestCase):
         self.assertTrue(result['success'])
         self.assertEqual(len(peer_attempts), 2,
                          f'对端的两个端点都该被尝试，实际: {peer_attempts}')
-        self.assertEqual(peer_attempts[0][0], '2001:db8::bad',
-                         'IPv6 应当优先尝试（主路径）')
+        # 探测是并行的（见 discovery.fetch_registries_parallel），调用到达顺序不固定；
+        # 这里断言集合与候选排序，避免把"IPv6 优先"错写成"并行调用必须按顺序到达"。
+        self.assertEqual({endpoint[0] for endpoint in peer_attempts},
+                         {'2001:db8::bad', '192.0.2.7'})
+        self.assertEqual(
+            self.plugin.registry_store.peer_endpoints({'endpoints': endpoints})[0][0],
+            '2001:db8::bad',
+            'IPv6 应当排在候选首位（主路径）')
         self.assertFalse(result['errors'], f'第二个端点成功后不该留下错误: {result["errors"]}')
 
     def test_endpoint_change_republishes_registration(self):

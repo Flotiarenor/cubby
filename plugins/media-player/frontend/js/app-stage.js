@@ -1,5 +1,5 @@
 // ============================================================
-// OmniBox 媒体播放器 — 均衡器、歌词 / 视频模式、全屏与快捷键
+// 格子铺媒体播放器 — 均衡器、歌词 / 视频模式、全屏与快捷键
 //
 // 本文件是 MediaPlayerApp.prototype 的一个分片：类骨架与构造函数在 app.js，
 // 这里用 Object.assign 把方法扩回同一个原型。**加载顺序是硬约束** —— 必须在
@@ -28,10 +28,14 @@ Object.assign(MediaPlayerApp.prototype, {
     // 变量写在 #app 上：面板是 #app 的子元素（与 .mp-main 平级），写在内层 .mp-main 上
     // 不会继承到面板，var() 会静默退回兜底值。
     _positionPops() {
-        const bar = document.getElementById('player-bar');
         const host = document.getElementById('app');
-        if (!bar || !host) return;
-        const gap = 28;
+        if (!host) return;
+        const inLyrics = this.lyrics && this.lyrics.isVisible();
+        const bar = inLyrics
+            ? document.querySelector('#lyrics-page .mp-lyrics-dock')
+            : document.getElementById('player-bar');
+        if (!bar) return;
+        const gap = inLyrics ? 14 : 28;
         const offset = Math.round(window.innerHeight - bar.getBoundingClientRect().top + gap);
         host.style.setProperty('--mp-pop-bottom', `${Math.max(gap, offset)}px`);
     },
@@ -69,7 +73,7 @@ Object.assign(MediaPlayerApp.prototype, {
                 const valueEl = container.querySelector(`[data-eq-val="${idx}"]`);
                 if (valueEl) valueEl.textContent = (gain > 0 ? '+' + gain : gain) + 'dB';
                 try {
-                    localStorage.setItem('omniboxMediaEQ', JSON.stringify(this.core.getEqBands()));
+                    localStorage.setItem('cubbyMediaEQ', JSON.stringify(this.core.getEqBands()));
                 } catch (e) { }
             });
         });

@@ -1,0 +1,64 @@
+[workspace]
+members = ["core", "image", "image-ffi", "cli"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.87"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+base64 = "0.23"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# 图像能力库（下一阶段）：只开需要的格式特性，避免把 AVIF/EXR 等重依赖带进产物。
+image = { version = "0.25.10", default-features = false, features = [
+    "jpeg",
+    "png",
+    "gif",
+    "bmp",
+    "webp",
+    "ico",
+] }
+fast_image_resize = "6.2.0"
+# JPEG 缩略图编码：4:2:0 色度采样、优化 Huffman、可选 AVX2（纯 Rust，无 C 依赖）。
+# 许可为 (MIT OR Apache-2.0) AND IJG；IJG 部分对应 crate 内 LICENSE-IJG，已登记许可原文。
+jpeg-encoder = { version = "0.7.1", features = ["simd"] }
+# PNG 缩略图直接使用 image 已锁定的 png crate，保留灰度/16-bit/调色板并控制压缩级。
+png = "0.18.1"
+# 静态 WebP 单帧直接调用 libwebp 单图编码入口；与 webp-animation 共用同一静态 libwebp。
+libwebp-sys2 = { version = "0.2.0", features = ["static", "0_5"] }
+bytemuck = "1.25.2"
+# JPEG 缩略图 reduced-IDCT 缩放解码：显式声明 image 已锁定的同一版本，不新增版本。
+zune-jpeg = "0.5.17"
+imagesize = { version = "0.15.0", default-features = false, features = [
+    "jpeg",
+    "png",
+    "gif",
+    "bmp",
+    "webp",
+] }
+# 动画 WebP 仅这一条路径需要 C 版 libwebp；static 把内置 libwebp 源码一起编译，
+# 不依赖系统预装库，Windows 走 MSVC、Android 走 NDK clang。
+webp-animation = { version = "0.10.0", features = ["static"] }
+
+# Windows 平台解码器（S5）：只用 Media Foundation / Shell / GDI 的 Win32 绑定，
+# 特性按实际调用点最小开启；不引入任何自带视频解码器的 crate。
+windows = { version = "0.101", default-features = false, features = [
+    "std",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_UI_Shell",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

@@ -113,11 +113,17 @@ body {
   border: 1px solid var(--border);
   border-top: 2px solid transparent;
   border-radius: var(--gm-radius);
-  padding: 16px;
+  padding: 16px 18px;
   background: var(--bg-surface);
+  box-shadow: var(--shadow-sm);
   min-width: 0;
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
   animation: obxFadeUp 0.45s var(--obx-ease, ease) both;
   animation-delay: calc(var(--obx-i, 0) * 30ms);
+}
+
+.gm-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
 }
 
 /* 卡片顶边表达"这张卡的状态"：由 app.js 按后端状态加类，不再让用户逐行读文字 */

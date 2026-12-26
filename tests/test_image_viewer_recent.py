@@ -32,12 +32,15 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from PIL import Image
+
+from tests.harness.image_viewer import seed_dir_index
 
 
 def _load_plugin_module():
@@ -60,6 +63,11 @@ def _representative(item):
     return item['cover'] if item.get('type') == 'album' else item['url']
 
 
+def _oracle_dimensions(path):
+    with Image.open(path) as image:
+        return image.size
+
+
 class RecentImagesTests(unittest.TestCase):
 
     @classmethod
@@ -70,6 +78,10 @@ class RecentImagesTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
+        patcher = mock.patch('shell.backend.image_native.dimensions',
+                             side_effect=_oracle_dimensions)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _plugin(self, manga_root=None):
         """用本用例的临时目录建一个插件实例（相册索引因此从零开始）。
@@ -81,10 +93,12 @@ class RecentImagesTests(unittest.TestCase):
         if manga_root is not None:
             config['manga_root'] = str(manga_root)
         self.module.ImageViewerPlugin._resolved_config = config
-        return self.module.ImageViewerPlugin(
+        plugin = self.module.ImageViewerPlugin(
             {'name': 'image-viewer'},
             {'directories': {'data_root': str(self.root)}},
         )
+        seed_dir_index(plugin)
+        return plugin
 
     # ---------- 分组：一个作品一张卡 ----------
 
@@ -513,6 +527,7 @@ class RecentImagesTests(unittest.TestCase):
             {'name': 'image-viewer'},
             {'directories': {'data_root': str(main_root)}},
         )
+        seed_dir_index(plugin)
 
         data = plugin.recent.list_recent_images(1, 40)
 

@@ -5,23 +5,66 @@ name: package-smoke
 #
 # 触发条件刻意收窄（只在与打包相关的文件变动时跑），避免每次改文档都烧 20 分钟
 # 的 Windows runner；release.yml 里还有一份完整的双平台构建。
+#
+# 这里的 paths 是**真正的构建输入**，不是整个 docs/Releases/：改
+# docs/Releases/AGENTS.md 之类的文档不该触发双平台真构建；而这两个 workflow 自身
+# 与安装器 composite action 改坏了，必须在这里跑一次才能发现。
 on:
   pull_request:
     paths:
-      - 'docs/Releases/**'
+      - 'docs/Releases/*.iss'
+      - 'docs/Releases/*.isl'
+      - 'docs/Releases/installer-*.png'
+      - 'docs/Releases/installer-notes.txt'
+      - 'docs/Releases/cubby.spec'
+      - 'docs/Releases/cubby-linux.spec'
+      - 'docs/Releases/spec_common.py'
+      - 'docs/Releases/migrate-*'
+      - 'docs/Releases/build-release.*'
+      - 'docs/Releases/web-only/**'
       - 'requirements*.txt'
       - 'pyproject.toml'
       - 'tools/check_packaging.py'
       - 'tools/check_build_tree.py'
+      - 'tools/build_native.py'
+      - 'tools/debug/kernel_session.py'
+      - 'native/**'
+      - 'licenses/**'
+      - 'LICENSE'
+      - 'NOTICE'
+      - 'THIRD_PARTY_NOTICES.md'
+      - 'shell/backend/native_platform.py'
+      - '.github/actions/**'
       - '.github/workflows/package-smoke.yml'
+      - '.github/workflows/release.yml'
   push:
-    branches: [main, develop]
+    branches: [main, develop, 'release/*']
     paths:
-      - 'docs/Releases/**'
+      - 'docs/Releases/*.iss'
+      - 'docs/Releases/*.isl'
+      - 'docs/Releases/installer-*.png'
+      - 'docs/Releases/installer-notes.txt'
+      - 'docs/Releases/cubby.spec'
+      - 'docs/Releases/cubby-linux.spec'
+      - 'docs/Releases/spec_common.py'
+      - 'docs/Releases/migrate-*'
+      - 'docs/Releases/build-release.*'
+      - 'docs/Releases/web-only/**'
       - 'requirements*.txt'
       - 'pyproject.toml'
       - 'tools/check_packaging.py'
       - 'tools/check_build_tree.py'
+      - 'tools/build_native.py'
+      - 'tools/debug/kernel_session.py'
+      - 'native/**'
+      - 'licenses/**'
+      - 'LICENSE'
+      - 'NOTICE'
+      - 'THIRD_PARTY_NOTICES.md'
+      - 'shell/backend/native_platform.py'
+      - '.github/actions/**'
+      - '.github/workflows/package-smoke.yml'
+      - '.github/workflows/release.yml'
   workflow_dispatch:
 
 concurrency:
@@ -32,8 +75,8 @@ permissions:
   contents: read
 
 env:
-  PYTHON_VERSION: '3.12'
-  NODE_VERSION: '20'
+  PYTHON_VERSION: '3.15'
+  NODE_VERSION: '24'
 
 jobs:
   smoke:
@@ -44,21 +87,23 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            spec: docs/Releases/omnibox.spec
-            expect_exe: OmniBox.exe
+            spec: docs/Releases/cubby.spec
+            expect_exe: Cubby.exe
+            target: x86_64-pc-windows-msvc
+            kernel: native/bin/windows-x86_64/cubby-kernel.exe
           - os: ubuntu-latest
-            spec: docs/Releases/omnibox-linux.spec
-            expect_exe: OmniBox.bin
+            spec: docs/Releases/cubby-linux.spec
+            expect_exe: Cubby
+            target: x86_64-unknown-linux-gnu
+            kernel: native/bin/linux-x86_64/cubby-kernel
     steps:
       - uses: actions/checkout@v4
 
-      # Windows 走 setup-python；Linux 用发行版 python3 + venv —— setup-python 那份
-      # libpython 与打包产物不兼容：产物启动时报
-      # "Failed to load Python shared library .../libpython3.12.so.1.0"（详见
-      # release.yml build job 的注释）。venv 的 bin 追加到 GITHUB_PATH，后续 `python`
-      # 就是它。
+      # 构建与 release.yml 完全同一条路：Windows 在宿主上跑 PyInstaller；Linux 在
+      # python:3.15-slim-trixie 容器里构建（glibc 2.41 基线，与发布产物一致）。
+      # setup-python 只服务工具脚本：不能用它那份 libpython 去构建 Linux 产物
+      # （产物启动报 "Failed to load Python shared library .../libpython3.15.so.1.0"）。
       - uses: actions/setup-python@v5
-        if: runner.os == 'Windows'
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
@@ -66,16 +111,26 @@ jobs:
             requirements.txt
             requirements-dev.txt
 
-      - name: Linux 构建前置（发行版 Python + venv + binutils）
-        if: runner.os == 'Linux'
+      - name: 读取固定的 Rust 工具链（native/rust-toolchain.toml）
+        id: rust
+        shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq python3 python3-venv python3-pip binutils
-          # venv 放在工作区**外面**：放进仓库会被 ruff 之类的工具当成源码扫到
-          # （extend-exclude 里没有 .venv-build，实测 verify 的 ruff 直接炸掉）。
-          python3 -m venv "$RUNNER_TEMP/omnibox-build-venv"
-          echo "$RUNNER_TEMP/omnibox-build-venv/bin" >> "$GITHUB_PATH"
+          python - >> "$GITHUB_OUTPUT" <<'PY'
+          import tomllib
+          from pathlib import Path
+
+          toolchain = tomllib.loads(Path('native/rust-toolchain.toml').read_text(encoding='utf-8'))['toolchain']
+          print(f"channel={toolchain['channel']}")
+          print("components=" + " ".join(toolchain.get('components', [])))
+          PY
+
+      - name: 安装固定 Rust 工具链（Windows 宿主）
+        if: runner.os == 'Windows'
+        run: |
+          rustup toolchain install ${{ steps.rust.outputs.channel }} --profile minimal
+          rustup component add --toolchain ${{ steps.rust.outputs.channel }} ${{ steps.rust.outputs.components }}
+          rustup target add --toolchain ${{ steps.rust.outputs.channel }} ${{ matrix.target }}
 
       - uses: actions/setup-node@v4
         with:
@@ -96,7 +151,14 @@ jobs:
           npm --prefix shell/frontend ci
           npm --prefix shell/frontend run build
 
-      - name: PyInstaller 打包
+      - name: 构建原生内核（Windows 宿主）
+        if: runner.os == 'Windows'
+        run: |
+          python tools/build_native.py
+          python tools/build_native.py --check
+
+      - name: PyInstaller 打包（Windows）
+        if: runner.os == 'Windows'
         run: >-
           python -m PyInstaller
           --workpath .build-work
@@ -105,15 +167,218 @@ jobs:
           --log-level WARN
           ${{ matrix.spec }}
 
+      # 与 release.yml 的 Linux 打包步骤同一条路：python:3.15-slim-trixie 容器
+      # （glibc 2.41 基线）+ 同一套构建期依赖 + 同一个 PyGObject 版本，这样冒烟出来的
+      # 产物与发布产物同构（都含 gi/_gi 与 trixie 基线内的内核）。
+      - name: 内核构建 + PyInstaller 打包（Linux，python:3.15-slim-trixie 容器）
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD:/src" -w /src \
+            -e RUST_CHANNEL='${{ steps.rust.outputs.channel }}' \
+            -e RUST_COMPONENTS='${{ steps.rust.outputs.components }}' \
+            python:3.15-slim-trixie bash -lc '
+            set -euo pipefail
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            # build-essential / ninja-build：PyGObject 与 pycairo 只有源码包，pip 的
+            # build isolation 只装 meson 与 meson-python，编译器与 ninja 得由系统提供
+            # （slim 基础镜像两者都没有）。其余是编译所需的头文件、pkg-config
+            # 描述与 GTK/WebKit2 的 typelib。Python 3.15 自带头文件，不装发行版
+            # python3-dev，避免把 Debian 发行版解释器混进构建。
+            apt-get install -y -qq binutils build-essential ninja-build pkg-config \
+              libgirepository-2.0-dev libcairo2-dev \
+              gir1.2-gtk-3.0 gir1.2-webkit2-4.1 curl ca-certificates
+            export RUSTUP_HOME=/tmp/rustup CARGO_HOME=/tmp/cargo
+            export PATH="/tmp/cargo/bin:$PATH"
+            curl -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain "$RUST_CHANNEL"
+            rustup component add --toolchain "$RUST_CHANNEL" $RUST_COMPONENTS
+            rustup target add --toolchain "$RUST_CHANNEL" x86_64-unknown-linux-gnu
+            python -m venv /tmp/venv
+            /tmp/venv/bin/pip install -q --upgrade pip
+            /tmp/venv/bin/pip install -q -r requirements-dev.txt
+            # 窗口的 Python 绑定：固定 3.58.2，在 Debian 13 trixie 上使用 girepository-2.0 编译。
+            /tmp/venv/bin/pip install -q "PyGObject==3.58.2"
+            /tmp/venv/bin/python tools/build_native.py
+            /tmp/venv/bin/python tools/build_native.py --check
+            /tmp/venv/bin/python -m PyInstaller --workpath .build-work --distpath .build-dist --noconfirm --log-level WARN docs/Releases/cubby-linux.spec
+            mv -f .build-dist/Cubby/Cubby.bin .build-dist/Cubby/Cubby
+            chmod +x .build-dist/Cubby/Cubby
+            # 产物内核与启动器都显式补可执行位
+            chmod +x .build-dist/Cubby/native/bin/linux-x86_64/cubby-kernel
+            # 发布包里的"只跑 HTTP 服务"启动器随 datas 进来，datas 拷贝不保留可执行位
+            chmod +x .build-dist/Cubby/cubby-web.sh
+            # 依赖快照写到产物目录树之外：本 workflow 会把 .build-dist/Cubby 整个传成
+            # artifact，而且 check_build_tree 会断言产物里没有 requirements.lock.txt。
+            # 它只用于审计构建环境（含 pyright/ruff/pyinstaller 这类构建依赖），不能随包
+            # 分发；同时打进日志供复核。
+            /tmp/venv/bin/pip freeze > .build-dist/requirements.lock.txt
+            echo "--- requirements.lock.txt（仅审计，不随包分发）---"
+            cat .build-dist/requirements.lock.txt
+          '
+
       - name: 校验产物内容
         run: >-
           python tools/check_build_tree.py
-          .build-dist/OmniBox
+          .build-dist/Cubby
           --expect-exe ${{ matrix.expect_exe }}
+
+      # 直跑覆盖全部打包入口；package-smoke Windows 不做 --app-url 应用冒烟。
+      - name: 产物内内核直跑冒烟（Windows）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $samples = Join-Path $env:RUNNER_TEMP 'cubby-product-kernel-samples'
+          python tools/debug/kernel_session.py --bin .build-dist/Cubby/${{ matrix.kernel }} --samples $samples
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # trixie 构建的内核以 glibc 2.41 为基线，ubuntu-latest 宿主 glibc 2.39 无法直接运行，
+      # 放到 debian:13 容器里直跑冒烟。
+      - name: 产物内内核直跑冒烟（Linux，debian:13 容器）
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD:/src:ro" -w /src debian:13 bash -lc '
+            set -euo pipefail
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq >/dev/null
+            apt-get install -y -qq python3 >/dev/null
+            python3 tools/debug/kernel_session.py --bin .build-dist/Cubby/${{ matrix.kernel }} --samples /tmp/cubby-product-kernel-samples
+          '
+
+      # 与 release.yml 同一条判据：在 debian:13 里真起一次 --web-only，再由容器内的
+      # python3 发 HTTP GET /health 并等 200；随后用同一容器内的 kernel_session.py
+      # 经已启动的壳调用 media_kernel_status（/health 免令牌、POST 带 X-Cubby-Token），
+      # 确认产物内核在应用内 state=ready。服务直到应用冒烟结束才由 trap 清理。
+      # 挂载仓库只读供 kernel_session.py 使用；debian:13 基础镜像没有 curl，所以先装 python3。
+      - name: Linux 产物在 debian:13 里起得来且 /health 返回 200（含应用侧内核冒烟）
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD/.build-dist/Cubby:/srv/Cubby:ro" -v "$PWD:/src:ro" -e CUBBY_HOME=/tmp/cubby-home debian:13 bash -lc '
+            set -euo pipefail
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq >/dev/null
+            apt-get install -y -qq python3 >/dev/null
+            cd /srv/Cubby
+            ./cubby-web.sh --port 18080 >/tmp/cubby.log 2>&1 &
+            pid=$!
+            cleanup() { kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; }
+            trap cleanup EXIT
+            ok=0
+            for _ in $(seq 1 40); do
+              # 真的发 HTTP GET：连得上端口只说明进程在听，/health 返回非 2xx 同样算失败。
+              if python3 -c "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen(sys.argv[1], timeout=2).status == 200 else 1)" "http://127.0.0.1:18080/health" >/tmp/health.log 2>&1; then ok=1; break; fi
+              sleep 0.5
+            done
+            if [ "$ok" != 1 ]; then
+              echo "::error::产物在 debian:13 里没有起来，或 /health 没有返回 200"
+              tail -20 /tmp/cubby.log
+              echo "--- /health 探测输出 ---"
+              tail -5 /tmp/health.log 2>/dev/null || true
+              exit 1
+            fi
+            python3 /src/tools/debug/kernel_session.py --app-url http://127.0.0.1:18080 --app-expect-no-video-decoder
+            echo "产物在 debian:13 里启动，/health 返回 200，应用侧 media_kernel_status 为 ready"
+          '
+
+      # 与 release.yml 同一步、同一套断言：能起 --web-only 不代表能开窗。这里装 Xvfb 与
+      # 系统 WebKitGTK，用 xvfb-run 起一次真实窗口；main.py 的冒烟钩子在
+      # CUBBY_WINDOW_SMOKE_MS 毫秒后自动关窗，所以进程应当自己以 0 退出。断言两条：
+      # 超时时间内退出码为 0、日志里出现建窗成功那一行。缺 WebKitGTK 时进程会降级到
+      # --web-only 一直服务，被 timeout 杀掉，两条断言都会失败。
+      # 放在这里（而不是只在 release.yml）：这份冒烟在 PR 阶段跑，spec / PyGObject
+      # 版本 / 剔除规则出问题时，正好在改动它的 PR 上暴露，不必等打 tag。
+      - name: Linux 产物在 debian:13 里开得起 GTK 窗口
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD/.build-dist/Cubby:/srv/Cubby:ro" -e CUBBY_HOME=/tmp/cubby-home debian:13 bash -lc '
+            set -euo pipefail
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq >/dev/null
+            # xvfb / xauth 提供虚拟显示；dbus-x11 提供会话总线的启动器（GTK 缺它会告警）；
+            # 系统 WebKitGTK 与 GTK 的 typelib 是运行时依赖，产物里只有 Python 绑定。
+            apt-get install -y -qq xvfb xauth dbus-x11 libwebkit2gtk-4.1-0 gir1.2-webkit2-4.1 gir1.2-gtk-3.0 libgirepository-2.0-0 >/dev/null
+            export HOME=/tmp/cubby-home
+            export XDG_RUNTIME_DIR=/tmp/xdg-runtime
+            mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
+            chmod 700 "$XDG_RUNTIME_DIR"
+            # Xvfb 没有 GPU：WebKitGTK 2.42 起默认的 DMA-BUF 渲染器在无 GPU 环境会失败，
+            # 显式走软件渲染路径。这只改合成方式，窗口本身仍由系统的 GTK 创建。
+            export WEBKIT_DISABLE_DMABUF_RENDERER=1
+            export LIBGL_ALWAYS_SOFTWARE=1
+            export CUBBY_WINDOW_SMOKE_MS=8000
+            status=0
+            timeout 120 xvfb-run --auto-servernum --server-args="-screen 0 1280x800x24" /srv/Cubby/Cubby --port 18081 >/tmp/window.log 2>&1 || status=$?
+            if [ "$status" != 0 ]; then
+              echo "::error::Linux 产物没能开窗：进程退出码 $status（124 表示超时，通常是降级成 --web-only 一直服务）"
+              tail -40 /tmp/window.log
+              exit 1
+            fi
+            if ! grep -Fq "[Cubby] 桌面窗口已创建" /tmp/window.log; then
+              echo "::error::Linux 产物日志里没有建窗成功那一行，窗口没有真正创建"
+              tail -40 /tmp/window.log
+              exit 1
+            fi
+            echo "Linux 产物在 debian:13 + Xvfb 里创建了 GTK 窗口，并按冒烟钩子自行退出"
+          '
+
+      # 与 release.yml 同一步：Cubby-Web.cmd 除了存在，还真跑一次（启动 → /health →
+      # taskkill 整棵树），确认脚本把参数透传给了主程序。
+      - name: Windows 产物里的 web-only 启动器可用
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $launcher = Join-Path '.build-dist/Cubby' 'Cubby-Web.cmd'
+          if (-not (Test-Path -LiteralPath $launcher)) {
+            Write-Error "产物里没有 Cubby-Web.cmd"
+            exit 1
+          }
+          $env:CUBBY_HOME = Join-Path $env:RUNNER_TEMP 'cubby-home'
+          $proc = Start-Process -FilePath $launcher -ArgumentList '--port', '18090' -PassThru -WindowStyle Hidden
+          try {
+            $ok = $false
+            for ($i = 0; $i -lt 60; $i++) {
+              try {
+                # -NoProxy：CI 环境里的 HTTP(S)_PROXY 会让本机探活被交给代理
+                $resp = Invoke-WebRequest -NoProxy -UseBasicParsing -Uri 'http://127.0.0.1:18090/health' -TimeoutSec 2
+                if ($resp.StatusCode -eq 200) { $ok = $true; break }
+              } catch {
+                Start-Sleep -Milliseconds 500
+              }
+            }
+            if (-not $ok) {
+              Write-Error "Cubby-Web.cmd 启动后 /health 没有返回 200"
+              exit 1
+            }
+            Write-Output 'Cubby-Web.cmd 启动成功，/health 返回 200'
+          } finally {
+            if ($null -ne $proc -and -not $proc.HasExited) {
+              taskkill /PID $proc.Id /T /F | Out-Null
+            }
+          }
+
+      # 安装器只在 Windows 上有；它与 release.yml 共用同一个 composite action，
+      # 所以改安装器的构建输入时这里就会真编译一次 iscc 并做静默安装/卸载冒烟 ——
+      # 不必等到打 tag 才知道安装器坏了。版本号由 action 内部按 pyproject 取。
+      - name: 构建 Windows 安装器
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/windows-installer
+        with:
+          source-dir: .build-dist/Cubby
+          output-dir: .build-dist
+          artifact-name: package-smoke-installer
 
       - name: 上传产物供人工验证
         uses: actions/upload-artifact@v4
         with:
           name: package-smoke-${{ matrix.os }}
-          path: .build-dist/OmniBox
+          path: .build-dist/Cubby
+          # 产物在 .build-dist/ 下，而 upload-artifact v4 默认把"点开头的目录里的文件"
+          # 当隐藏文件排除（include-hidden-files 默认 false）：不加这一行会得到 0 个文件，
+          # 只打印一条 warning 就交出一个空 artifact。if-no-files-found 再兜一层，
+          # 让"路径写错/过滤语义变化"变成红的，而不是静默的空包。
+          include-hidden-files: true
+          if-no-files-found: error
           retention-days: 7

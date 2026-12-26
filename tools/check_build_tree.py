@@ -4,7 +4,7 @@
 "真正跑完 PyInstaller 之后，产物里到底有没有该有的东西"。
 
 用法：
-    python tools/check_build_tree.py <产物目录> [--expect-exe OmniBox.exe]
+    python tools/check_build_tree.py <产物目录> [--expect-exe Cubby.exe]
 
 退出码 0 = 通过，1 = 失败。
 """
@@ -12,7 +12,9 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import importlib.util
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -45,7 +47,30 @@ def _spec_common():
     spec.loader.exec_module(module)
     return module
 
-# 产物中必须存在的内容（相对产物根目录，用 / 分隔）
+# 「只跑 HTTP 服务」的启动器：按构建平台只该有对应那一份，且必须与可执行文件同目录
+# （无头/浏览器场景靠它起服务，构建链漏收不会有测试变红，只能在这里判）。
+# 非 Windows 产物上的 .sh 还要求可执行位：打包步骤漏了 chmod +x 时用户跑
+# ./cubby-web.sh 会报 "Permission denied"，CI 里补 chmod 不能替代对产物的断言。
+WEB_ONLY_LAUNCHERS = {'nt': 'Cubby-Web.cmd', 'posix': 'cubby-web.sh'}
+WEB_ONLY_LAUNCHER = WEB_ONLY_LAUNCHERS['nt' if os.name == 'nt' else 'posix']
+
+
+def _platform_name(platform: str | None = None) -> str:
+    """平台名（os.name 风格：'nt' / 'posix'）；缺省由当前主机的 os.name 得出。
+
+    平台相关的断言都走这个参数，用例因此在同一台机器上也能验证 nt / posix 两个分支。
+    """
+    if platform is not None:
+        return platform
+    return 'nt' if os.name == 'nt' else 'posix'
+
+
+def _web_only_launcher(platform: str | None = None) -> str:
+    return WEB_ONLY_LAUNCHERS[_platform_name(platform)]
+
+
+# 产物中必须存在的内容（相对产物根目录，用 / 分隔）。本平台的 web-only 启动器、
+# 原生内核与许可文件由下面的检查函数按平台键 / spec_common 契约动态追加。
 #
 # 注意：内核的 Python 源码（shell/backend/*.py）**不会**以源码形式出现 ——
 # PyInstaller 把它编译进可执行文件内的 PYZ 归档（配合 base_library.zip）。
@@ -67,6 +92,126 @@ FORBIDDEN_DIR_NAMES = {'__pycache__', 'node_modules', '.git', '.pytest_cache'}
 FORBIDDEN_SUFFIXES = {'.pyc', '.pyo'}
 # 用户数据/密钥不得进包
 FORBIDDEN_RELATIVE = {'data', '.config'}
+# 构建期审计文件：只用于复核构建环境（内容含 pyright / ruff / pyinstaller 之类的
+# 构建与开发依赖），不能随包分发。CI 把它写在产物树外的 .build-dist/ 下；这条断言
+# 兜住"又被写回产物树"的漂移（zip/tar.gz/安装器都是整目录全收，写进去就会带走）。
+FORBIDDEN_TOP_FILES = {'requirements.lock.txt'}
+
+
+# ── 原生内核：平台键与相对路径来自 shell/backend/native_platform.py ──
+def _native_platform_module():
+    """按文件路径加载 shell/backend/native_platform.py（与 spec_common 共用同一实现）。"""
+    path = PROJECT_ROOT / 'shell' / 'backend' / 'native_platform.py'
+    spec = importlib.util.spec_from_file_location('cubby_native_platform', path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f'无法为 {path} 创建加载器')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def native_kernel_artifact() -> str:
+    """产物内当前平台原生内核的相对路径（POSIX，相对产物根）。"""
+    platform = _native_platform_module()
+    return platform.kernel_relative_path(platform.platform_key())
+
+
+def native_image_library_artifact() -> str:
+    """产物内当前平台进程内 Rust 图像库的相对路径（POSIX，相对产物根，与内核同目录）。"""
+    platform = _native_platform_module()
+    return platform.image_library_relative_path(platform.platform_key())
+
+
+def check_required_files(dist: Path, errors: list, platform: str | None = None) -> None:
+    """静态必需文件 + 本平台的 web-only 启动器。"""
+    for rel in [*REQUIRED, _web_only_launcher(platform)]:
+        if not (dist / rel).is_file():
+            errors.append(f'产物缺少必需文件: {rel}')
+
+
+def check_native_kernel(dist: Path, errors: list, platform: str | None = None,
+                        kernel_rel: str | None = None) -> None:
+    """产物必须带当前平台的原生内核；非 Windows 产物还要求 POSIX 可执行位。
+
+    `kernel_rel` 可注入（用例用它验证 nt / posix 两个分支）；缺省按 native_platform
+    取当前平台键对应的产物路径。
+    """
+    plat = _platform_name(platform)
+    if kernel_rel is None:
+        try:
+            kernel_rel = native_kernel_artifact()
+        except Exception as e:
+            errors.append(f'无法确定当前平台的原生内核产物路径: {e}')
+            return
+    path = dist / kernel_rel
+    if not path.is_file():
+        errors.append(f'产物缺少原生内核: {kernel_rel}'
+                      f'（当前平台 {plat}；打包前要构建内核并随包收集）')
+        return
+    if plat != 'nt' and not os.access(path, os.X_OK):
+            errors.append(f'产物里的原生内核 {kernel_rel} 没有可执行位'
+                          f'（Linux 打包步骤漏了保持或补上 chmod +x，内核进程会起不来）')
+
+
+def check_native_image_library(dist: Path, errors: list,
+                               image_rel: str | None = None,
+                               platform: str | None = None,
+                               verify_abi: bool = False) -> None:
+    """产物必须带当前平台的进程内 Rust 图像库（桌面 Python 经 ctypes 加载）。
+
+    当 ``verify_abi=True`` 且目标平台与当前运行平台一致时，用 ``ctypes.CDLL``
+    加载该库并校验 ``cubby_image_abi_version() == 1``。
+    """
+    if image_rel is None:
+        try:
+            image_rel = native_image_library_artifact()
+        except Exception as e:
+            errors.append(f'无法确定当前平台的进程内图像库产物路径: {e}')
+            return
+    path = dist / image_rel
+    if not path.is_file() or path.stat().st_size <= 0:
+        errors.append(f'产物缺少进程内图像库: {image_rel}'
+                      f'（打包前要随 tools/build_native.py 构建并收集；运行时图像能力依赖它）')
+        return
+    if not verify_abi or _platform_name(platform) != _platform_name():
+        return
+    try:
+        lib = ctypes.CDLL(str(path))
+        abi_fn = lib.cubby_image_abi_version
+        abi_fn.argtypes = []
+        abi_fn.restype = ctypes.c_uint32
+        version = int(abi_fn())
+    except Exception as e:
+        errors.append(f'进程内图像库加载失败: {image_rel}（{e}）')
+        return
+    if version != 1:
+        errors.append(f'进程内图像库 ABI 版本不匹配: {image_rel}（期望 1，实际 {version}）')
+
+
+def check_licenses(dist: Path, errors: list,
+                   license_paths: list[str] | None = None) -> None:
+    """产物必须带项目许可与版权声明、第三方许可声明与契约清单列出的全部许可文件。"""
+    if license_paths is None:
+        try:
+            license_paths = list(_spec_common().license_artifact_paths())
+        except Exception as e:
+            errors.append(f'无法读取 spec_common 的许可清单: {e}')
+            return
+    notices = 'licenses/THIRD_PARTY_NOTICES.md'
+    if not (dist / notices).is_file():
+        errors.append(f'产物缺少许可声明: {notices}'
+                      f'（THIRD_PARTY_NOTICES.md 必须随安装树分发）')
+    for rel in license_paths:
+        if rel == notices:
+            continue
+        if not (dist / rel).is_file():
+            if rel == 'licenses/LICENSE':
+                reason = '项目自身许可正文'
+            elif rel == 'licenses/NOTICE':
+                reason = '项目版权声明'
+            else:
+                reason = 'THIRD_PARTY_NOTICES.md 列出的许可全文'
+            errors.append(f'产物缺少许可文件: {rel}（{reason}要随安装树分发）')
 
 
 def _pyz_module_names(exe: Path) -> set:
@@ -133,10 +278,59 @@ def check_pyz_covers_hidden_imports(exe: Path, errors: list) -> None:
                       f'（插件动态 import 会在运行时失败，表现为该插件消失）')
 
 
+# PYZ 归档里不允许出现的模块（按模块边界判定）。Pillow 已从运行时移除，只保留在
+# requirements-dev.txt 供开发/测试夹具使用；产物里的纯 Python 模块与 C 扩展/目录都不得出现。
+PYZ_FORBIDDEN_MODULES: tuple[str, ...] = ('PIL',)
+
+
+def forbidden_pyz_modules(modules: set[str],
+                          banned: tuple[str, ...] | list[str] | None = None) -> list[str]:
+    """返回 modules 里命中禁用列表的模块名（模块边界：相等或 `<banned>.` 前缀）。"""
+    prefixes = tuple(PYZ_FORBIDDEN_MODULES if banned is None else banned)
+    return [
+        name for name in sorted(modules)
+        if any(name == prefix or name.startswith(prefix + '.') for prefix in prefixes)
+    ]
+
+
+def check_pyz_forbidden_modules(exe: Path, errors: list,
+                                banned: tuple[str, ...] | list[str] | None = None) -> None:
+    """产物 PYZ 里不得含禁用模块；禁用列表为空时不解析产物。"""
+    prefixes = tuple(PYZ_FORBIDDEN_MODULES if banned is None else banned)
+    if not prefixes:
+        return
+    try:
+        modules = _pyz_module_names(exe)
+    except ImportError:
+        print('  [warn] 未安装 PyInstaller，跳过 PYZ 禁用模块检查')
+        return
+    except Exception as e:
+        errors.append(f'无法解析产物内的 PYZ 归档（{exe.name}）: {e}')
+        return
+    for name in forbidden_pyz_modules(modules, prefixes):
+        errors.append(f'冻结产物里出现了禁用模块: {name}'
+                      f'（命中 PYZ_FORBIDDEN_MODULES，不得随产物分发）')
+
+
+def check_forbidden_pillow_files(dist: Path, errors: list) -> None:
+    """产物树不得包含 Pillow 的 Python 包目录或图像 C 扩展（如 ``_imaging*.pyd/.so``）。"""
+    for path in dist.rglob('*'):
+        rel = path.relative_to(dist)
+        parts = [part.lower() for part in rel.parts]
+        is_pillow = any(part in ('pil', 'pillow') for part in parts) or any(
+            part.startswith('_imaging') for part in parts
+        )
+        if is_pillow:
+            errors.append(f'产物包含 Pillow 运行时文件: {rel.as_posix()}'
+                          f'（运行时图像只允许 Rust C ABI，Pillow 仅开发/测试依赖）')
+
+
 def main(argv: list) -> int:
     parser = argparse.ArgumentParser(description='校验 PyInstaller 产物目录')
     parser.add_argument('dist_dir', help='PyInstaller 产物目录（COLLECT 输出）')
     parser.add_argument('--expect-exe', default=None, help='期望存在的可执行文件名')
+    parser.add_argument('--verify-image-abi', action='store_true',
+                        help='在匹配平台时用 ctypes 加载进程内图像库并校验 ABI 版本')
     args = parser.parse_args(argv[1:])
 
     dist = Path(args.dist_dir)
@@ -146,9 +340,26 @@ def main(argv: list) -> int:
         print(f'check_build_tree: FAILED\n  - 产物目录不存在: {dist}')
         return 1
 
-    for rel in REQUIRED:
-        if not (dist / rel).is_file():
-            errors.append(f'产物缺少必需文件: {rel}')
+    platform = _platform_name()
+    check_required_files(dist, errors, platform)
+    check_native_kernel(dist, errors, platform)
+    check_native_image_library(dist, errors, platform=platform, verify_abi=args.verify_image_abi)
+    check_licenses(dist, errors)
+
+    # Linux 产物必须自带当前解释器的 libpython 共享库：目标发行版不像构建容器那样在
+    # 系统路径里有 /usr/local/lib/libpython3.x.so.1.0；缺了它启动直接报 "Failed to
+    # load Python shared library"。这里固定为 Linux 发布链的 3.15；只检查 "存在某个
+    # libpython" 会被 apt 带来的发行版 Python 骗过。
+    if platform != 'nt' and not any(dist.rglob('libpython3.15.so.1.0')):
+        errors.append('产物缺少 libpython3.15.so.1.0（启动时会找不到 Python 共享库）')
+
+    # .sh 启动器必须可执行（Windows 没有 POSIX 可执行位，只对非 Windows 产物判）
+    launcher_name = _web_only_launcher(platform)
+    launcher = dist / launcher_name
+    if (platform != 'nt' and launcher.is_file()
+            and not os.access(launcher, os.X_OK)):
+        errors.append(f'产物里的 {launcher_name} 没有可执行位'
+                      f'（打包步骤漏了 chmod +x，用户会报 Permission denied）')
 
     if args.expect_exe:
         exe = dist / args.expect_exe
@@ -156,6 +367,7 @@ def main(argv: list) -> int:
             errors.append(f'产物缺少可执行文件: {args.expect_exe}')
         else:
             check_pyz_covers_hidden_imports(exe, errors)
+            check_pyz_forbidden_modules(exe, errors)
 
     for path in dist.rglob('*'):
         rel_parts = path.relative_to(dist).parts
@@ -164,8 +376,12 @@ def main(argv: list) -> int:
                 errors.append(f'产物包含不该有的目录: {path.relative_to(dist)}')
         elif path.suffix.lower() in FORBIDDEN_SUFFIXES:
             errors.append(f'产物包含字节码文件: {path.relative_to(dist)}')
+        if len(rel_parts) == 1 and rel_parts[0] in FORBIDDEN_TOP_FILES:
+            errors.append(f'产物包含构建期审计文件: {path.relative_to(dist)}'
+                          f'（它只用于审计，不能随包分发）')
         if rel_parts and rel_parts[0] in FORBIDDEN_RELATIVE:
             errors.append(f'产物包含用户数据目录: {path.relative_to(dist)}')
+    check_forbidden_pillow_files(dist, errors)
 
     # 去重（同一个目录名可能在多个层级命中）
     errors = sorted(set(errors))

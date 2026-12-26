@@ -1,5 +1,5 @@
 // ============================================================
-// OmniBox 图片相册 — 刷新与缩略图重建
+// 格子铺图片相册 — 刷新与缩略图重建
 //
 // 本文件是 ImageViewer.prototype 的一个分片：类骨架与构造函数在 app.js，
 // 这里用 Object.assign 把方法扩回同一个原型。**加载顺序是硬约束** —— 必须在
@@ -37,7 +37,7 @@ Object.assign(ImageViewer.prototype, {
     // ============================================================
     // 「同步状态 + 校验」控件（shell/frontend/public/shell/freshness.js）由壳的
     // PluginChrome 挂载（manifest 的 frontend.chrome.freshness），内容页不再持有点击
-    // 入口；校验完成或同步发现变化后，壳发 `omnibox:action: refresh`，本页重载相册树与
+    // 入口；校验完成或同步发现变化后，壳发 `cubby:action: refresh`，本页重载相册树与
     // 当前目录的图片。
 
     /**
@@ -82,6 +82,19 @@ Object.assign(ImageViewer.prototype, {
                 .some((value) => (Number(value) || 0) > 0);
         if (changed && reload) await this._onFreshnessChanged();
         return report;
+    },
+
+    /**
+     * 重新可见时刷新：先无条件重取一次相册树，再按统一刷新的报告决定是否重载当前层。
+     *
+     * 目录显示名映射（`display_name`）与相册折叠配置只在后端改动，不产生统一刷新
+     * 引擎能报告的条目计数（`added` / `changed` / `removed` / `invalidated`）；只靠
+     * `_syncFreshness(true)` 时页面会一直停在旧作者名上。`list_albums` 有 TTL 缓存，
+     * 这是一次代价很小的本地请求，值得每次重新可见都取一次。
+     */
+    async _refreshOnShow() {
+        await this.loadAlbums();
+        return this._syncFreshness(true);
     },
 
     /** 同步/校验发现了变化：重载相册树，图片视图则在当前层重取（目录或最近图片）。 */

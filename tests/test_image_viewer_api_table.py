@@ -112,16 +112,24 @@ class ApiTableTests(unittest.TestCase):
                             f'入口类缺少壳按名调用的成员 {name}')
 
     def test_companion_contract_members_are_on_the_instance(self):
-        """附属插件（image-cleaner）直接读宿主实例：这两个成员必须按实例可调。
+        """附属插件（image-cleaner / pixiv-sync）直接读宿主实例：这些成员必须按实例可调。
 
-        `list_roots()` 供它拿额外根前缀，`delete_files()` 供它复用宿主的删除与缓存清理。
-        它们同时在 `register_api` 里绑到组件，两条路径指向同一份实现。
+        `list_roots()` 供它拿额外根前缀，`delete_files()` 供它复用宿主的删除与缓存清理，
+        `get_directory_labels()` / `apply_directory_labels()` 供 pixiv-sync 推送作者目录的
+        显示名与改名映射。其中 `list_roots` / `delete_files` 同时绑进 `register_api`；
+        两个标签方法只在入口类上按实例调用，不经 `register_api`。
         """
-        for name in ('list_roots', 'delete_files'):
+        for name in ('list_roots', 'delete_files',
+                     'get_directory_labels', 'apply_directory_labels'):
             self.assertTrue(callable(getattr(self.plugin, name, None)),
                             f'附属插件按实例调用 {name}()，入口类没提供')
         roots = self.plugin.list_roots()
         self.assertEqual(roots[0]['path'], str(self.plugin.paths.root))
+        self.assertEqual(self.plugin.get_directory_labels(), {})
+        result = self.plugin.apply_directory_labels({'pixiv/作者': '作者/显示名'})
+        self.assertTrue(result['success'])
+        self.assertEqual(self.plugin.get_directory_labels(),
+                         {'pixiv/作者': '作者/显示名'})
 
     def test_entry_does_not_override_base_get_settings(self):
         """按目录读设置是 `settings.for_path`，不能覆盖基类的无参 `get_settings()`。"""

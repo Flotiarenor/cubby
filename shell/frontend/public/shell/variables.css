@@ -2,40 +2,40 @@
 /* 插件如需暗色主题，在自身 <html> 上加 data-theme="dark" 即可 */
 
 :root {
-  /* 背景 */
-  --bg-app: #f3f3f3;
+  /* 背景层级：应用底色 → 面板表面 → 浮层卡片 / 侧边栏 */
+  --bg-app: #f5f6f8;
   --bg-surface: #ffffff;
-  --bg-sub-sidebar: #ffffff;
-  --bg-sidebar: #ffffff;
-  --bg-hover: #e9ecef;
-  --bg-active: #cfe6fa;
-  --bg-overlay: rgba(0, 0, 0, 0.45);
-  --bg-overlay-strong: rgba(0, 0, 0, 0.92);
+  --bg-elevated: #ffffff;
+  --bg-sub-sidebar: #f9fafb;
+  --bg-sidebar: #eef1f6;
+  --bg-hover: #e6eaf0;
+  --bg-active: color-mix(in srgb, var(--accent) 13%, transparent);
+  --bg-overlay: rgba(15, 23, 42, 0.42);
+  --bg-overlay-strong: rgba(15, 23, 42, 0.88);
 
   /* 文本 */
-  --text-primary: #1a1a1a;
-  --text-secondary: #6c757d;
-  --text-muted: #adb5bd;
+  --text-primary: #14181f;
+  --text-secondary: #57606a;
+  --text-muted: #8c959f;
   /* 辅助文字：由正文色与背景混出的实心色，比 --text-secondary 更深。
-     亮色下约 8.6:1、暗色下约 5.9:1，正文尺寸也满足 4.5:1；
-     小号说明文字优先用它，--text-secondary 只用于≥13px 的次要文本。 */
-  --text-soft: color-mix(in srgb, var(--text-primary) 70%, var(--bg-surface));
-  --text-sidebar: #1a1a1a;
-  --text-sidebar-active: #ffffff;
+     亮色与暗色下均满足正文 4.5:1 对比度；小号说明文字优先用它。 */
+  --text-soft: color-mix(in srgb, var(--text-primary) 72%, var(--bg-surface));
+  --text-sidebar: #334155;
+  --text-sidebar-active: #0f172a;
   --text-on-accent: #ffffff;
 
   /* 边框 */
-  --border: #dee2e6;
-  --border-dark: #ced4da;
+  --border: #e2e6ec;
+  --border-dark: #cbd2dc;
 
   /* 强调色 */
-  --accent: #0078d4;
-  --accent-hover: #0056b3;
-  --danger: #dc3545;
-  --danger-hover: #b02a37;
-  --danger-soft: rgba(220, 53, 69, 0.1);
-  --success: #28a745;
-  --warning: #ffc107;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --danger: #dc2626;
+  --danger-hover: #b91c1c;
+  --danger-soft: rgba(220, 38, 38, 0.10);
+  --success: #16a34a;
+  --warning: #d97706;
 
   /* 尺寸 */
   --nav-width: 200px;
@@ -45,14 +45,14 @@
      image-viewer / manga-library / media-player 既有的按钮高度，插件不要再自己
      用 padding/字号把按钮撑成另一档。 */
   --control-h: 31px;
-  --radius: 6px;
-  --radius-sm: 4px;
-  --radius-lg: 10px;
+  --radius: 8px;
+  --radius-sm: 6px;
+  --radius-lg: 12px;
 
   /* 阴影 */
-  --shadow-sm: 0 1px 4px rgba(0, 0, 0, 0.08);
-  --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.12);
-  --shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.15);
+  --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-md: 0 6px 20px rgba(15, 23, 42, 0.10);
+  --shadow-lg: 0 12px 36px rgba(15, 23, 42, 0.14);
 
   /* 动效 */
   --transition-fast: 0.15s ease;
@@ -66,36 +66,37 @@
   --glass-alpha: 84%;
 }
 
-/* ===== 暗色主题（GitHub 暗色调） ===== */
+/* ===== 暗色主题（深邃炭黑） ===== */
 [data-theme="dark"] {
-  --bg-app: #0d1117;
-  --bg-surface: #161b22;
-  --bg-sub-sidebar: #161b22;
-  --bg-sidebar: #161b22;
-  --bg-hover: rgba(255, 255, 255, 0.08);
-  --bg-active: rgba(0, 120, 212, 0.2);
-  --bg-overlay: rgba(0, 0, 0, 0.6);
-  --bg-overlay-strong: rgba(0, 0, 0, 0.95);
+  --bg-app: #0f1217;
+  --bg-surface: #161b23;
+  --bg-elevated: #1d2430;
+  --bg-sub-sidebar: #141921;
+  --bg-sidebar: #12161e;
+  --bg-hover: rgba(255, 255, 255, 0.07);
+  --bg-active: color-mix(in srgb, var(--accent) 18%, transparent);
+  --bg-overlay: rgba(0, 0, 0, 0.62);
+  --bg-overlay-strong: rgba(0, 0, 0, 0.94);
 
-  --text-primary: #c9d1d9;
-  --text-secondary: #8b949e;
-  --text-muted: #6e7681;
-  --text-sidebar: #c9d1d9;
+  --text-primary: #e2e8f0;
+  --text-secondary: #8b95a5;
+  --text-muted: #646f80;
+  --text-sidebar: #cbd5e1;
   --text-sidebar-active: #ffffff;
   --text-on-accent: #ffffff;
 
-  --border: #30363d;
-  --border-dark: #21262d;
+  --border: #262e3b;
+  --border-dark: #1d2430;
 
-  --accent: #2f81f7;
-  --accent-hover: #58a6ff;
+  --accent: #3b82f6;
+  --accent-hover: #60a5fa;
   --danger: #f85149;
   --danger-hover: #ff7b72;
   --danger-soft: rgba(248, 81, 73, 0.15);
   --success: #3fb950;
   --warning: #d29922;
 
-  --shadow-sm: 0 1px 4px rgba(0, 0, 0, 0.4);
-  --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.5);
-  --shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.6);
+  --shadow-sm: 0 1px 4px rgba(0, 0, 0, 0.36);
+  --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.48);
+  --shadow-lg: 0 12px 36px rgba(0, 0, 0, 0.60);
 }

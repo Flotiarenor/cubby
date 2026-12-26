@@ -45,7 +45,7 @@
 违反时门禁给 `[error] [<插件>] R<规则> <文件>：<原因 + 怎么改>`。迁移未完成的插件用
 `tools/layering_allowlist/<plugin>.txt` 豁免（文件存在即该插件不被拦，但每次跑门禁都会
 打印 warning）；**迁移的最后一步是删掉它**，留着不删会被判"豁免文件已过期"并报错。
-8 个插件的入口都在 112–233 行之间，R1–R3 对每个插件都是硬门禁，当前没有任何豁免文件；
+8 个插件的入口都在 141–248 行之间（按门禁的总行数口径；去空行后为 119–217），R1–R3 对每个插件都是硬门禁，当前没有任何豁免文件；
 `tools/layering_allowlist/` 因此不入库（空目录进不了 git）。豁免机制仍留在检查器里，只作为
 将来某个插件迁移期间的临时通道 —— 放回 `<插件名>.txt` 时该目录随之重新出现。
 
@@ -138,7 +138,6 @@ class PathLayout:
         self.thumb_db_path = self.cache_dir / 'thumbs.db'
         self.meta_file = self.cache_dir / 'image_meta.json'
         self.album_cache_file = self.cache_dir / 'albums_index.json'
-        self.dirs_cache_file = self.cache_dir / 'dirs_index.json'
         self.album_config_file = self.cache_dir / 'albums_config.json'
         self.thumb_dir.mkdir(parents=True, exist_ok=True)
         self._extra_cache = None          # 额外根：按设置代次缓存
@@ -419,7 +418,7 @@ class XxxPlugin(PluginBase):
 
 三条必须守住的约束：
 
-- **`register_api` 的键名与迁移前逐字一致**（`save_settings` 映射到 `save_folder_settings`
+- **`register_api` 的键名与迁移前逐字一致**（`save_settings` 映射到 `SettingsResolver.save_folder`
   这类也保持不变）。前端与壳按名字调用，改名就是静默 404。
 - **壳按名调用的钩子必须留在入口类上**（`get_file_roots` / `resolve_file_path` /
   `get_data_root` / `get_thumb_data` / `ensure_thumb` / `get_cache_dir` / `freshness_spec` /
@@ -468,7 +467,7 @@ venv/Scripts/python.exe tools/plugin_ci.py --plugin <plugin>
 
 | 文件 | 组件 | 职责 | 依赖 |
 | --- | --- | --- | --- |
-| `main.py` | `ImageViewerPlugin` | `settings_schema` 引用、API 表、壳钩子、装配、诊断、附属契约成员（200 行） | 全部（唯一装配点） |
+| `main.py` | `ImageViewerPlugin` | `settings_schema` 引用、API 表、壳钩子、装配、诊断、附属契约成员 | 全部（唯一装配点） |
 | `const.py` | — | 设置项 schema、扩展名、上限、硬默认值、失效键集合 | 无 |
 | `naming.py` | `PixivNaming` | 作品号 / 页序号 / 封面挑选 / 排序规则（纯） | 无 |
 | `paths.py` | `PathLayout` | 根、派生路径、虚拟路径、命名空间（含映射缓存） | `SettingsPort` |
@@ -534,11 +533,11 @@ venv/Scripts/python.exe tools/plugin_ci.py --plugin <plugin>
 | 插件 | 入口行数 | 后端文件数 | 拆分时真正起作用的判据 |
 | --- | --- | --- | --- |
 | `document-reader` | 147 | 17 | 原来 4 个 mixin 只占少数错误，**主要问题是两个 700/600 行的非 mixin 大文件** |
-| `media-player` | 170 | 18 | 一个文件里同时住着"文件原子写"与"集合语义"，两种变化原因 |
-| `group-mesh` | 233 | 19 | 聚合器（状态汇总）必须放最上层，否则它自己变成新的环 |
+| `media-player` | 186 | 18 | 一个文件里同时住着"文件原子写"与"集合语义"，两种变化原因 |
+| `group-mesh` | 236 | 20 | 聚合器（状态汇总）必须放最上层，否则它自己变成新的环 |
 
-**入口行数目标 ≤200。** R2 的硬上限是 250 行，但四个插件实测 147–233，其中三个都在 200
-以内。把目标定在 200 而不是踩着 250：入口只该放 `settings_schema` 引用、`register_api`
+**入口行数目标 ≤200。** R2 的硬上限是 250 行，8 个插件当前实测 141–248 行（总行数口径）；把目标定在 200
+而不是踩着 250：入口只该放 `settings_schema` 引用、`register_api`
 绑定表、壳按名调用的钩子与装配，一旦超过 200 行，几乎总能找到"某个业务方法被顺手放回来"
 的证据。250 的余量留给插件特有的兼容入口（壳的刷新引擎按实例挂载这类）。
 
@@ -547,10 +546,10 @@ venv/Scripts/python.exe tools/plugin_ci.py --plugin <plugin>
 `document-reader` 的 mixin 只有 4 个（`marks` / `tts` / `library` / `roots`），但它在
 R2 上的违规主要来自两个本来就不是 mixin 的文件：
 
-- `documents.py`（712 行）同时装着"按后缀分派解析器"、"Markdown 归一化"与"EPUB 容器解析"
+- `documents.py`（迁移前 712 行）同时装着"按后缀分派解析器"、"Markdown 归一化"与"EPUB 容器解析"
   三件事，拆成 `content.py`（按格式分派的入口）、`markdown.py`（纯文本归一化）、
   `epub.py`（EPUB 的容器与 spine 解析）；
-- `tts_engine.py`（633 行）同时装着"引擎选择"、"edge-tts 在线合成"与"系统离线音色"，
+- `tts_engine.py`（迁移前 633 行）同时装着"引擎选择"、"edge-tts 在线合成"与"系统离线音色"，
   拆成 `tts_engine.py`（选择与参数整理）、`tts_edge.py`、`tts_endpoint.py`、`tts_system.py`。
 
 规则：**R2 是所有后端文件的上限，不是"mixin 文件"的上限。** 判断一个文件该不该拆的依据
@@ -559,7 +558,7 @@ R2 上的违规主要来自两个本来就不是 mixin 的文件：
 
 ### media-player：存储机制与数据语义分开
 
-`media-player` 迁移后的 `state.py`（269 行）与 `collections.py`（200 行）来自同一个原文件。
+`media-player` 迁移后的 `state.py` 与 `collections.py` 来自同一个原文件。
 拆法的依据是：一边是"这份状态怎么原子落盘"（临时文件、`os.replace`、损坏时的回退），
 另一边是"订阅、播放列表、最近播放这些集合语义"。两者变化的理由完全不同——换存储格式时
 不该重读集合逻辑，改集合语义时也不该碰落盘。这两件事放进一个 400 行以内的文件本来放得下，
@@ -619,8 +618,9 @@ R2 上的违规主要来自两个本来就不是 mixin 的文件：
 
 ## 刻意不混在迁移里做的
 
-- 把 `image_meta.json` / `albums_index.json` / `dirs_index.json` 换成 SQLite：这是独立的
-  性能立项，混进重构会让 `git bisect` 分不清是重构回归还是存储回归。
+- 把 `image_meta.json` / `albums_index.json` 换成 SQLite：这是独立的性能立项，混进重构会让
+  `git bisect` 分不清是重构回归还是存储回归。（目录快照已经单独迁出去了：目录事实收进
+  `freshness.db`，见 [dir-index.md](dir-index.md)；剩下两份仍是整份 JSON 重写。）
 - 改动设置 schema、API 形状、前端契约：迁移的验收前提就是"这些一个字都不变"。
 - 在 `main.py` 之外新增 `__init__.py`：插件后端不是包，加了也不会被 importlib 使用，
   只会让后来的人以为可以 `import`。
@@ -652,7 +652,8 @@ warning、不拦。
   （真实连接数在 `ConnectionPool`）。迁移时保持行为不变，所以既没删字段、也没改成读连接池。
   两种修法都会改变对外返回的形状或语义，属独立改动：要么改成读连接池，要么把字段与对外
   字段一起删掉。
-- **image-viewer 的 meta / 索引仍整份 JSON 重写**：`image_meta.json`、`albums_index.json`、
-  `dirs_index.json` 每次变更都整份序列化，11 万张图时这是主要 IO 成本。迁到 SQLite 属于
-  独立的性能立项（`shell/backend/thumb_cache.py` 的 `ThumbCache` 是现成参照），混进结构
-  重构会让性能回归与重构回归无法区分。
+- **image-viewer 的 meta / 相册索引仍整份 JSON 重写**：`image_meta.json`、`albums_index.json`
+  每次变更都整份序列化，11 万张图时这是主要 IO 成本。迁到 SQLite 属于独立的性能立项
+  （`shell/backend/thumb_cache.py` 的 `ThumbCache` 是现成参照），混进结构重构会让性能回归
+  与重构回归无法区分。目录事实不再走这条路径：它由 `shell/backend/dirs.py` 的 `DirIndex` 持有、
+  落在 `freshness.db`，见 [dir-index.md](dir-index.md)。

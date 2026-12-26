@@ -1,20 +1,25 @@
 #!/usr/bin/env bash
 #
-# OmniBox Linux 一键发布构建脚本
+# Cubby Linux 一键发布构建脚本
 #
 # 功能：
 #   1. 构建 Vue 前端
-#   2. 使用 PyInstaller 打包 Linux 可执行文件
-#   3. 压缩为 tar.gz 便携包
+#   2. 在 python:3.15-slim-trixie 容器内构建原生内核（glibc 2.41 基线）
+#   3. 使用 PyInstaller 打包 Linux 可执行文件
+#   4. 校验产物、直跑产物内内核并压缩为 tar.gz 便携包
 #
 # 用法：
-#   bash docs/Releases/build-release.sh                # 完整构建（需要 node/npm）
+#   bash docs/Releases/build-release.sh                # 完整构建（需要 node/npm 与 Docker）
 #   bash docs/Releases/build-release.sh --skip-frontend # 跳过前端构建，使用已有 dist
 #   bash docs/Releases/build-release.sh --clean-user-data
-#       打包前删掉产物目录里的 data/ .config/ logs/。程序把可写数据写在 exe 旁边
-#       （见 shell/backend/paths.py），所以在产物目录里跑过一次程序做测试，那些
-#       目录里就是**你本机的设置**（媒体目录路径、refresh_token、缩略图缓存）。
-#       默认不删也不放行：发现残留直接中止打包。
+#       打包前删掉产物目录里的 data/ .config/ logs/。2.0 起默认数据根不在产物目录里
+#       （见 shell/backend/paths.py：装好的程序写到用户数据根），保留这项检查是因为
+#       两个入口仍会把数据写进产物目录 —— 1.x 旧产物残留、以及便携模式（exe 旁放了
+#       portable.txt）。默认不删也不放行：发现残留直接中止打包。
+#
+# 前置：Python 3.15、python3-venv、node/npm、binutils、Docker。内核只在容器内由
+# tools/build_native.py 构建（容器装固定 Rust 工具链），不使用宿主 cargo 产物，保证
+# 打包出的 cubby-kernel 与 PyInstaller 产物同样以 glibc 2.41 为基线。
 #
 set -euo pipefail
 
@@ -30,7 +35,7 @@ done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-SPEC_FILE="$SCRIPT_DIR/omnibox-linux.spec"
+SPEC_FILE="$SCRIPT_DIR/cubby-linux.spec"
 BUILD_DIR="$PROJECT_ROOT/.build-linux"
 DIST_DIR="$SCRIPT_DIR"
 VENV_DIR="$PROJECT_ROOT/venv"
@@ -77,8 +82,8 @@ else
         done
     fi
 
-    require_cmd node "Node.js 18+ (https://nodejs.org)"
-    require_cmd npm  "npm 9+"
+    require_cmd node "Node.js 24+ (https://nodejs.org)"
+    require_cmd npm  "npm 10+"
 
     info "构建 Vue 前端..."
     if [ ! -f "$PROJECT_ROOT/shell/frontend/package.json" ]; then
@@ -103,6 +108,58 @@ bash "$PROJECT_ROOT/setup-venv.sh" --dev
 PY="$VENV_DIR/bin/python"
 success "Python 环境就绪"
 
+# ── 2.4 桌面窗口的 Python 绑定（PyGObject）───────────────────────────
+# 窗口由 pywebview 的 GTK 后端提供，它 import 的 gi 是 Python 绑定：绑定必须打进
+# 产物，GTK / WebKitGTK / glib / girepository 则由运行时的系统提供（见
+# cubby-linux.spec 与 spec_common.py 的剔除规则）。PyGObject 只发源码包，要在本机
+# 编译，所以除 pip 之外还要 C 工具链、ninja、gobject-introspection 与 cairo 的开发包。
+# 版本要与发布链一致（.github/workflows/release.yml 同一个 pin）：Debian 13
+# trixie 提供 libgirepository-2.0-dev，PyGObject 3.58.2 走 girepository-2.0。
+PYGOBJECT_VERSION="3.58.2"
+
+pygobject_system_deps=()
+if ! command -v cc >/dev/null 2>&1 && ! command -v gcc >/dev/null 2>&1; then
+    pygobject_system_deps+=(build-essential)
+fi
+command -v ninja >/dev/null 2>&1 || pygobject_system_deps+=(ninja-build)
+if ! command -v pkg-config >/dev/null 2>&1; then
+    # 没有 pkg-config 就无法判断下面两个开发包在不在，一并补上
+    pygobject_system_deps+=(pkg-config libgirepository-2.0-dev libcairo2-dev)
+else
+    pkg-config --exists girepository-2.0 || pygobject_system_deps+=(libgirepository-2.0-dev)
+    pkg-config --exists cairo || pygobject_system_deps+=(libcairo2-dev)
+fi
+PY_INCLUDE=$("$PY" -c 'import sysconfig; print(sysconfig.get_paths()["include"])')
+if [ ! -f "$PY_INCLUDE/Python.h" ]; then
+    pygobject_system_deps+=(python3-dev)
+fi
+
+if [ "${#pygobject_system_deps[@]}" -gt 0 ]; then
+    if [ "$(id -u)" -eq 0 ] && command -v apt-get >/dev/null 2>&1; then
+        info "安装 PyGObject 的编译依赖: ${pygobject_system_deps[*]}"
+        apt-get update -qq
+        apt-get install -y -qq "${pygobject_system_deps[@]}" gir1.2-gtk-3.0 gir1.2-webkit2-4.1
+    else
+        error "缺少 PyGObject 的编译依赖: ${pygobject_system_deps[*]}"
+        error "gi 是产物里唯一的窗口绑定，缺它打出来的包在任何机器上都开不了窗。"
+        error "Debian/Ubuntu 先执行：sudo apt-get install ${pygobject_system_deps[*]} gir1.2-gtk-3.0 gir1.2-webkit2-4.1"
+        error "Fedora/Arch 装同名开发包（gobject-introspection-devel、cairo-devel、gtk3、webkit2gtk-4.1）后重试。"
+        exit 1
+    fi
+fi
+
+info "安装 PyGObject $PYGOBJECT_VERSION（窗口的 Python 绑定）..."
+"$PY" -m pip install "PyGObject==$PYGOBJECT_VERSION"
+if ! "$PY" -c "import gi" >/dev/null 2>&1; then
+    error "PyGObject 安装后仍 import 失败：产物不会含 gi，桌面窗口起不来"
+    exit 1
+fi
+if ! "$PY" -c "import gi; gi.require_version('Gtk', '3.0'); from gi.repository import Gtk" >/dev/null 2>&1; then
+    warn "本机缺 GTK typelib（Debian/Ubuntu: gir1.2-gtk-3.0）：产物仍能打出，"
+    warn "但只在装了 GTK/WebKitGTK 的系统上开窗（发布产物同样如此）"
+fi
+success "PyGObject 就绪"
+
 # ── 2.5 记录依赖快照（仅用于审计；requirements.txt 是手写声明，绝不被覆盖） ──
 info "生成依赖快照 requirements.lock.txt..."
 "$PY" -m pip freeze > "$PROJECT_ROOT/requirements.lock.txt"
@@ -125,9 +182,53 @@ if ! command -v objdump >/dev/null 2>&1; then
     exit 1
 fi
 
+# ── 3.5 构建原生内核（python:3.15-slim-trixie 容器）──────────────────
+# 内核与 Linux 发布产物同一 glibc 基线：容器 python 3.15 / glibc 2.41，宿主 glibc 不同时
+# 不得直接使用宿主 cargo 产物。channel/components 只从 native/rust-toolchain.toml 读。
+require_cmd docker "Docker（内核在 python:3.15-slim-trixie 容器内构建；https://docs.docker.com/get-docker/）"
+RUST_TOOLCHAIN="$("$PY" - "$PROJECT_ROOT/native/rust-toolchain.toml" <<'PY'
+import sys
+import tomllib
+from pathlib import Path
+
+toolchain = tomllib.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))['toolchain']
+print(toolchain['channel'])
+print(' '.join(toolchain.get('components', [])))
+PY
+)"
+RUST_CHANNEL="$(printf '%s\n' "$RUST_TOOLCHAIN" | sed -n '1p')"
+RUST_COMPONENTS="$(printf '%s\n' "$RUST_TOOLCHAIN" | sed -n '2p')"
+if [ -z "$RUST_CHANNEL" ]; then
+    error "读取 native/rust-toolchain.toml 失败（channel 为空）"
+    exit 1
+fi
+
+info "构建原生内核（python:3.15-slim-trixie 容器，Rust $RUST_CHANNEL，glibc 2.41 基线）..."
+docker run --rm \
+    -v "$PROJECT_ROOT:/src" -w /src \
+    -e RUST_CHANNEL="$RUST_CHANNEL" -e RUST_COMPONENTS="$RUST_COMPONENTS" \
+    python:3.15-slim-trixie bash -lc '
+        set -euo pipefail
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get update -qq
+        apt-get install -y -qq build-essential curl ca-certificates
+        export RUSTUP_HOME=/tmp/rustup CARGO_HOME=/tmp/cargo
+        export PATH="/tmp/cargo/bin:$PATH"
+        curl -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain "$RUST_CHANNEL"
+        rustup component add --toolchain "$RUST_CHANNEL" $RUST_COMPONENTS
+        rustup target add --toolchain "$RUST_CHANNEL" x86_64-unknown-linux-gnu
+        python3 tools/build_native.py
+        python3 tools/build_native.py --check
+    '
+if [ ! -f "$PROJECT_ROOT/native/bin/linux-x86_64/cubby-kernel" ]; then
+    error "容器构建后未找到 native/bin/linux-x86_64/cubby-kernel"
+    exit 1
+fi
+success "原生内核构建完成（trixie 容器）"
+
 # ── 4. PyInstaller 打包 ───────────────────────────────────────────
 info "PyInstaller 打包 Linux 版本..."
-rm -rf "$BUILD_DIR" "$DIST_DIR/OmniBox"
+rm -rf "$BUILD_DIR" "$DIST_DIR/Cubby"
 "$PY" -m PyInstaller \
     --workpath "$BUILD_DIR" \
     --distpath "$DIST_DIR" \
@@ -135,25 +236,44 @@ rm -rf "$BUILD_DIR" "$DIST_DIR/OmniBox"
     --log-level WARN \
     "$SPEC_FILE"
 
-BIN_TMP="$DIST_DIR/OmniBox/OmniBox.bin"
-BIN="$DIST_DIR/OmniBox/OmniBox"
+BIN_TMP="$DIST_DIR/Cubby/Cubby.bin"
+BIN="$DIST_DIR/Cubby/Cubby"
 if [ ! -f "$BIN_TMP" ]; then
     error "PyInstaller 输出不存在: $BIN_TMP"
     exit 1
 fi
 mv "$BIN_TMP" "$BIN"
 chmod +x "$BIN"
-# PyInstaller 会在 COLLECT 外留下一个多余的可执行文件，清理掉
-rm -f "$DIST_DIR/OmniBox.bin"
 
-SIZE_MB=$(du -sm "$DIST_DIR/OmniBox" | cut -f1)
-success "PyInstaller 打包完成：$DIST_DIR/OmniBox/ (${SIZE_MB}MB)"
+# 「只跑 HTTP 服务」的启动器：spec 里由 spec_common.web_only_launchers() 收集，
+# datas 拷贝不保留可执行位（与 CI 打包步骤做同一件事），漏收时直接失败而不是发一个
+# 找不到无头入口的包。
+WEB_LAUNCHER="$DIST_DIR/Cubby/cubby-web.sh"
+if [ ! -f "$WEB_LAUNCHER" ]; then
+    error "产物里没有 cubby-web.sh：spec_common.web_only_launchers() 没生效"
+    exit 1
+fi
+chmod +x "$WEB_LAUNCHER"
+
+# 产物内核必须在产物内且带可执行位（spec_common.collect_data_files 收集；显式补 chmod
+# 不依赖 PyInstaller 对数据文件权限的行为）。
+KERNEL_BIN="$DIST_DIR/Cubby/native/bin/linux-x86_64/cubby-kernel"
+if [ ! -f "$KERNEL_BIN" ]; then
+    error "产物里没有 native/bin/linux-x86_64/cubby-kernel：spec_common.collect_data_files 没生效"
+    exit 1
+fi
+chmod +x "$KERNEL_BIN"
+# PyInstaller 会在 COLLECT 外留下一个多余的可执行文件，清理掉
+rm -f "$DIST_DIR/Cubby.bin"
+
+SIZE_MB=$(du -sm "$DIST_DIR/Cubby" | cut -f1)
+success "PyInstaller 打包完成：$DIST_DIR/Cubby/ (${SIZE_MB}MB)"
 
 # ── 4.5 打包前把关：产物目录里绝不能带用户数据 ─────────────────────
-# 程序把可写数据写在 exe 旁边（shell/backend/paths.py），所以在产物目录里跑过
-# 一次程序做测试，data/ 与 .config/ 里就是你本机的设置（目录路径、refresh_token、
-# 缓存）。以前这些会被原样压进发行包，用户装完看到的是开发机的路径。
-DIST_TREE="$DIST_DIR/OmniBox"
+# 2.0 起默认数据根本不在产物目录里（shell/backend/paths.py 把数据放到用户数据根），
+# 但两处入口仍会往产物目录写东西：1.x 遗留的 data/ 与 .config/，以及便携模式
+# （exe 旁放了 portable.txt）跑过一次之后。这里因此继续把关。
+DIST_TREE="$DIST_DIR/Cubby"
 if [ "$CLEAN_USER_DATA" -eq 1 ]; then
     for d in .config data logs; do
         if [ -e "$DIST_TREE/$d" ]; then
@@ -175,14 +295,21 @@ if [ "$leftover" -eq 1 ]; then
     exit 1
 fi
 info "产物校验（tools/check_build_tree.py）..."
-"$PY" "$PROJECT_ROOT/tools/check_build_tree.py" "$DIST_TREE" --expect-exe OmniBox
+"$PY" "$PROJECT_ROOT/tools/check_build_tree.py" "$DIST_TREE" --expect-exe Cubby
+
+# 产物内内核直跑冒烟（与 CI 的 kernel_session.py --bin 同一条）：真正启动产物里的
+# cubby-kernel 跑协议会话；样本目录由脚本在临时目录生成合成样本。
+info "产物内内核直跑冒烟（tools/debug/kernel_session.py）..."
+SMOKE_SAMPLES="$(mktemp -d "${TMPDIR:-/tmp}/cubby-kernel-smoke-XXXXXX")"
+"$PY" "$PROJECT_ROOT/tools/debug/kernel_session.py" --bin "$KERNEL_BIN" --samples "$SMOKE_SAMPLES"
+rm -rf "$SMOKE_SAMPLES"
 
 # ── 5. 压缩为 tar.gz ──────────────────────────────────────────────
 info "创建 tar.gz 压缩包..."
 DATE=$(date +%Y%m%d)
-ARCHIVE="$DIST_DIR/OmniBox_${DATE}.tar.gz"
+ARCHIVE="$DIST_DIR/Cubby_${DATE}.tar.gz"
 rm -f "$ARCHIVE"
-tar -C "$DIST_DIR" -czf "$ARCHIVE" OmniBox
+tar -C "$DIST_DIR" -czf "$ARCHIVE" Cubby
 
 ARCHIVE_MB=$(du -sm "$ARCHIVE" | cut -f1)
 success "压缩完成：$ARCHIVE (${ARCHIVE_MB}MB)"
@@ -191,6 +318,6 @@ echo
 echo -e "${ColorSuccess}==============================================${ColorReset}"
 echo -e "${ColorSuccess}  BUILD COMPLETE${ColorReset}"
 echo -e "${ColorSuccess}==============================================${ColorReset}"
-echo "输出目录: $DIST_DIR/OmniBox/"
+echo "输出目录: $DIST_DIR/Cubby/"
 echo "压缩包  : $ARCHIVE"
 echo

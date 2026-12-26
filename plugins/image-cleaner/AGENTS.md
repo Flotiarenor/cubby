@@ -6,7 +6,7 @@
 - 形态：内嵌 companion；宿主插件是 `image-viewer`。新壳读 `get_extensions` 的 `native` 声明，用 `NativePanel` 在宿主页内容槽渲染原生面板（宿主侧栏/顶栏保留，内容 iframe 用 `v-show` 隐藏），逻辑页是 `frontend/native.html`，只提交 schema blocks 并处理动作；不认 `native` 的旧壳回落 `embedUrl` → `frontend/index.html`。
 - 设置归属：原生面板顶栏的「设置」发 `open-settings`，由壳拦截并用 `PluginSettingsModal` 打开本插件的 `settings_schema`；保存成功后壳向逻辑页回发 `settings-saved`，逻辑页重读扫描缓存。面板不再自绘设置页。`root_dir` 是 `type: "info"` 的只读行，值是宿主「图片相册」的主根；要换目录仍到图片相册的设置里改，本插件不做跨插件写入。
 - 缩略图预览：面板卡片用 `Bridge.thumbUrl(...)` 给出缩略图 URL，点缩略图由壳的 `NativePanel` 打开预览；预览渲染的是同一个缩略图 URL，不另取原图。
-- `manifest.json` 关键字段：`name` = `image-cleaner`；`backend.entry` = `backend/main.py`；`backend.class` = `ImageCleanerPlugin`；`frontend.entry` = `frontend/index.html`；`frontend.route` = `/image-cleaner`；`permissions` = `filesystem:read`、`filesystem:write`；`dependencies` = `["image-viewer"]`；`icon` = `icon:brush-cleaning`；`hidden` = `true`。
+- `manifest.json` 关键字段：`name` = `image-cleaner`；`backend.entry` = `backend/main.py`；`backend.class` = `ImageCleanerPlugin`；`frontend.entry` = `frontend/index.html`；`frontend.route` = `/image-cleaner`；`permissions` = `filesystem:read`、`filesystem:write`；`dependencies` = `["image-viewer"]`；`icon` = `icon:paintbrush`；`hidden` = `true`。
 - 旧内嵌页的宿主容器：`HostChannel.mountToolbar` 的 `container` 取 `host-toolbar`，`selector` 取 `#cleaner-actions`，宿主把它解析到 `image-viewer` 的 `#extension-view-actions`。
 
 ## 文件地图
@@ -17,7 +17,7 @@
 | `plugins/image-cleaner/backend/const.py` | 设置项 schema、扫描扩展名、dHash 版本、扩展入口条目（纯数据，只有入口加载） | `SETTINGS_SCHEMA`、`ALLOWED_EXTENSIONS`、`DHASH_VERSION`、`SCAN_MODES`、`EXTENSION_ENTRIES`、`extension_entries` |
 | `plugins/image-cleaner/backend/cancel.py` | 后台扫描的取消点（分组与后台任务共用） | `ScanCancelled`、`check_cancel` |
 | `plugins/image-cleaner/backend/host.py` | 宿主适配：根清单与虚拟路径前缀、数据根 / 文件根、缩略图转发 | `HostBridge`、`roots`、`abs_for_rel`、`data_root`、`file_roots`、`name`、`ensure_thumb`、`thumb_data` |
-| `plugins/image-cleaner/backend/hashes.py` | 逐图 dHash 指纹库：条目缓存、计算与原子落盘（脏标记，无改动不重写）、幽灵清理 | `DHashStore`、`DHASH_CACHE_FILE`、`path`、`entries`、`key_for_abs`、`get`、`save`、`drop`、`prune`、`clear` |
+| `plugins/image-cleaner/backend/hashes.py` | 逐图 dHash 指纹库：经 `shell.backend.image_native.dhash`（Rust C ABI）计算，库不可用/读图失败返回 None 且不缓存；条目缓存、原子落盘（脏标记，无改动不重写）、幽灵清理；`DHASH_VERSION=4` 使正式旧版 v2 与中间构建可能由 Pillow 写入的 v3 缓存全部失效重算，哈希 0 是合法值 | `DHashStore`、`DHASH_CACHE_FILE`、`path`、`entries`、`key_for_abs`、`get`、`save`、`drop`、`prune`、`clear` |
 | `plugins/image-cleaner/backend/scanner.py` | 全库递归收集图片（跳过隐藏目录、同一物理文件只收一条、带虚拟前缀） | `AlbumScanner`、`all_files` |
 | `plugins/image-cleaner/backend/duplicates.py` | 完全重复分组：尺寸分桶 → 首尾 64KB 快速指纹 → 整文件 MD5 | `DuplicateFinder`、`groups`、`_file_quick_hash`、`_file_full_hash` |
 | `plugins/image-cleaner/backend/similar.py` | 视觉相似分组：dHash 与汉明距离并查集、阈值解析 | `SimilarFinder`、`resolve_threshold`、`dhash_all`、`groups` |
@@ -63,7 +63,7 @@
 | `get_file_roots` | 无 | `[Path]` | `/file` 允许访问的根列表（转发宿主） |
 | `ensure_thumb` / `get_thumb_data` | `rel_path` | 无 / `(bytes, mime)` | `/thumbs` 代理宿主的缩略图 |
 
-`register_api` 的键名与顺序与迁移前逐字一致，值绑定到对应组件；`tests/test_image_cleaner_api_table.py` 锁定这张表与上面这些入口钩子。
+`register_api` 的键名与顺序与迁移前逐字一致，值绑定到对应组件；`tests/test_image_cleaner_api_table.py` 锁定这张表与这些入口钩子。
 
 ## 前端结构
 
@@ -72,7 +72,7 @@
 - `<body>` 只装载 `/shell/native-client.js` 与 `js/native.js`，不引入样式表；壳的 `NativePanel` 负责可见界面。
 - 刷新控件的挂载点是**隐藏节点**：`mountFreshness` 在 `#cleaner-freshness` 不存在时创建一个 `host.hidden = true` 的 div 挂到 `document.body`（面板本身不占位），只借 `Freshness.mount` 的状态、校验按钮与 `onChange`；每个原生页打开时挂一次，`onDispose` 调句柄的 `destroy()` 收掉。
 - 向壳提交的 blocks 类型：`text`（状态行带 `dot` 语义点）、`banner`（失败常驻 + `notice-dismiss`「知道了」）、`confirm`（删除的阻断确认，壳画成面板内模态层）、`progress`（总数未知时 `indeterminate`）、`actions`、`checkbox-list`、`empty`。反馈分档与 pixiv-sync 一致：成功走消息级 `toast`（`render` 第三个参数），失败留常驻 `banner`，不可逆的删除用 `confirm` 块。
-- 壳消息：逻辑页装载 `/shell/native-client.js`，用 `NativeExtension.create({ onInit, onAction, onDispose })`；客户端负责 `omnibox:native-ready` / `native-init` / `schema` / `native-action` / `native-error` 与 pagehide 清理，本页只实现 `init`、`handleAction` 与 blocks 构造。
+- 壳消息：逻辑页装载 `/shell/native-client.js`，用 `NativeExtension.create({ onInit, onAction, onDispose })`；客户端负责 `cubby:native-ready` / `native-init` / `schema` / `native-action` / `native-error` 与 pagehide 清理，本页只实现 `init`、`handleAction` 与 blocks 构造。
 - 数据来源：`Bridge.call` 的 `get_cached_scan`、`delete_files`；校验进度与取消走 `Freshness.mount` 返回的 `state`、`verify`、`cancel`、`autoSync`；被动同步发现变化或校验收尾时走 `reloadAfterSettle()` —— 只更新结果字段（groups / scanned / cached / stale / error）并**保留勾选与分页**（只把结果里已不存在的文件从选中集合剔除）；切模式、显式重读与 `settings-saved` 走 `loadResults()` 的完整重置路径（清空勾选与分页）。设置由壳的 `PluginSettingsModal` 读写后端 `settings_schema`，保存后逻辑页收 `settings-saved`。
 
 旧内嵌页（`frontend/index.html`，只给不认 `native` 的旧壳）DOM 结构如下。
@@ -104,7 +104,7 @@
 
 ## 与壳的契约
 
-- 原生内容：`shell/frontend/src/components/NativePanel.vue` 承载逻辑 iframe（`omnibox:native-ready` / `omnibox:native-init` / `omnibox:native-action`），`shell/frontend/src/components/SchemaRenderer.vue` 渲染 `omnibox:schema` 的 blocks；schema 类型见 `shell/frontend/src/core/plugin-content.ts`。
+- 原生内容：`shell/frontend/src/components/NativePanel.vue` 承载逻辑 iframe（`cubby:native-ready` / `cubby:native-init` / `cubby:native-action`），`shell/frontend/src/components/SchemaRenderer.vue` 渲染 `cubby:schema` 的 blocks；schema 类型见 `shell/frontend/src/core/plugin-content.ts`。
 - 壳基类 `PluginBase`（`shell/backend/plugin_base.py`）：`settings_schema`、`register_api`、`get_settings`、`save_settings`、`setting`、`get_dependency`、`get_extensions`、`freshness_spec`、`on_settings_changed`、`on_unload`、`get_data_root`、`get_file_roots`、`thumb_dir`、`ensure_thumb`、`get_thumb_data`。
 - 宿主成员（`image-viewer` 实例）：`name`、`get_data_root`、`get_file_roots`、`thumb_dir`、`ensure_thumb`、`get_thumb_data`、`delete_files`、`invalidate_derived`、`list_roots`，其中 `list_roots` 的条目键是 `path`、`prefix`。
 - 共享后端基建：`shell/backend/tasks.py` 的 `BackgroundTask`（`kind`、`extra`、`start`、`update`、`status`、`cancel`、`cancelled`、`state`）；`shell/backend/freshness.py` 的 `engine_for`、`request_cancel`、`reset_throttle` 与规格键 `content_version`、`min_sync_interval`；`shell/backend/media_catalog.py` 的 `IMAGE_EXTENSIONS`。

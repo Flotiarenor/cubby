@@ -114,9 +114,10 @@
 }
 .modal.active { display: flex; }
 .modal-box {
-  background: var(--bg-surface); border-radius: var(--radius);
-  width: 400px; max-height: 80vh; display: flex; flex-direction: column;
-  box-shadow: var(--shadow-lg); animation: slideUp 0.2s ease;
+  background: var(--bg-surface); border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  width: 440px; max-width: calc(100vw - 32px); max-height: 80vh; display: flex; flex-direction: column;
+  box-shadow: var(--shadow-lg); animation: slideUp 0.2s ease; overflow: hidden;
 }
 .modal-box h3 {
   margin: 0; padding: 16px 20px; border-bottom: 1px solid var(--border); font-size: 15px;
@@ -142,7 +143,10 @@
   color: var(--text-primary);
   outline: none;
 }
-.field-input:focus { border-color: var(--accent); }
+.field-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+}
 
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field-label { font-size: 13px; font-weight: 500; color: var(--text-primary); }
@@ -174,14 +178,38 @@
   background: var(--bg-surface);
   color: var(--text-primary);
   outline: none;
-  transition: border-color var(--transition-fast);
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
 }
-.field input:focus, .field select:focus, .field textarea:focus { border-color: var(--accent); }
+.field input:focus, .field select:focus, .field textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+}
 .field textarea { min-height: 120px; resize: vertical; font-family: inherit; }
 .field-checkbox { flex-direction: row; align-items: center; gap: 8px; }
 .field-checkbox input { width: 16px; height: 16px; accent-color: var(--accent); }
 .field-range { display: flex; align-items: center; gap: 12px; }
-.field-range input[type="range"] { flex: 1; accent-color: var(--accent); }
+.field-range input[type="range"] {
+  flex: 1;
+  -webkit-appearance: none;
+  appearance: none;
+  height: 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--border) 90%, var(--text-muted));
+  outline: none;
+  cursor: pointer;
+}
+.field-range input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--bg-surface);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+  transition: transform var(--transition-fast);
+}
+.field-range input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.12); }
 .field-range-value { min-width: 40px; text-align: right; font-size: 13px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 
 /* ===== 导航项（侧栏内的页面/分类入口） =====
@@ -196,7 +224,7 @@
   --obx-nav-gap: 10px;
   --obx-nav-pad-y: 9px;
   --obx-nav-pad-x: 12px;
-  --obx-nav-radius: 10px;
+  --obx-nav-radius: var(--radius, 8px);
   --obx-nav-font-size: 13px;
   --obx-nav-accent: var(--accent);
   /* 选中态用"左缘一道强调色竖线 + 极淡底色 + 强调色文字"：底色只表达"当前在哪一页"，

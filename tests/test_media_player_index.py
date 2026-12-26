@@ -35,6 +35,19 @@ from shell.backend.plugin_utils import load_sibling
 
 mp = load_sibling(str(PLUGIN_BACKEND / 'main.py'), 'main', 'media_player_index_test')
 
+from tests.harness import kernel_env
+
+_PREVIOUS_KERNEL_ENV = None
+
+
+def setUpModule() -> None:
+    global _PREVIOUS_KERNEL_ENV
+    _PREVIOUS_KERNEL_ENV = kernel_env.set_kernel_off()
+
+
+def tearDownModule() -> None:
+    kernel_env.restore_kernel_env(_PREVIOUS_KERNEL_ENV)
+
 
 def _write_tracks(root: Path, count: int, prefix: str = 't') -> None:
     """造 count 个最小 mp3 文件（内容不重要：读标签失败会被容错成默认值）。"""

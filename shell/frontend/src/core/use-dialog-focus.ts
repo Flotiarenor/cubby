@@ -73,6 +73,7 @@ export function useDialogFocus(options: DialogFocusOptions) {
       'input:not([disabled]):not([type="hidden"]):not([readonly])',
       'select:not([disabled])',
       'textarea:not([disabled])',
+      'button[role="switch"]:not([disabled])',
     ].join(','))
     ;(editable || closeButton())?.focus()
   }

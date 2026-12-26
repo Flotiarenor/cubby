@@ -1,4 +1,4 @@
-# AGENTS.md —— OmniBox 仓库内的 Agent 工作约定
+# AGENTS.md —— 格子铺（Cubby）仓库内的 Agent 工作约定
 
 本文件是入口，只写**处处成立**的内容。每个子系统另有自己的 `AGENTS.md`，只写在该目录成立的东西；
 工作深入到某个目录后按需读取，去向见下方「按改动选读」。
@@ -18,15 +18,23 @@ venv/bin/python tools/check_version.py
 venv/bin/python tools/check_plugins.py
 venv/bin/python tools/check_plugin_layering.py
 venv/bin/python tools/build_icons.py --check
+venv/bin/python tools/build_brand.py --check          # 图标比像素 + 向导图比字节；向导图要 Windows 系统字体，
+                                                      # 只在本地跑（CI 的 lint 跑 --check-icons 与 --check-banners；前者比像素不
+                                                      # 比字节——PNG 压缩字节随 zlib 版本变；后者只查存在/尺寸）
 venv/bin/python tools/check_packaging.py
 venv/bin/python tools/check_npm_audit.py
-venv/bin/python tools/check_private_paths.py
+venv/bin/python tools/check_private_paths.py    # 仅开发机：读本地 .config/plugins/*.json；CI 跳过
 venv/bin/python tools/check_tests.py
 venv/bin/python tools/check_docs.py
 venv/bin/python -m pyright main.py shell tools plugins
 venv/bin/python -m unittest discover -s tests
 venv/bin/python tools/shell_e2e_smoke.py    # 真实浏览器冒烟：需 Chrome + requirements-e2e.txt
+node tools/check_frontend_escape.cjs        # 前端属性注入转义一致性
 ```
+
+上表是开发机提交前清单（`check_private_paths.py` 只在开发机、CI 跳过）；CI 以
+`.github/workflows/ci.yml` 为准，另有需要 Rust、GStreamer 或 ffmpeg 生成真实样本的
+kernel-e2e（Windows / Linux with-gstreamer / Linux no-gstreamer 三条），不属于日常本地清单。
 
 门禁脚本合计约 15 秒（`pyright` 一次全范围分析占大半）；`unittest discover` 是全量里最慢的一段，
 本机实测约 4 分钟（插件实例启动的用例占主要部分），改动小也建议跑全量 —— 插件测试按前缀拆分，
@@ -38,15 +46,19 @@ venv/bin/python tools/shell_e2e_smoke.py    # 真实浏览器冒烟：需 Chrome
 selenium / Chrome / 前端产物、有用例被跳过、用例数少于预期，一律以非 0 退出 —— 这类用例在
 `unittest` 里是条件跳过、退出码 0，跳过不等于验证过。CI 的 shell-e2e job 跑同一条。
 每个门禁为什么存在、什么时候必须跑，见 [tools/AGENTS.md](tools/AGENTS.md)。
+改 `native/**`、`tools/build_native.py`、`tools/debug/kernel_session.py`、`licenses/**`、`LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md` 或 `shell/backend/native_platform.py` 时：另跑 `native/` 下的 cargo 三项（`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --locked`）与 `venv/Scripts/python.exe tools/build_native.py --check`，并按 [docs/Releases/AGENTS.md](docs/Releases/AGENTS.md) 追加一次真实构建（`tools/check_packaging.py`、真实 PyInstaller、`tools/check_build_tree.py`、产物内 `tools/debug/kernel_session.py --bin` 直跑冒烟）；Linux 打包在 `python:3.15-slim-trixie` 容器内构建内核。`tools/build_native.py` 是构建工具/条件门禁，`tools/debug/kernel_session.py` 是构建/验收工具，两者都不进日常本地 lint 清单；kernel-e2e 属 CI 门禁。
 
 ## 按改动选读
 
 | 改动落在 | 先读 |
 | --- | --- |
 | `shell/backend/**` | [shell/backend/AGENTS.md](shell/backend/AGENTS.md) |
+| `shell/groupmesh/**` | [shell/groupmesh/README.md](shell/groupmesh/README.md) |
+| `android/**` | [android/probe/README.md](android/probe/README.md) |
+| `native/**`（Rust 原生内核 sidecar） | [native/AGENTS.md](native/AGENTS.md)、[native/README.md](native/README.md) —— 改 `native/**` 时另跑 `native/` 下的 cargo 三项（`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --locked`）与 `venv/Scripts/python.exe tools/build_native.py --check` |
 | `shell/frontend/**`（含 `public/shell/**`） | [shell/frontend/AGENTS.md](shell/frontend/AGENTS.md) —— 改共享资源后必须 `npm --prefix shell/frontend run build`，否则改动不生效；改壳交互（导航 / iframe / 生命周期通知）后再跑 `venv/Scripts/python.exe tools/shell_e2e_smoke.py` |
 | `plugins/**` | [plugins/AGENTS.md](plugins/AGENTS.md)；单个插件内部另有 `plugins/<name>/AGENTS.md`（按 [docs/plugin-doc-spec.md](docs/plugin-doc-spec.md) 写）；改后端结构先读 [docs/plugin-backend-layout.md](docs/plugin-backend-layout.md) |
-| `docs/Releases/**`、`requirements*.txt`、`pyproject.toml`、`tools/check_packaging.py`、`tools/check_build_tree.py` | [docs/Releases/AGENTS.md](docs/Releases/AGENTS.md) —— 追加一次真实构建与 `check_build_tree.py` |
+| `docs/Releases/**`、`requirements*.txt`、`pyproject.toml`、`tools/check_packaging.py`、`tools/check_build_tree.py`、`tools/build_native.py`、`tools/debug/kernel_session.py`、`native/**`、`licenses/**`、`LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md`、`shell/backend/native_platform.py` | [docs/Releases/AGENTS.md](docs/Releases/AGENTS.md) —— 追加一次真实构建、`check_build_tree.py` 与产物内内核直跑冒烟；Windows 需固定 Rust，Linux 内核在 `python:3.15-slim-trixie` 容器内构建 |
 | `tools/**` | [tools/AGENTS.md](tools/AGENTS.md) |
 | `tests/**` | [tests/AGENTS.md](tests/AGENTS.md) |
 | 写文档（`docs/**`、`readme.md`、各 `AGENTS.md`） | 先读 [docs/plugin-doc-spec.md](docs/plugin-doc-spec.md)：设计文档用**名字**定位（文件路径 / CSS 选择器 / DOM id / 函数名 / API 名），不写行号 |
@@ -60,7 +72,12 @@ selenium / Chrome / 前端产物、有用例被跳过、用例数少于预期，
 
 ## 其他文档
 
-项目方向 [docs/core-direction.md](docs/core-direction.md)；本地开发 [docs/development.md](docs/development.md)；CI 与发布 [docs/ci-and-release.md](docs/ci-and-release.md)。
+项目方向 [docs/core-direction.md](docs/core-direction.md)；Android 端方向 [docs/android-direction.md](docs/android-direction.md)；本地开发 [docs/development.md](docs/development.md)；CI 与发布 [docs/ci-and-release.md](docs/ci-and-release.md)；安装与更新 [docs/install-and-update.md](docs/install-and-update.md)；
+目录事实的共享层（核对 / 展开、失效语义、平台事实）见 [docs/dir-index.md](docs/dir-index.md)。
+
+安装与更新的三份专题设计：[update-check.md](docs/update-check.md)（应用内检查更新）、
+[distribution-channels.md](docs/distribution-channels.md)（winget / Scoop）、
+[linux-distribution.md](docs/linux-distribution.md)（install.sh / systemd / 容器镜像）。
 
 插件页面骨架（壳渲染 chrome、内容 iframe 只装内容、native 面板）见 [docs/plugin-page-architecture.md](docs/plugin-page-architecture.md)；
 界面规范见 [docs/plugin-ui-guide.md](docs/plugin-ui-guide.md)。改插件页面后可用
@@ -70,9 +87,9 @@ Chrome 与 selenium；不进 CI，用法与退出码见 [tools/AGENTS.md](tools/
 ## 与 agent 协作
 
 - 需要在这个仓库里找东西时先问，不要靠大范围搜索硬凑。
-- 本地检出落后于 `origin/main` 时，先提示拉取再继续。
+- 本地检出落后于其上游分支（`origin/main` 或当前分支的上游）时，先提示拉取再继续。
 
 ## 收尾
 
 - 用 `git status` 确认未将构建产物、`data/`、`.config/`、日志纳入提交。
-- 禁止对 `main` / `develop` 执行 force push；禁止移动或删除已发布的 tag。
+- 禁止对 `main` / `develop` 与发布分支（`release/*`）执行 force push；禁止移动或删除已发布的 tag。

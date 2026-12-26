@@ -1,5 +1,5 @@
 /* ============================================================
-   OmniBox 媒体播放器 — 现代极简风格
+   格子铺媒体播放器 — 现代极简风格
    设计原则：
    1. 全部颜色走 Shell CSS 变量，天然支持深浅主题与自定义配色
    2. 玻璃拟态 + 柔和渐变 + 大圆角 + 轻阴影
@@ -982,7 +982,7 @@ img.mp-thumb-pending { opacity: 0.45; transition: opacity .3s; }
      用 fixed 保持横向/纵向都按视口算，纵向偏移由 _positionPops() 在打开面板与窗口尺寸
      变化时写入 --mp-pop-bottom；未写入时退回「按播放栏高度贴底」的近似值。 */
   position: fixed;
-  z-index: 260;
+  z-index: 450;
   bottom: var(--mp-pop-bottom, calc(var(--mp-pb-height) + 28px));
   background: var(--mp-glass-strong);
   backdrop-filter: blur(22px);
@@ -1318,7 +1318,72 @@ img.mp-thumb-pending { opacity: 0.45; transition: opacity .3s; }
 .mp-context-menu button.danger:hover { background: var(--danger-soft); }
 
 /* ============================================================
-   歌词沉浸页
+   交互式进度条容器与悬停时间预览气泡（普通 / 音乐全屏 / 视频全屏共用）
+   ============================================================ */
+.mp-seek-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  height: 18px;
+}
+
+.mp-seek-wrap .mp-progress {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  transition: height 0.16s ease, filter 0.16s ease;
+}
+
+.mp-seek-wrap:hover .mp-progress,
+.mp-seek-wrap:focus-within .mp-progress {
+  height: 7px;
+}
+
+.mp-seek-wrap .mp-progress::-webkit-slider-thumb {
+  width: 12px;
+  height: 12px;
+  opacity: 0;
+  transform: scale(0.7);
+  transition: opacity 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.mp-seek-wrap:hover .mp-progress::-webkit-slider-thumb,
+.mp-seek-wrap:focus-within .mp-progress::-webkit-slider-thumb {
+  opacity: 1;
+  transform: scale(1);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 65%, rgba(255, 255, 255, 0.5));
+}
+
+.mp-seek-tip {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  transform: translateX(-50%) translateY(4px);
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(12, 15, 22, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.14s ease, transform 0.14s ease;
+  z-index: 10;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+
+.mp-seek-tip.show {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+/* ============================================================
+   音乐全屏沉浸页（左黑胶/封面 + 右标题歌词 + 底部通栏播控）
    ============================================================ */
 .mp-lyrics-page {
   position: fixed;
@@ -1326,10 +1391,10 @@ img.mp-thumb-pending { opacity: 0.45; transition: opacity .3s; }
   z-index: 400;
   display: flex;
   flex-direction: column;
-  background: #07070d;
+  background: #0b0d13;
   color: #fff;
   transform: translateY(102%);
-  transition: transform 0.5s cubic-bezier(0.32, 0.72, 0.28, 1);
+  transition: transform 0.48s cubic-bezier(0.32, 0.72, 0.28, 1);
   pointer-events: none;
   overflow: hidden;
 }
@@ -1341,23 +1406,34 @@ img.mp-thumb-pending { opacity: 0.45; transition: opacity .3s; }
 
 .mp-lyrics-bg {
   position: absolute;
-  inset: -40px;
+  inset: -48px;
   background-size: cover;
   background-position: center;
-  filter: blur(var(--lyrics-blur, 34px)) brightness(var(--lyrics-brightness, 0.3));
-  transition: background 0.5s ease, filter 0.5s ease;
+  filter: blur(var(--lyrics-blur, 56px)) saturate(1.35) brightness(var(--lyrics-brightness, 0.34));
+  transform: scale(1.06);
+  transition: background 0.6s ease, filter 0.5s ease;
 }
 
 .mp-lyrics-aurora {
   position: absolute;
   inset: -12%;
   background:
-    radial-gradient(42% 34% at 22% 28%, color-mix(in srgb, var(--accent) 46%, transparent), transparent 70%),
-    radial-gradient(36% 30% at 78% 24%, color-mix(in srgb, #8b5cf6 38%, transparent), transparent 70%),
-    radial-gradient(44% 38% at 52% 76%, color-mix(in srgb, #06b6d4 30%, transparent), transparent 72%);
-  filter: blur(30px);
-  opacity: 0.42;
-  animation: mpAurora 18s ease-in-out infinite alternate;
+    radial-gradient(44% 38% at 20% 24%, color-mix(in srgb, var(--accent) 34%, transparent), transparent 72%),
+    radial-gradient(38% 34% at 80% 26%, color-mix(in srgb, #6366f1 26%, transparent), transparent 72%),
+    radial-gradient(46% 38% at 50% 82%, color-mix(in srgb, #14b8a6 18%, transparent), transparent 74%);
+  filter: blur(42px);
+  opacity: 0.45;
+  animation: mpAurora 22s ease-in-out infinite alternate;
+}
+
+/* 暗角压底：防止纯白/浅色封面取景后整片背景发灰发闷，保证白字始终清晰 */
+.mp-lyrics-scrim {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle at 50% 42%, rgba(10, 12, 18, 0.16) 0%, rgba(8, 10, 16, 0.62) 100%),
+    linear-gradient(180deg, rgba(6, 8, 13, 0.38) 0%, transparent 22%, transparent 72%, rgba(6, 8, 13, 0.76) 100%);
+  pointer-events: none;
 }
 
 .mp-lyrics-viz {
@@ -1366,27 +1442,256 @@ img.mp-thumb-pending { opacity: 0.45; transition: opacity .3s; }
   width: 100%;
   height: 100%;
   z-index: 1;
-  opacity: 0.34;
+  opacity: 0.55;
   pointer-events: none;
 }
 
 .mp-lyrics-toolbar {
   position: relative;
-  z-index: 3;
+  z-index: 4;
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 12px 18px;
+  padding: 16px 24px 8px;
   flex-shrink: 0;
-  background: linear-gradient(180deg, rgba(0, 0, 0, 0.5), transparent);
+}
+
+.mp-lyrics-toolbar-spacer {
+  flex: 1;
+}
+
+.mp-lyrics-style-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.82);
+  backdrop-filter: blur(10px);
+}
+
+.mp-lyrics-style-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+}
+
+/* 主舞台：宽屏左右双栏（左黑胶/封面 + 右标题与渐隐歌词） */
+.mp-lyrics-stage {
+  position: relative;
+  z-index: 3;
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(280px, 44%) minmax(0, 56%);
+  align-items: center;
+  gap: clamp(24px, 4vw, 64px);
+  width: 100%;
+  max-width: 1220px;
+  margin: 0 auto;
+  padding: 8px clamp(24px, 5vw, 64px) 16px;
+  box-sizing: border-box;
+}
+
+.mp-lyrics-visual {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+  min-width: 0;
+}
+
+/* 黑胶外环（柔和磨砂玻璃圈） */
+.mp-lyrics-disc-outer {
+  width: clamp(240px, 30vw, 336px);
+  height: clamp(240px, 30vw, 336px);
+  padding: 14px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  box-shadow:
+    0 24px 64px rgba(0, 0, 0, 0.48),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  transition: border-radius 0.35s ease, padding 0.35s ease, transform 0.45s cubic-bezier(0.22, 1, 0.36, 1), background 0.35s ease;
+}
+
+.mp-lyrics-disc {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 50%, #1b1d24 0%, #0d0e13 52%, #171920 66%, #0b0c10 100%);
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.06);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  transition: border-radius 0.35s ease;
+}
+
+.mp-lyrics-disc-grooves {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background:
+    repeating-radial-gradient(
+      circle at 50% 50%,
+      rgba(255, 255, 255, 0.032) 0px,
+      rgba(255, 255, 255, 0.032) 1px,
+      transparent 1px,
+      transparent 4px
+    ),
+    conic-gradient(
+      from 30deg,
+      rgba(255, 255, 255, 0.10) 0deg,
+      transparent 40deg,
+      transparent 165deg,
+      rgba(255, 255, 255, 0.08) 205deg,
+      transparent 250deg,
+      transparent 360deg
+    );
+  pointer-events: none;
+  transition: opacity 0.3s ease;
+}
+
+.mp-lyrics-cover {
+  position: relative;
+  z-index: 1;
+  width: 66%;
+  height: 66%;
+  border-radius: 50%;
+  overflow: hidden;
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.03));
+  box-shadow: 0 0 0 4px rgba(0, 0, 0, 0.52);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: width 0.35s ease, height 0.35s ease, border-radius 0.35s ease;
+}
+
+.mp-lyrics-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.mp-lyrics-cover.no-cover::after {
+  content: '♪';
+  font-size: 48px;
+  color: rgba(255, 255, 255, 0.35);
+}
+
+.mp-lyrics-page[data-visual="vinyl"] .mp-lyrics-disc {
+  animation: obxSpin 24s linear infinite;
+  animation-play-state: paused;
+}
+
+.mp-lyrics-page[data-visual="vinyl"] .mp-lyrics-disc.spinning {
+  animation-play-state: running;
+}
+
+/* 方形大封面模式（Apple Music 风：播放饱满放大，暂停优雅微缩） */
+.mp-lyrics-page[data-visual="cover"] .mp-lyrics-disc-outer {
+  padding: 0;
+  border-radius: 20px;
+  background: transparent;
+  border-color: rgba(255, 255, 255, 0.16);
+  transform: scale(0.94);
+}
+
+.mp-lyrics-page[data-visual="cover"].is-playing .mp-lyrics-disc-outer {
+  transform: scale(1);
+}
+
+.mp-lyrics-page[data-visual="cover"] .mp-lyrics-disc {
+  border-radius: 20px;
+  animation: none;
+}
+
+.mp-lyrics-page[data-visual="cover"] .mp-lyrics-disc-grooves {
+  opacity: 0;
+}
+
+.mp-lyrics-page[data-visual="cover"] .mp-lyrics-cover {
+  width: 100%;
+  height: 100%;
+  border-radius: 20px;
+  box-shadow: none;
+}
+
+/* 无歌词时居中唱片展台：隐藏空歌词区，封面居中并展示下方标题 */
+.mp-lyrics-center-meta {
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+  max-width: 520px;
+}
+
+.mp-lyrics-center-title {
+  font-size: 24px;
+  font-weight: 700;
+  color: #fff;
+  letter-spacing: 0.01em;
+}
+
+.mp-lyrics-center-sub {
+  font-size: 13.5px;
+  color: rgba(255, 255, 255, 0.62);
+}
+
+.mp-lyrics-page.no-lyrics .mp-lyrics-stage {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.mp-lyrics-page.no-lyrics .mp-lyrics-pane {
+  display: none;
+}
+
+.mp-lyrics-page.no-lyrics .mp-lyrics-center-meta {
+  display: flex;
+}
+
+/* 右半区：歌名头 + 渐隐歌词流 */
+.mp-lyrics-pane {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  padding: 12px 0;
+  box-sizing: border-box;
+}
+
+.mp-lyrics-header {
+  flex-shrink: 0;
+  padding: 0 4px 18px;
 }
 
 .mp-lyrics-title {
-  flex: 1;
-  text-align: center;
-  font-size: 14px;
-  font-weight: 600;
-  color: rgba(255, 255, 255, 0.82);
+  margin: 0;
+  font-size: clamp(22px, 2.4vw, 30px);
+  font-weight: 700;
+  color: #fff;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mp-lyrics-meta {
+  margin-top: 8px;
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.62);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1394,21 +1699,20 @@ img.mp-thumb-pending { opacity: 0.45; transition: opacity .3s; }
 
 .mp-lyrics-body {
   position: relative;
-  z-index: 2;
   flex: 1;
+  min-height: 0;
   display: flex;
-  align-items: center;
-  justify-content: center;
   overflow: hidden;
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 12%, #000 84%, transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0%, #000 12%, #000 84%, transparent 100%);
 }
 
 .mp-lyrics-content {
   width: 100%;
-  max-width: 820px;
   max-height: 100%;
   overflow-y: auto;
-  padding: 46px 40px;
-  text-align: center;
+  padding: 48px 16px 96px 4px;
+  text-align: left;
   cursor: pointer;
   scrollbar-width: none;
 }
@@ -1416,61 +1720,229 @@ img.mp-thumb-pending { opacity: 0.45; transition: opacity .3s; }
 .mp-lyrics-content::-webkit-scrollbar { width: 0; }
 
 .mp-lyrics-empty {
-  color: rgba(255, 255, 255, 0.32);
-  font-size: 17px;
+  color: rgba(255, 255, 255, 0.36);
+  font-size: 16px;
   letter-spacing: 0.5px;
   line-height: 2;
 }
 
 .mp-lyric-line {
-  padding: 11px 0;
-  color: var(--lyrics-font-color, rgba(255, 255, 255, 0.24));
+  padding: 10px 0;
+  color: var(--lyrics-font-color, rgba(255, 255, 255, 0.32));
   cursor: pointer;
   user-select: none;
-  letter-spacing: 0.5px;
-  transition: color 0.5s ease, font-size 0.45s cubic-bezier(0.22, 1, 0.36, 1), text-shadow 0.5s ease, transform 0.45s ease;
+  letter-spacing: 0.3px;
+  transform-origin: left center;
+  transition: color 0.35s ease, font-size 0.35s cubic-bezier(0.22, 1, 0.36, 1), text-shadow 0.35s ease, transform 0.35s ease;
 }
 
 .mp-lyric-line:hover {
-  color: var(--lyrics-font-color-hover, rgba(255, 255, 255, 0.55));
+  color: var(--lyrics-font-color-hover, rgba(255, 255, 255, 0.72));
 }
 
 .mp-lyric-line.active {
   color: var(--lyrics-font-color-active, #fff);
-  font-weight: 750;
-  transform: scale(1.02);
+  font-weight: 700;
 }
 
 .mp-lyric-line.active.glow {
-  text-shadow: 0 0 26px var(--lyrics-glow-color, rgba(255, 255, 255, 0.55));
+  text-shadow: 0 0 24px var(--lyrics-glow-color, rgba(255, 255, 255, 0.42));
+}
+
+/* 底部通栏进度条 + 三段式播控栏 */
+.mp-lyrics-dock {
+  position: relative;
+  z-index: 4;
+  flex-shrink: 0;
+  background: linear-gradient(180deg, rgba(10, 12, 18, 0.18), rgba(8, 10, 16, 0.72));
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
 }
 
 .mp-lyrics-progress {
   position: relative;
-  z-index: 3;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 24px 18px;
-  background: linear-gradient(0deg, rgba(0, 0, 0, 0.55), transparent);
-  flex-shrink: 0;
+  padding: 0;
+  margin-top: -8px;
 }
 
-.mp-lyrics-progress .mp-progress {
+.mp-seek-wrap--full {
+  height: 16px;
+}
+
+.mp-seek-wrap--full .mp-progress {
+  height: 3px;
+  border-radius: 0;
   background:
     linear-gradient(90deg, var(--accent), var(--mp-accent-2)) 0 0 / var(--range-val, 0%) 100% no-repeat,
     rgba(255, 255, 255, 0.16);
 }
 
-.mp-lyrics-progress .mp-time { color: rgba(255, 255, 255, 0.65); }
+.mp-seek-wrap--full:hover .mp-progress,
+.mp-seek-wrap--full:focus-within .mp-progress {
+  height: 7px;
+}
 
 .mp-lyrics-progress .mp-range::-webkit-slider-thumb {
   background: #fff;
   border-color: transparent;
 }
 
+.mp-lyrics-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+  padding: 6px 24px 16px;
+}
+
+.mp-lyrics-dock-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.mp-lyrics-dock-track {
+  min-width: 0;
+  max-width: 220px;
+}
+
+.mp-lyrics-dock-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mp-lyrics-dock-artist {
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.58);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mp-lyrics-time-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.mp-lyrics-time-group .mp-time {
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 11.5px;
+  min-width: auto;
+}
+
+.mp-lyrics-time-sep {
+  color: rgba(255, 255, 255, 0.32);
+  font-size: 11px;
+}
+
+.mp-lyrics-dock-center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+
+.mp-lyrics-play-btn {
+  width: 44px;
+  height: 44px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+  font-size: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  transition: transform 0.15s ease, background 0.18s ease, box-shadow 0.18s ease;
+}
+
+.mp-lyrics-play-btn:hover {
+  background: rgba(255, 255, 255, 0.26);
+  transform: scale(1.06);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.32);
+}
+
+.mp-lyrics-play-btn:active {
+  transform: scale(0.96);
+}
+
+.mp-lyrics-dock-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.mp-lyrics-badge {
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.mp-lyrics-controls .mp-icon-btn {
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.mp-lyrics-controls .mp-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+
+.mp-lyrics-controls .mp-volume-bar {
+  background:
+    linear-gradient(90deg, var(--accent), var(--mp-accent-2)) 0 0 / var(--range-val, 100%) 100% no-repeat,
+    rgba(255, 255, 255, 0.22);
+}
+
+/* 窄屏与移动端单栏适配 */
+@media (max-width: 820px) {
+  .mp-lyrics-stage {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 14px;
+    padding: 4px 18px 10px;
+  }
+  .mp-lyrics-disc-outer {
+    width: 176px;
+    height: 176px;
+    padding: 10px;
+  }
+  .mp-lyrics-header {
+    text-align: center;
+    padding-bottom: 8px;
+  }
+  .mp-lyrics-content {
+    text-align: center;
+    padding: 24px 8px 48px;
+  }
+  .mp-lyrics-controls {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    padding: 6px 16px 14px;
+  }
+  .mp-lyrics-dock-left {
+    justify-content: space-between;
+  }
+  .mp-lyrics-dock-right {
+    display: none;
+  }
+}
+
 /* ============================================================
-   全屏
+   视频全屏（同步升级通栏交互进度条与磨砂播控栏）
    ============================================================ */
 .mp-stage.fs-on {
   position: fixed;
@@ -1493,8 +1965,40 @@ img.mp-thumb-pending { opacity: 0.45; transition: opacity .3s; }
   left: 0;
   right: 0;
   bottom: 0;
-  background: linear-gradient(180deg, transparent, rgba(0, 0, 0, 0.86));
+  height: 82px;
+  padding: 14px 24px 10px;
+  background: linear-gradient(180deg, transparent 0%, rgba(6, 8, 13, 0.55) 28%, rgba(6, 8, 13, 0.90) 100%);
   border-top: none;
+}
+
+.mp-stage.fs-on .mp-pb-center {
+  position: static;
+}
+
+/* 视频全屏时进度条提升到播控栏顶部全宽贴边，悬停平滑加粗并显示时间预览气泡 */
+.mp-stage.fs-on .mp-progress-row {
+  position: absolute;
+  top: 0;
+  left: 20px;
+  right: 20px;
+  max-width: none;
+  gap: 10px;
+}
+
+.mp-stage.fs-on .mp-seek-wrap {
+  height: 16px;
+}
+
+.mp-stage.fs-on .mp-seek-wrap .mp-progress {
+  height: 4px;
+  background:
+    linear-gradient(90deg, var(--accent), var(--mp-accent-2)) 0 0 / var(--range-val, 0%) 100% no-repeat,
+    rgba(255, 255, 255, 0.24);
+}
+
+.mp-stage.fs-on .mp-seek-wrap:hover .mp-progress,
+.mp-stage.fs-on .mp-seek-wrap:focus-within .mp-progress {
+  height: 8px;
 }
 
 .mp-stage.fs-on .mp-playerbar,
@@ -1505,16 +2009,17 @@ img.mp-thumb-pending { opacity: 0.45; transition: opacity .3s; }
 
 .mp-stage.fs-on .mp-playerbar .mp-icon-btn { color: rgba(255, 255, 255, 0.85); }
 .mp-stage.fs-on .mp-playerbar .mp-icon-btn:hover { background: rgba(255, 255, 255, 0.14); color: #fff; }
-.mp-stage.fs-on .mp-time { color: rgba(255, 255, 255, 0.7); }
-.mp-stage.fs-on .mp-progress {
-  background:
-    linear-gradient(90deg, var(--accent), var(--mp-accent-2)) 0 0 / var(--range-val, 0%) 100% no-repeat,
-    rgba(255, 255, 255, 0.2);
-}
+.mp-stage.fs-on .mp-time { color: rgba(255, 255, 255, 0.78); }
 .mp-stage.fs-on .mp-volume-bar {
   background:
     linear-gradient(90deg, var(--accent), var(--mp-accent-2)) 0 0 / var(--range-val, 100%) 100% no-repeat,
-    rgba(255, 255, 255, 0.2);
+    rgba(255, 255, 255, 0.22);
+}
+
+.mp-stage.fs-on #btn-queue,
+.mp-stage.fs-on #btn-eq,
+.mp-stage.fs-on #btn-wide {
+  display: none;
 }
 
 .mp-stage.controls-hidden { cursor: none; }

@@ -1,5 +1,5 @@
 '''
-Copyright 2026 flotiarenor
+Copyright 2026 Flotiarenor
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -14,26 +14,33 @@ See the License for the specific language governing permissions and
 limitations under the License.
 '''
 
+from __future__ import annotations
+
 import atexit
+import importlib.util
 import json
 import logging
 import os
+import platform
 import re
 import sys
 import threading
 import time
+from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import requests
-import webview
 
+from shell.backend import update_check
 from shell.backend.app_logging import setup_logging
 from shell.backend.auth import get_or_create_token, get_token_file
 from shell.backend.file_dialog import pick_path
 from shell.backend.file_server import create_app
 from shell.backend.json_cache import write_json
 from shell.backend.media_catalog import list_subdirectories
+from shell.backend.native_kernel import shutdown_kernel
 from shell.backend.paths import (
     USER_DATA_DIR_ENV,
     get_config_dir,
@@ -57,6 +64,27 @@ from shell.backend.window_state import (
 from shell.backend.window_state import (
     toggle_fullscreen as toggle_window_fullscreen,
 )
+
+if TYPE_CHECKING:
+    import webview as _webview_module
+
+
+class _LazyWebView:
+    """按需导入桌面窗口库；Android 的 --web-only 入口不能加载 pywebview。"""
+    def __init__(self) -> None:
+        self._module: Any = None
+
+    def _load(self) -> Any:
+        if self._module is None:
+            import webview as module
+            self._module = module
+        return self._module
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._load(), name)
+
+
+webview: Any = _LazyWebView()
 
 log = logging.getLogger(__name__)
 
@@ -218,9 +246,9 @@ def _retire_legacy_config(path: Path) -> None:
         try:
             path.rename(target)
         except OSError as error:
-            log.warning(f"[OmniBox] 旧配置已迁移，但改名失败（可手动删除 {path}）: {error}")
+            log.warning(f"[Cubby] 旧配置已迁移，但改名失败（可手动删除 {path}）: {error}")
             return
-        log.info(f"[OmniBox] 旧配置已改名保留: {target}")
+        log.info(f"[Cubby] 旧配置已改名保留: {target}")
         return
 
 
@@ -260,7 +288,7 @@ def _coerce_host_list(value: object) -> list[str]:
     elif isinstance(value, (list, tuple)):
         items = list(value)
     else:
-        log.warning(f"[OmniBox] server.trusted_hosts 不是列表，已忽略: {value!r}")
+        log.warning(f"[Cubby] server.trusted_hosts 不是列表，已忽略: {value!r}")
         return []
     return [str(item).strip() for item in items if str(item).strip()]
 
@@ -280,7 +308,7 @@ def _normalize_config(config: dict) -> dict:
     server = config.get('server')
     if not isinstance(server, dict):
         if server is not None:
-            log.error("[OmniBox] 配置项 server 格式错误，已重置为默认值")
+            log.error("[Cubby] 配置项 server 格式错误，已重置为默认值")
         server = {}
     config['server'] = server
 
@@ -289,12 +317,12 @@ def _normalize_config(config: dict) -> dict:
         if isinstance(host, str) and host.strip():
             server['host'] = host.strip()
         else:
-            log.warning(f"[OmniBox] server.host 无效，已使用默认值: {host!r}")
+            log.warning(f"[Cubby] server.host 无效，已使用默认值: {host!r}")
             server['host'] = defaults['server']['host']
     if 'port' in server:
         port = _coerce_port(server['port'])
         if port is None:
-            log.warning(f"[OmniBox] server.port 无效，已使用默认值: {server['port']!r}")
+            log.warning(f"[Cubby] server.port 无效，已使用默认值: {server['port']!r}")
             server['port'] = defaults['server']['port']
         else:
             server['port'] = port
@@ -306,7 +334,7 @@ def _normalize_config(config: dict) -> dict:
     directories = config.get('directories')
     if not isinstance(directories, dict):
         if directories is not None:
-            log.error("[OmniBox] 配置项 directories 格式错误，已重置为默认值")
+            log.error("[Cubby] 配置项 directories 格式错误，已重置为默认值")
         directories = {}
     config['directories'] = directories
     if 'data_root' in directories:
@@ -314,7 +342,7 @@ def _normalize_config(config: dict) -> dict:
         if isinstance(data_root, str) and data_root.strip():
             directories['data_root'] = data_root.strip()
         else:
-            log.warning(f"[OmniBox] directories.data_root 无效，已使用默认值: {data_root!r}")
+            log.warning(f"[Cubby] directories.data_root 无效，已使用默认值: {data_root!r}")
             directories['data_root'] = defaults['directories']['data_root']
     for key, value in defaults['directories'].items():
         directories.setdefault(key, value)
@@ -333,13 +361,13 @@ def _migrate_legacy_config(cfg_path: Path) -> tuple[bool, dict | None]:
             continue
         legacy = _read_legacy_config(old_path)
         if legacy is None:
-            log.error(f"[OmniBox] 旧版配置无法解析，本次使用默认值（旧文件保留，下次启动再试）: {old_path}")
+            log.error(f"[Cubby] 旧版配置无法解析，本次使用默认值（旧文件保留，下次启动再试）: {old_path}")
             return True, None
         migrated = _normalize_config(legacy)
         if not write_json(cfg_path, migrated, create_parent=True):
-            log.error(f"[OmniBox] 旧配置迁移写入失败，本次沿用旧配置值: {cfg_path}")
+            log.error(f"[Cubby] 旧配置迁移写入失败，本次沿用旧配置值: {cfg_path}")
         else:
-            log.info(f"[OmniBox] 配置已迁移: {old_path} → {cfg_path}")
+            log.info(f"[Cubby] 配置已迁移: {old_path} → {cfg_path}")
             _retire_legacy_config(old_path)
         return True, migrated
     return False, None
@@ -353,7 +381,7 @@ def load_config() -> dict:
         config = _read_config_file(cfg_path)
         if config is None:
             # 文件在但读不出来：不覆写用户文件（可能只是改到一半），本次用默认值
-            log.error(f"[OmniBox] 配置文件无法解析，本次使用默认配置: {cfg_path}")
+            log.error(f"[Cubby] 配置文件无法解析，本次使用默认配置: {cfg_path}")
             config = deepcopy(DEFAULT_CONFIG)
     else:
         found, migrated = _migrate_legacy_config(cfg_path)
@@ -363,9 +391,9 @@ def load_config() -> dict:
             config = deepcopy(DEFAULT_CONFIG)
             # 发现旧文件却读不出来时不落盘：留给下次启动重试（原因已在上面记过）
             if not found and not write_json(cfg_path, config, create_parent=True):
-                log.error(f"[OmniBox] 默认配置写入失败: {cfg_path}")
+                log.error(f"[Cubby] 默认配置写入失败: {cfg_path}")
             elif not found:
-                log.info(f"[OmniBox] 创建默认配置: {cfg_path}")
+                log.info(f"[Cubby] 创建默认配置: {cfg_path}")
 
     config = _normalize_config(config)
     # 相对路径 data_root 统一锚定到用户数据目录
@@ -432,7 +460,7 @@ def _commit_last_route():
     try:
         ShellPrefs(str(get_config_dir())).commit_last_route()
     except Exception as e:
-        log.error(f"[OmniBox] 提交上次页面失败: {e}")
+        log.error(f"[Cubby] 提交上次页面失败: {e}")
 
 
 def _unload_plugins(manager):
@@ -444,7 +472,7 @@ def _unload_plugins(manager):
     try:
         manager.unload_all()
     except Exception as e:
-        log.error(f"[OmniBox] 卸载插件时出错: {e}")
+        log.error(f"[Cubby] 卸载插件时出错: {e}")
 
 
 def _toggle_fullscreen():
@@ -465,8 +493,53 @@ def _resolve_port(config) -> int:
     try:
         return int(override)
     except ValueError:
-        log.warning(f"[OmniBox] --port 不是整数，按配置端口 {port} 启动: {override!r}")
+        log.warning(f"[Cubby] --port 不是整数，按配置端口 {port} 启动: {override!r}")
         return port
+
+
+#: 品牌图标的源文件（多尺寸 ICO）：Windows 的 winforms/WebView2 只认 ICO，直接用它
+_BRAND_ICON_RELATIVE = Path('res') / 'brand' / 'cubby-blue.ico'
+#: Linux（GTK/gdk-pixbuf）直接使用仓库现有的 256px PNG，不再运行时转码或写用户配置目录
+_LINUX_ICON_RELATIVE = Path('res') / 'brand' / 'png' / 'cubby-blue-256.png'
+
+
+def _brand_icon_source_path() -> Path:
+    """`res/brand/cubby-blue.ico` 的绝对路径；冻结形态在 `_MEIPASS` 下与仓库同构。"""
+    root = Path(getattr(sys, '_MEIPASS', '')) if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
+    return root / _BRAND_ICON_RELATIVE
+
+
+def _brand_png_source_path() -> Path:
+    """`res/brand/png/cubby-blue-256.png` 的绝对路径（与 ICO 最大帧字节相同的静态品牌图）。"""
+    root = Path(getattr(sys, '_MEIPASS', '')) if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
+    return root / _LINUX_ICON_RELATIVE
+
+
+def _window_icon_path(platform_name: str | None = None) -> str | None:
+    """窗口图标路径：Windows / macOS 沿用 ICO，Linux（GTK）直接用现有静态 PNG。
+
+    为什么必须显式传图标：不传时 winforms 后端用 `ExtractIconW` 从 `sys.executable`
+    取图标 —— 打包后那是 Cubby.exe（构建期已带图标），开发态却是 python.exe，窗口
+    会顶着 Python 的图标。Windows 上仍必须是 ICO：winforms 用
+    `System.Drawing.Icon(path)` 读取，该类型只认 ICO。
+
+    `--web-only` 不建窗，这条路径不会被调用。平台名可注入，因此 Windows 上也能
+    单测 Linux 分支（PNG 查找、缺失告警都不依赖显示器）。缺 PNG 时只告警返回 None，
+    窗口仍能正常打开；Linux 路径不写用户配置目录。
+    """
+    source = _brand_icon_source_path()
+    name = platform.system() if platform_name is None else platform_name
+    if name in ('Linux', 'OpenBSD'):
+        png = _brand_png_source_path()
+        try:
+            usable = png.is_file() and png.stat().st_size > 0
+        except OSError:
+            usable = False
+        if not usable:
+            log.warning(f'[Cubby] Linux 窗口图标缺失，本次不设窗口图标: {png}')
+            return None
+        return str(png)
+    return str(source)
 
 
 def _webview_storage_dir() -> str:
@@ -489,31 +562,310 @@ def _webview_storage_dir() -> str:
         probe.write_text('', encoding='utf-8')
         probe.unlink()
     except OSError as e:
-        log.warning(f'[OmniBox] WebView2 缓存目录不可用（{target}: {e}），'
+        log.warning(f'[Cubby] WebView2 缓存目录不可用（{target}: {e}），'
                     f'本次启动不启用持久缓存')
         return ''
-    log.info(f'[OmniBox] WebView2 缓存目录: {target}')
+    log.info(f'[Cubby] WebView2 缓存目录: {target}')
     return str(target)
 
 
-def _run_app(config, manager):
-    """启动应用（Web-only 或桌面窗口），阻塞到用户退出。"""
-    # Web-only 模式：不启动 PyWebView 桌面窗口，只运行 Flask 服务。
-    # 适用于通过 nginx/SSH 隧道在浏览器中访问 OmniBox UI。
-    if '--web-only' in sys.argv:
-        app = create_app(config, manager)
-        host = config['server']['host']
-        port = _resolve_port(config)
-        log.info(f"[OmniBox] Web-only 模式启动: http://{host}:{port}")
+# ============================================================
+# 桌面窗口后端探测与 --web-only 降级
+# ============================================================
+# 为什么要在建窗前主动探测：pywebview 在 Windows 缺 WebView2 Runtime 时会**静默**
+# 退回 mshtml（IE 内核），窗口能开、界面却错乱；在 Linux 缺 GTK/WebKitGTK 时则在
+# import 阶段抛异常，用户只看到一段 traceback。探测一次、把"缺什么、怎么装"写进
+# 日志、自动退回浏览器访问，比让人对着 traceback 猜依赖可行。
+
+#: WebView2 Runtime 在 EdgeUpdate 客户端里的产品 GUID（Evergreen 发行版）
+_WEBVIEW2_CLIENT_GUID = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+
+#: WebView2 版本的注册表落点。64 位系统上 32 位产品写在 WOW6432Node 下，64 位安装
+#: 也可能直接写在 SOFTWARE 下；两处都要查，HKCU（按用户安装）与 HKLM 都要查。
+_WEBVIEW2_REGISTRY_PATHS = (
+    rf'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{_WEBVIEW2_CLIENT_GUID}',
+    rf'SOFTWARE\Microsoft\EdgeUpdate\Clients\{_WEBVIEW2_CLIENT_GUID}',
+)
+
+#: WebView2 Runtime 的官方下载页（安装提示里给这个，而不是任何镜像）
+_WEBVIEW2_DOWNLOAD_URL = 'https://developer.microsoft.com/microsoft-edge/webview2/'
+
+#: 冒烟钩子：正整数时，窗口建好后 N 毫秒自动关窗。CI 用它把"窗口真的能建起来"
+#: 变成一个可自动判定的退出码，而不是靠人盯着看。
+WINDOW_SMOKE_ENV = 'CUBBY_WINDOW_SMOKE_MS'
+
+#: 后端探测通过、日志里报的后端名。真名以 pywebview 的 renderer 为准，这里只是
+#: GUI 循环还没起来时的推断值。
+_WINDOW_BACKEND_NAMES = {
+    'Windows': 'edgechromium',
+    'Linux': 'gtk',
+    'OpenBSD': 'gtk',
+    'Darwin': 'cocoa',
+}
+
+
+def _linux_window_backend_probe() -> tuple[bool, str]:
+    """Linux：gi（PyGObject）在、且 WebKit2 4.1/4.0 的类型库能加载，才算可用。
+
+    pywebview 的 gtk 后端同时需要 Gtk 3.0 与 WebKit2（4.1 优先、4.0 兜底）。这里只
+    判最常缺的两样：gi 本身、WebKit2 typelib —— 缺任一个，建窗都会在 import 阶段
+    抛异常。先 `find_spec` 再 import，是为了把"根本没装 PyGObject"和"装了但导入失败"
+    区分成两条可读原因。
+    """
+    if importlib.util.find_spec('gi') is None:
+        return False, '缺少 PyGObject（gi 模块）'
+    try:
+        gi = importlib.import_module('gi')
+    except ImportError as error:
+        return False, f'无法导入 gi: {error}'
+
+    for version in ('4.1', '4.0'):
         try:
-            # threaded=True：单线程下大文件媒体流会阻塞所有请求（无法跳转/元数据读取/API），
-            # 流媒体（Range 请求）与后台扫描任务都需要并发处理。
-            app.run(host=host, port=port, debug=False, use_reloader=False, threaded=True)
-        finally:
-            # 浏览器访问模式没有"关窗"事件：调用方停掉这个服务（Ctrl+C）就是安全退出。
-            # 放在 `finally` 是因为 `app.run()` 在收到停止信号时是抛异常退出的 ——
-            # 这一条与桌面模式的取舍不同，理由见 `_commit_last_route` 的说明。
-            _commit_last_route()
+            gi.require_version('WebKit2', version)
+        except ValueError:
+            continue
+        break
+    else:
+        return False, '缺少 WebKit2 4.1/4.0 的 GObject 类型库（webkit2gtk）'
+
+    try:
+        from gi.repository import WebKit2  # noqa: F401  # type: ignore  # 只验证类型库能加载
+    except (ImportError, ValueError) as error:
+        return False, f'无法加载 WebKit2 类型库: {error}'
+    return True, ''
+
+
+def _webview2_registry_version() -> str:
+    """从 EdgeUpdate 客户端注册表读 WebView2 Runtime 版本；读不到返回空串。
+
+    `ImportError` 是正常分支：这段代码在非 Windows 上也会被直接调用（用例验证分支），
+    而 `winreg` 只有 Windows 才有。
+    """
+    try:
+        winreg = importlib.import_module('winreg')
+    except ImportError:
+        return ''
+    for root_name in ('HKEY_CURRENT_USER', 'HKEY_LOCAL_MACHINE'):
+        root = getattr(winreg, root_name)
+        for path in _WEBVIEW2_REGISTRY_PATHS:
+            try:
+                with winreg.OpenKey(root, path) as key:
+                    version, _ = winreg.QueryValueEx(key, 'pv')
+            except OSError:
+                continue
+            text = str(version).strip()
+            if text:
+                return text
+    return ''
+
+
+def _webview2_install_roots() -> list[str]:
+    """WebView2 安装根目录候选：32 位程序目录优先，再 64 位（运行时可能在任一）。"""
+    roots = []
+    for name in ('ProgramFiles(x86)', 'ProgramFiles'):
+        value = os.environ.get(name)
+        if value:
+            roots.append(value)
+    return roots
+
+
+def _webview2_browser_executable() -> Path | None:
+    """注册表读不到时的兜底：找 `<root>\\Microsoft\\EdgeWebView\\Application\\*\\msedgewebview2.exe`。"""
+    for root in _webview2_install_roots():
+        application = Path(root) / 'Microsoft' / 'EdgeWebView' / 'Application'
+        try:
+            candidates = sorted(application.glob('*/msedgewebview2.exe'))
+        except OSError:
+            continue
+        for candidate in candidates:
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def _windows_window_backend_probe() -> tuple[bool, str]:
+    """Windows：装了 WebView2 Runtime 才算可用。
+
+    不能等建窗失败再报错 —— 没有运行时时 pywebview 会悄悄退回 mshtml，窗口照开，
+    界面却是 IE 内核渲染的坏样子。注册表是权威来源，安装目录是"注册表被清理过但
+    文件还在"时的兜底。
+    """
+    if _webview2_registry_version():
+        return True, ''
+    if _webview2_browser_executable() is not None:
+        return True, ''
+    return False, ('未检测到 WebView2 Runtime（缺少它时 pywebview 会退回 mshtml/IE，'
+                   '界面无法正常显示）')
+
+
+def _probe_window_backend(platform_name: str | None = None) -> tuple[bool, str]:
+    """探测桌面窗口后端是否可用，返回 `(是否可用, 不可用原因)`。
+
+    平台判定与各平台探测实现分开、平台名可传入，因此 Windows 上也能单测 Linux 分支。
+    其余平台（含 macOS）按可用处理：那里没有"静默退回旧内核"的问题，真缺依赖时
+    pywebview 自己会报错，不需要预判。
+    """
+    name = platform.system() if platform_name is None else platform_name
+    if name in ('Linux', 'OpenBSD'):
+        return _linux_window_backend_probe()
+    if name == 'Windows':
+        return _windows_window_backend_probe()
+    return True, ''
+
+
+def _resolve_window_route(web_only: bool, probe: tuple[bool, str]) -> tuple[bool, str]:
+    """纯决策：返回 `(是否走 web-only, 降级原因)`。
+
+    显式 `--web-only` 是用户的选择、不是降级，原因留空；窗口后端可用时同理。
+    只有"没要 web-only、后端又不可用"才产生降级原因。
+    """
+    if web_only:
+        return True, ''
+    available, reason = probe
+    if available:
+        return False, ''
+    return True, reason
+
+
+def _resolve_startup_route() -> tuple[bool, str]:
+    """按命令行决定本次启动路线；显式 `--web-only` 时不做平台探测。"""
+    if '--web-only' in sys.argv:
+        return True, ''
+    return _resolve_window_route(False, _probe_window_backend())
+
+
+def _log_window_backend_install_hint(platform_name: str) -> None:
+    """把"缺什么、执行哪条命令"直接写进日志：用户看的是日志，不是文档。"""
+    if platform_name in ('Linux', 'OpenBSD'):
+        log.warning('[Cubby] 安装桌面窗口依赖: Debian/Ubuntu 执行 '
+                    '`sudo apt install gir1.2-gtk-3.0 gir1.2-webkit2-4.1 libgirepository-2.0-0`；Fedora 执行 '
+                    '`sudo dnf install gtk3 webkit2gtk4.1`；Arch 执行 '
+                    '`sudo pacman -S webkit2gtk-4.1`')
+        return
+    if platform_name == 'Windows':
+        log.warning(f'[Cubby] 安装 WebView2 Runtime: {_WEBVIEW2_DOWNLOAD_URL}')
+
+
+def _window_backend_label(platform_name: str) -> str:
+    """日志里的后端名：pywebview 已初始化过就取它的 renderer，否则按平台推断。"""
+    renderer = getattr(webview, 'renderer', None)
+    if isinstance(renderer, str) and renderer:
+        return renderer
+    return _WINDOW_BACKEND_NAMES.get(platform_name, platform_name.lower())
+
+
+def _window_smoke_delay_ms() -> int | None:
+    """解析 `CUBBY_WINDOW_SMOKE_MS`：未设置返回 None，非正整数记日志后返回 None。"""
+    raw = os.environ.get(WINDOW_SMOKE_ENV, '').strip()
+    if not raw:
+        return None
+    try:
+        delay_ms = int(raw)
+    except ValueError:
+        log.warning(f'[Cubby] {WINDOW_SMOKE_ENV} 不是整数，忽略: {raw!r}')
+        return None
+    if delay_ms <= 0:
+        log.warning(f'[Cubby] {WINDOW_SMOKE_ENV} 必须是正整数，忽略: {raw!r}')
+        return None
+    return delay_ms
+
+
+#: 冒烟钩子等窗口显示的秒数：超时说明窗口根本没起来（GTK 建窗异常会被 pywebview
+#: 吞掉），此时必须让 CI 快速失败，而不是让整条流水线挂到超时
+WINDOW_SHOW_TIMEOUT_SECONDS = 10
+
+
+def _exit_process(code: int) -> None:
+    """立即结束整个进程，不走解释器收尾（`atexit` 与插件卸载都不会执行）。
+
+    为什么必须这么退：冒烟钩子跑在 `webview.start(func=...)` 起的工作线程里，而 GUI
+    循环阻塞着主线程。工作线程里 `raise` / `sys.exit()` 只结束这个线程，GUI 循环照旧
+    挂着，CI 只能等超时 —— `os._exit` 是唯一能立刻把整个进程（含 GUI 线程）结束掉
+    的方式。冒烟是 CI 的一次性进程，图标缓存这类收尾本来也不需要。
+    """
+    os._exit(code)
+
+
+def _window_smoke_closer(window: _webview_module.Window | None, delay_ms: int) -> Callable[[], None]:
+    """构造 `webview.start(func=...)` 的冒烟回调：窗口显示后延迟 N 毫秒关窗。
+
+    先等 shown 事件再计时：pywebview 的窗口对象要等 GUI 层把它建出来才有效，启动
+    回调与建窗之间存在这一段竞态，过早 destroy 是空操作。`window` 允许为 None：
+    `webview.create_window` 在窗口初始化失败时会返回 None。
+
+    窗口在 `WINDOW_SHOW_TIMEOUT_SECONDS` 秒内没显示（例如 GTK 建窗抛错被 pywebview
+    吞掉）时记错误并以非 0 退出：此时 destroy 是空操作，继续等下去只会把 CI 拖到
+    超时，早失败才能留下可读原因。
+    """
+    def close_after_delay() -> None:
+        if window is None:
+            log.error('[Cubby] 桌面窗口未能创建（create_window 返回空）')
+            _exit_process(1)
+            return
+        try:
+            shown = window.events.shown.wait(WINDOW_SHOW_TIMEOUT_SECONDS)
+        except Exception as error:
+            log.debug(f'[Cubby] 冒烟钩子等待窗口显示失败: {error}')
+            shown = False
+        if not shown:
+            log.error(f'[Cubby] 桌面窗口未能在 {WINDOW_SHOW_TIMEOUT_SECONDS} 秒内显示')
+            _exit_process(1)
+            return
+
+        # 先绑成不可选的局部名字：pyright 不会把外层的 None 收窄带进嵌套函数。
+        target = window
+
+        def destroy_window() -> None:
+            try:
+                target.destroy()
+            except Exception as error:
+                log.debug(f'[Cubby] 冒烟钩子关闭窗口失败: {error}')
+
+        timer = threading.Timer(delay_ms / 1000, destroy_window)
+        timer.daemon = True
+        timer.start()
+        log.info(f'[Cubby] 冒烟钩子: {delay_ms} ms 后关闭桌面窗口')
+
+    return close_after_delay
+
+
+def _run_web_only(config, manager, host: str, port: int) -> None:
+    """只起 HTTP 服务：显式 `--web-only` 与"窗口后端不可用"的降级共用这一份实现。
+
+    降级后必须与显式 web-only 完全一样可用（浏览器打开同一个地址），差异只在日志
+    里那条"已退回"的说明。
+    """
+    app = create_app(config, manager)
+    log.info(f"[Cubby] Web-only 模式启动: http://{host}:{port}")
+    try:
+        # threaded=True：单线程下大文件媒体流会阻塞所有请求（无法跳转/元数据读取/API），
+        # 流媒体（Range 请求）与后台扫描任务都需要并发处理。
+        app.run(host=host, port=port, debug=False, use_reloader=False, threaded=True)
+    finally:
+        # 浏览器访问模式没有"关窗"事件：调用方停掉这个服务（Ctrl+C）就是安全退出。
+        # 放在 `finally` 是因为 `app.run()` 在收到停止信号时是抛异常退出的 ——
+        # 这一条与桌面模式的取舍不同，理由见 `_commit_last_route` 的说明。
+        _commit_last_route()
+
+
+def _run_app(config, manager, web_only: bool | None = None, fallback_reason: str = ''):
+    """启动应用（Web-only 或桌面窗口），阻塞到用户退出。
+
+    `web_only` / `fallback_reason` 由 `main()` 用 `_resolve_startup_route()` 算好传进来；
+    为 None 时按 `--web-only` 自行判定（保持既有调用方式，也让单测可以直接调本函数
+    而不触发平台探测）。
+    """
+    if web_only is None:
+        web_only = '--web-only' in sys.argv
+    host, port = config['server']['host'], _resolve_port(config)
+    # Web-only 模式：不启动 PyWebView 桌面窗口，只运行 Flask 服务。
+    # 适用于通过 nginx/SSH 隧道在浏览器中访问 Cubby UI，也用于窗口后端不可用时的降级。
+    if web_only:
+        if fallback_reason:
+            log.warning(f"[Cubby] 桌面窗口不可用: {fallback_reason}；"
+                        f"已退回 --web-only: http://{host}:{port}")
+            _log_window_backend_install_hint(platform.system())
+        _run_web_only(config, manager, host, port)
         return
 
     class ShellAPI:
@@ -561,6 +913,8 @@ def _run_app(config, manager):
         'system_set_shell_prefs': shell_prefs.apply_patch,
     }
     shell_methods.update(manager.freshness_api_methods())
+    # 应用内检查更新：与 HTTP 通道同一张方法表（唯一来源 update_check.api_methods()）
+    shell_methods.update(update_check.api_methods())
     shell_methods.update(manager.get_api_methods())
     # 桌面模式**不**套 `guard_admin_methods`，理由必须写在代码里，否则下一个人会
     # 把它当成"漏了一处"补上、然后所有管理员端点在桌面模式全部拒绝：
@@ -575,7 +929,6 @@ def _run_app(config, manager):
     for method_name, method_fn in shell_methods.items():
         setattr(api, method_name, method_fn)
 
-    host, port = config['server']['host'], _resolve_port(config)
     _run_desktop_window(config, manager, api, host, port)
 
 
@@ -590,15 +943,23 @@ def _run_desktop_window(config, manager, api, host, port):
     # threaded=True：媒体流/Range 请求与后台扫描任务需要并发，见 --web-only 分支注释
     threading.Thread(target=lambda: app.run(host=host, port=port, debug=False, use_reloader=False, threaded=True), daemon=True).start()
     if not wait_for_server(host, port):
-        log.warning("[OmniBox] Flask 启动超时")
+        log.warning("[Cubby] Flask 启动超时")
         return
 
-    webview.create_window('OmniBox', f'http://{host}:{port}', js_api=api, width=1400, height=900, text_select=True)
+    log.info(f"[Cubby] 窗口后端: {_window_backend_label(platform.system())}")
+    window = webview.create_window('格子铺', f'http://{host}:{port}', js_api=api, width=1400, height=900, text_select=True)
     # 窗口已建：此后 system_*_window_fullscreen 才有对象可操作（--web-only 不会走到这里，
     # 那条通道因此继续给出"没有桌面窗口"的明确拒绝）
     register_desktop_window()
-    webview.start(debug=not getattr(sys, 'frozen', False), http_server=True,
-                  private_mode=False, storage_path=str(_webview_storage_dir()))
+    log.info("[Cubby] 桌面窗口已创建")
+    # CI 冒烟钩子：CUBBY_WINDOW_SMOKE_MS 为正整数时，窗口显示后自动关窗。
+    # 回调交给 webview.start(func=...) 在 GUI 循环起来之后执行，未设置时为 None，
+    # 与原有行为完全一致（pywebview 对 func=None 就是什么都不做）。
+    smoke_ms = _window_smoke_delay_ms()
+    on_window_started = _window_smoke_closer(window, smoke_ms) if smoke_ms is not None else None
+    webview.start(on_window_started, debug=not getattr(sys, 'frozen', False), http_server=True,
+                  private_mode=False, storage_path=str(_webview_storage_dir()),
+                  icon=_window_icon_path())
     # 这一行必须留在 `webview.start()` **之后**：它返回即"用户正常关窗退出"。
     # 异常展开（启动失败 / 崩溃）会跳过这里，进程被强杀同样不会执行 —— 「上次离开的
     # 页面」只记安全退出的值，正是要靠这个位置来保证。浏览器与
@@ -620,11 +981,11 @@ def main():
     # 级别取集中设置页保存过的那一档（未设置/非法时回退 INFO）。
     log_file = setup_logging(get_config_dir(), level=stored_log_level(str(get_config_dir())))
     if log_file:
-        log.info(f"[OmniBox] 日志文件: {log_file}")
+        log.info(f"[Cubby] 日志文件: {log_file}")
 
     config = load_config()
     # 数据根覆盖：不传时行为不变；传相对路径仍锚定到本实例的用户数据目录
-    # （resolve_data_root 的既有语义），因此夹具可以只给一个空的 OMNIBOX_HOME。
+    # （resolve_data_root 的既有语义），因此夹具可以只给一个空的 CUBBY_HOME。
     data_root_override = _argv_value('--data-root')
     if data_root_override:
         config['directories']['data_root'] = str(resolve_data_root(data_root_override))
@@ -636,9 +997,9 @@ def main():
     config['debug']['status_debug'] = '--status-debug' in sys.argv
 
     # 数据路由（/api /file /thumbs）的访问令牌：首次启动生成并持久化。
-    # 浏览器页面会自动种下 Cookie；外部脚本可用 X-Omnibox-Token 头携带。
+    # 浏览器页面会自动种下 Cookie；外部脚本可用 X-Cubby-Token 头携带。
     get_or_create_token(get_config_dir())
-    log.info(f"[OmniBox] API 访问令牌: {get_token_file(get_config_dir())}"
+    log.info(f"[Cubby] API 访问令牌: {get_token_file(get_config_dir())}"
           f"（/api /file /thumbs 路由需携带，启动时若缺失将自动生成）")
 
     plugin_search_dirs = get_plugin_search_dirs()
@@ -647,20 +1008,28 @@ def main():
             plugin_dir.mkdir(parents=True, exist_ok=True)
         except OSError:
             pass
-    log.info(f"[OmniBox] 用户数据目录: {get_user_data_dir()}")
-    log.info(f"[OmniBox] 插件搜索目录: {', '.join(str(p) for p in plugin_search_dirs)}")
+    log.info(f"[Cubby] 用户数据目录: {get_user_data_dir()}")
+    log.info(f"[Cubby] 插件搜索目录: {', '.join(str(p) for p in plugin_search_dirs)}")
     manager = PluginManager([str(p) for p in plugin_search_dirs], config=config)
     # atexit 必须在 load_all() 之前注册：插件 on_load() 里抛 SystemExit /
     # KeyboardInterrupt（Ctrl+C 打断启动）会穿透 load_all，此时若还没注册钩子，
     # 已加载插件就永远不会收到 on_unload —— SQLite/WAL 句柄与后台线程全部泄漏。
+    # 内核关闭最先注册、最后执行（LIFO）：先落盘页面路由、再停插件、最后停内核；
+    # 只此一处幂等兜底，shutdown_kernel 内部不重复注册。
+    atexit.register(shutdown_kernel)
     atexit.register(_unload_plugins, manager)
     # 「上次离开的页面」的退出兜底（浏览器访问与 --web-only 没有关窗事件）
     atexit.register(_commit_last_route)
     manager.load_all()
+    # 启动路线在这里定：显式 --web-only 不动，否则先探测窗口后端，不可用就降级。
+    # 探测不放进 `_run_app` 里，是因为那两段启动路径（`_run_app` 的桌面分支、
+    # `_run_desktop_window`）已经被既有用例直接调用做替身测试；把探测放在入口，
+    # 单测替换掉建窗逻辑时不会被本机的窗口依赖左右。
+    web_only, fallback_reason = _resolve_startup_route()
     # 退出时必须回调 on_unload（关 SQLite/WAL、停插件线程、落盘最后一次状态）：
     # atexit 兜底 + finally 覆盖所有退出路径（正常关窗、Ctrl+C、异常）。
     try:
-        _run_app(config, manager)
+        _run_app(config, manager, web_only=web_only, fallback_reason=fallback_reason)
     finally:
         _unload_plugins(manager)
 

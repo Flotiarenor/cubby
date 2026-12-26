@@ -3,9 +3,10 @@
 ## 定位与形态
 
 - 职责：经本机 `ncm-cli` 命令行取网易云在线音乐数据（搜索、每日推荐、歌单、红心歌曲、歌词、播放地址），把五个入口注册进宿主 `media-player` 的侧栏，音频播放与歌词渲染由宿主承担。
-- 形态：内嵌 Companion 插件，宿主是 `media-player`；入口来自后端 `get_extensions` 返回条目的 `view` 字段。宿主 manifest 的 `frontend.chrome.extensions` 让壳的 `PluginExtensions.vue` 拉取这五个条目并渲染到宿主侧栏，点击后壳向宿主内容页发 `omnibox:view`（`ncm-*`），由宿主内容页渲染对应视图。本插件没有 `frontend.chrome`，也不提供 `native` 面板；`frontend/index.html` 只在本插件被直接打开时使用。
+- 形态：内嵌 Companion 插件，宿主是 `media-player`；入口来自后端 `get_extensions` 返回条目的 `view` 字段。宿主 manifest 的 `frontend.chrome.extensions` 让壳的 `PluginExtensions.vue` 拉取这五个条目并渲染到宿主侧栏，点击后壳向宿主内容页发 `cubby:view`（`ncm-*`），由宿主内容页渲染对应视图。本插件没有 `frontend.chrome`，也不提供 `native` 面板；`frontend/index.html` 只在本插件被直接打开时使用。
 - 本插件不是宿主：`get_extensions` 返回条目的 `host` 全部指向 `media-player`，本插件不承载其他插件的条目。
 - `manifest.json` 的 `hidden` 为 `true`，壳的 `get_frontend_manifests` 把 hidden 插件排除出前端清单，因此 `frontend/index.html` 只在直接打开时渲染；界面上的五个网易云视图由宿主按 `view` 原生渲染。
+- `manifest.json` 关键字段：`name` = `netease-music`；`backend.entry` = `backend/main.py`；`backend.class` = `NeteaseMusicPlugin`；`frontend.entry` = `frontend/index.html`；`frontend.route` = `/netease-music`；`keepAlive` 未声明；`permissions` 未声明；`dependencies` = `["media-player"]`；`icon` = `icon:music`；`hidden` = `true`。
 
 ## 文件地图
 
@@ -23,7 +24,7 @@
 
 - `plugins/netease-music/frontend` 下没有样式文件：全部样式写在 `plugins/netease-music/frontend/index.html` 的 `<style>` 内；没有单独的依赖目录，也没有构建步骤。
 - 后端结构：入口只做装配（命令执行、输出解析、假 mpv、数据接口），四者之间不互相 import，依赖由入口按构造参数注入（分层门禁的 R2 / R3）。
-- 落盘产物：数据根与 `cache_dir` 下无产出（未覆写 `get_data_root`、`get_cache_dir`）；写入的是 `ncm-preference.json`（`_preference_file`，读写符号 `analyze_preference`、`_calculate_preference`）、`config.json`（`_ensure_player_mpv_config`，位于 `Path.home` 下的 `ncm-cli` 目录）、`mpv.sock`（`FakeMpv.socket_path`，由 `resolve_song_url` 经假 mpv 使用）、`omnibox-ncm-fake-mpv` 目录下的 `mpv.py`、`mpv.cmd`、`mpv`（`FakeMpv._ensure_fake_mpv`）、`ncm-captured-url.txt` 与 `ncm-fake-mpv.log`（`FakeMpv.captured_path` / `log_path` / `wait_url`）；`ncm-history.json`（`_history_file`）与 `ncm-schedule.json`（`_schedule_file`）只赋值，无读写符号。
+- 落盘产物：数据根与 `cache_dir` 下无产出（未覆写 `get_data_root`、`get_cache_dir`）；写入的是 `ncm-preference.json`（`_preference_file`，读写符号 `analyze_preference`、`_calculate_preference`）、`config.json`（`_ensure_player_mpv_config`，位于 `Path.home` 下的 `ncm-cli` 目录）、`mpv.sock`（`FakeMpv.socket_path`，由 `resolve_song_url` 经假 mpv 使用）、`cubby-ncm-fake-mpv` 目录下的 `mpv.py`、`mpv.cmd`、`mpv`（`FakeMpv._ensure_fake_mpv`）、`ncm-captured-url.txt` 与 `ncm-fake-mpv.log`（`FakeMpv.captured_path` / `log_path` / `wait_url`）；`ncm-history.json`（`_history_file`）与 `ncm-schedule.json`（`_schedule_file`）只赋值，无读写符号。
 
 ## 后端 API 契约
 
@@ -100,5 +101,5 @@
 - 共享前端组件：`Freshness`（`shell/frontend/public/shell/freshness.js`），`_mountFreshness` 传入 `plugin`、`container`、`unit`、`onChange`，随后调用 `Freshness.autoSync`；未使用 `FolderPicker`、`Splitter`、`createLightbox`、`createPagination`。
 - 跨插件接口：`parent.mediaPlayerApp`（定义在 `plugins/media-player/frontend/index.html`）、`media.core.setQueue`（`MediaPlayerCore.setQueue`，`plugins/media-player/frontend/js/player-core.js`）。
 - 共享后端基建：`PluginBase`、`load_sibling`（`shell/backend/plugin_utils.py`）、`FreshnessEngine` 的 `mode` 为 `remote` 分支（`shell/backend/freshness.py`），`invalidate` 指向 `clear_url_cache`。引擎正忙或异常时绕过引擎直接丢缓存的那条兜底路径由 `RemoteCache._stamp_freshness` 补写 `last_sync_at` / `last_verify_at`，否则状态里的 `fresh_until` 仍指向旧时刻。两份时间要分开看：「同步 / 校验」的 TTL 是整份远端数据的新鲜期，播放地址的 `URL_CACHE_TTL_SECONDS` 只决定单条外链何时重新解析。
-- 宿主集成：壳的 `PluginExtensions.vue` 用 `system_get_plugin_extensions('media-player', 'sidebar')` 取本插件的五条 `view` 条目并渲染入口；点击后壳发 `omnibox:view`（`ncm-daily` / `ncm-playlists` / `ncm-liked` / `ncm-my-playlists` / `ncm-login`），宿主内容页的 `openNeteaseView` 渲染对应视图。宿主前端按名调用 `register_api` 登记的方法，并把歌曲条目映射为 `ncm:` 前缀的媒体条目。旧宿主的 `renderExtensions` / `#mp-extensions` 容器不再使用。
+- 宿主集成：壳的 `PluginExtensions.vue` 用 `system_get_plugin_extensions('media-player', 'sidebar')` 取本插件的五条 `view` 条目并渲染入口；点击后壳发 `cubby:view`（`ncm-daily` / `ncm-playlists` / `ncm-liked` / `ncm-my-playlists` / `ncm-login`），宿主内容页的 `openNeteaseView` 渲染对应视图。宿主前端按名调用 `register_api` 登记的方法，并把歌曲条目映射为 `ncm:` 前缀的媒体条目。旧宿主的 `renderExtensions` / `#mp-extensions` 容器不再使用。
 - 前端样式、共享组件与统一刷新的完整约定见 `docs/plugin-ui-guide.md`。

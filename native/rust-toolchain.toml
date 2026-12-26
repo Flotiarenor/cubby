@@ -1,0 +1,5 @@
+[toolchain]
+# 与 native/README.md 记录的 rustc/cargo 版本一致；只固定 channel 与组件，
+# 目标平台由各 CI job 按需 `rustup target add`。
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]

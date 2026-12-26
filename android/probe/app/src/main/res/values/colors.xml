@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="cubby_toolbar">#FF18212E</color>
+    <color name="cubby_surface">#FF121821</color>
+    <color name="cubby_drawer">#FF1E2A3A</color>
+    <color name="cubby_accent">#FF3B82F6</color>
+    <color name="cubby_text">#FFF4F6FA</color>
+    <color name="cubby_text_muted">#FFAEB9C8</color>
+</resources>

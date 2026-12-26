@@ -1,5 +1,5 @@
 '''
-Copyright 2026 flotiarenor
+Copyright 2026 Flotiarenor
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -19,7 +19,7 @@ limitations under the License.
 为什么不放 localStorage：桌面窗口的 localStorage 在 WebView2 profile 的 LevelDB 里，
 日志一旦被强杀截断，Chromium 会在坏记录处停止回放，其后的全部写入在下次启动都读不到
 （表现为"设置存得进、重启就忘"，且没有任何报错）。壳偏好的读路径因此改为服务端注入
-（`file_server.serve_shell` 返回 index.html 时写 `window.__OMNIBOX_SHELL_STATE__`），
+（`file_server.serve_shell` 返回 index.html 时写 `window.__CUBBY_SHELL_STATE__`），
 写路径走 `system_set_shell_prefs`。
 
 校验分三层：
@@ -218,7 +218,7 @@ def _normalize_background(value: Any, current: Dict[str, Any]) -> Dict[str, Any]
 
 
 def _normalize_startup(value: Any, current: Dict[str, Any]) -> Dict[str, Any]:
-    """启动偏好：`page` / `route` / `fullscreen` 逐键校验。
+    """启动偏好：`page` / `route` / `fullscreen` / `openDrawerOnLaunch` 逐键校验。
 
     `route` 只校验形状：它指向的插件还在不在只有前端知道（语义级校验放在前端，
     非法目标在首屏回退到第一个插件）。
@@ -241,6 +241,9 @@ def _normalize_startup(value: Any, current: Dict[str, Any]) -> Dict[str, Any]:
         elif key == 'fullscreen':
             out['fullscreen'] = _bool_or(
                 bool(current.get('fullscreen')), item, 'startup.fullscreen')
+        elif key == 'openDrawerOnLaunch':
+            out['openDrawerOnLaunch'] = _bool_or(
+                bool(current.get('openDrawerOnLaunch')), item, 'startup.openDrawerOnLaunch')
         else:
             _log_bad(f'startup.{key}', item, '不是已知的启动偏好字段')
     return out
@@ -253,7 +256,7 @@ def default_prefs() -> Dict[str, Any]:
         'colors': {},
         'background': {'path': '', 'version': 0, 'fit': 'cover',
                        'posX': 50, 'posY': 50, 'zoom': 100, 'flipX': False, 'flipY': False},
-        'startup': {'page': 'last', 'route': '', 'fullscreen': False},
+        'startup': {'page': 'last', 'route': '', 'fullscreen': False, 'openDrawerOnLaunch': False},
         'last_route': '',
     }
 

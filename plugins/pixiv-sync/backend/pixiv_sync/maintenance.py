@@ -1,4 +1,4 @@
-"""「账号与维护」里的显式维护动作：刷新已下载记录、校验本地内容、停止校验。
+"""「操作」维护行里的显式维护动作：刷新已下载记录、校验本地内容、停止校验。
 
 为什么单列一个组件：这三个动作都是"用户主动触发的本地对账"，与同步任务是两条触发
 路径（同步任务绝不顺带做本地核对）。它们共用统一刷新引擎，但**不做下载**，也不碰
@@ -12,11 +12,12 @@ log = logging.getLogger(__name__)
 
 
 class Maintenance:
-    def __init__(self, records, library, runner, engine) -> None:
+    def __init__(self, records, library, runner, engine, other_busy=None) -> None:
         self._records = records
         self._library = library
         self._runner = runner
         self._engine = engine
+        self._other_busy = other_busy
 
     def refresh_downloaded(self) -> Dict:
         """刷新已下载记录（兼容入口，转发到统一刷新的「同步」）。
@@ -30,6 +31,8 @@ class Maintenance:
         """
         if self._runner.is_running():
             return {"ok": False, "error": "同步任务进行中，结束后再刷新记录"}
+        if self._other_busy and self._other_busy():
+            return {"ok": False, "error": "正在执行其他维护任务，结束后再刷新记录"}
         engine = self._engine()
         if engine is None:
             # 旧壳没有统一刷新基建：退回直接走盘，至少能把手动放入的作品并进来。
@@ -50,7 +53,7 @@ class Maintenance:
     def verify_downloaded(self) -> Dict:
         """启动本地内容校验（后台任务，立即返回）。
 
-        这是面板「账号与维护 → 校验本地内容」按钮的入口：一次走盘把"手动放入的作品"
+        这是面板「操作 → 维护 → 校验本地内容」按钮的入口：一次走盘把"手动放入的作品"
         并进来、把本地已无文件的失效记录移除、清理 0 字节残片、清掉"本地已有文件"的
         失败记录，并把页数不足的作品重置 done 以便下次同步补齐。
 
@@ -66,6 +69,8 @@ class Maintenance:
                     "total": len(self._records.downloaded()), "imported": found}
         if self._runner.is_running():
             return {"ok": False, "error": "同步任务进行中，结束后再校验本地内容"}
+        if self._other_busy and self._other_busy():
+            return {"ok": False, "error": "正在执行其他维护任务，请等它结束再校验本地内容"}
         result = engine.start_verify()
         return {"ok": True, **result}
 

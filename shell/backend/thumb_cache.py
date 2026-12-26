@@ -1,5 +1,5 @@
 '''
-Copyright 2026 flotiarenor
+Copyright 2026 Flotiarenor
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -21,11 +21,16 @@ limitations under the License.
 - 每个插件持有自己的 `ThumbCache` 实例，DB 文件放在各自数据根目录
   `.cache/thumbs.db`（数据跟数据走，换数据目录自动重建）；
 - 键为相对路径，`source_mtime`（0.5s 容差）+ `source_size` 双条件失效校验，
-  源文件替换后自动重生成；
+  源文件替换后自动重生成；`generation` 列（默认 0）承接"解析来源或解码器切换"
+  造成的封面字节变化，旧 generation 行自动失效并由重建覆盖（既有 DB 自动补列，
+  缺列按 0 处理）；`render_version` 列记录默认生成器的渲染版本，升级后旧生成器
+  产生的缩略图行自动失效重建，与调用方控制的 `generation` 相互独立；
 - 单图按需生成（/thumbs 路由），批量并行生成（全量重建/同步任务）；
 - `clear()` 先 `wal_checkpoint(TRUNCATE)` 再 `VACUUM`，并加进程级锁，
   避免与按需生成的连接交错导致收缩静默失败；
-- 生成失败返回 None 且不写缓存（不缓存假缩略图）；
+- 生成失败返回 None 且不写缓存（不缓存假缩略图）；默认生成器只走 Rust 能力：进程内
+  `image_native` 可用时走进程内库（Android 与随包分发主机库），否则走桌面 sidecar 的
+  `media_kernel.image_thumbnail`；任何失败都写结构化日志并计数，不回退 Pillow；
 - 实例登记在模块级弱引用表里，`cache_stats()` / `clear_all_caches()` 供壳回答
   "缩略图缓存占了多少、能不能一次清掉"（不需要插件配合，也不去猜插件的属性名）。
 
@@ -37,7 +42,7 @@ limitations under the License.
     cache.delete('a/b.png')                                  # 文件删除/移动时
     cache.clear()                                            # 全量清空 + 收缩'''
 
-import io
+import logging
 import os
 import sqlite3
 import threading
@@ -46,6 +51,13 @@ import weakref
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
+
+log = logging.getLogger(__name__)
+
+#: 默认生成器的渲染版本：默认缩略图的输出格式/尺寸/编码语义变化时递增。
+#: 与调用方控制的 `generation`（解析来源或解码器切换）相互独立；旧行
+#: （迁移前无此列，按 0 处理）不匹配当前版本时自动失效并重建。
+THUMBNAIL_RENDER_VERSION = 2
 
 DEFAULT_MIME_MAP = {
     '.png': 'image/png',
@@ -71,7 +83,8 @@ class ThumbCache:
     """SQLite 缩略图缓存（WAL + mtime/size 失效校验 + 并行批量生成）。
 
     缩略图**生成**策略可扩展，三种方式任选：
-    - 默认：Pillow 图片缩放（`size` 可配）；
+    - 默认：Rust 图像能力（进程内 `image_native` 可用时优先，否则桌面 sidecar 的
+      `image_thumbnail`；不可用或失败时返回 None，不回退 Pillow）；
     - 构造注入 `generator` 可调用对象（组合）：`generator(src_path) -> (bytes, mime) | None`，
       适合视频抽帧、音频内嵌封面等非图片源（media-player 等插件用）；
     - 子类覆写 `_generate()`（继承）：完全接管生成逻辑；
@@ -82,16 +95,20 @@ class ThumbCache:
     def __init__(self, db_path: Path, size: Tuple[int, int] = (300, 300),
                  mime_map: Optional[Dict[str, str]] = None,
                  workers: Optional[int] = None,
-                 generator: Optional[Callable[[Path], Optional[Tuple[bytes, str]]]] = None) -> None:
+                 generator: Optional[Callable[[Path], Optional[Tuple[bytes, str]]]] = None,
+                 generation: int = 0) -> None:
         self.db_path = Path(db_path)
-        # 保持为具体的二元元组：tuple(size) 的静态类型是 tuple[int, ...]（变长），
-        # 而 Pillow 的 thumbnail() 只接受二元组，显式解包能让类型与 IntEnum 都对上。
+        # 保持为具体的二元元组：调用方与缓存记录都按 (宽, 高) 二元组使用。
         self.size = (size[0], size[1])
         self.mime_map = dict(mime_map or DEFAULT_MIME_MAP)
         self.workers = workers or min(8, max(1, os.cpu_count() or 4))
         self._mtime_tolerance = 0.5
-        # 自定义生成器（可选）：优先于默认 Pillow 实现；子类也可直接覆写 _generate()
+        # 封面结果世代：默认 0 保持既有调用者的行为；插件按解析/解码器切换递增。
+        self.generation = int(generation)
+        # 自定义生成器（可选）：优先于默认 Rust 实现；子类也可直接覆写 _generate()
         self._generator = generator
+        self._stats_lock = threading.Lock()
+        self._fallback_stats: Dict[str, Any] = {'kernel_ok': 0, 'kernel_failed': 0}
         with _INSTANCES_LOCK:
             _INSTANCES.add(self)
 
@@ -109,10 +126,47 @@ class ThumbCache:
                 source_size  INTEGER NOT NULL DEFAULT 0,
                 mime         TEXT NOT NULL DEFAULT 'image/jpeg',
                 data         BLOB NOT NULL,
-                created_at   REAL NOT NULL DEFAULT 0
+                created_at   REAL NOT NULL DEFAULT 0,
+                generation   INTEGER NOT NULL DEFAULT 0,
+                render_version INTEGER NOT NULL DEFAULT 0
             )
         ''')
+        columns = {row[1] for row in conn.execute('PRAGMA table_info(thumbs)').fetchall()}
+        if 'generation' not in columns:
+            # 既有 DB 补列：旧行按 0 处理，默认 generation=0 的调用者行为不变。
+            try:
+                conn.execute('ALTER TABLE thumbs ADD COLUMN generation INTEGER NOT NULL DEFAULT 0')
+            except sqlite3.OperationalError:
+                pass
+        if 'render_version' not in columns:
+            # 旧 DB 补列：旧行默认 render_version=0，低于当前渲染版本时自动失效重建。
+            try:
+                conn.execute(
+                    'ALTER TABLE thumbs ADD COLUMN render_version INTEGER NOT NULL DEFAULT 0')
+            except sqlite3.OperationalError:
+                pass
         return conn
+
+    # ===== 默认生成器的计数（内核成功/失败次数） =====
+
+    def _record_stat(self, key: str) -> None:
+        with self._stats_lock:
+            self._fallback_stats[key] = int(self._fallback_stats.get(key, 0)) + 1
+
+    def fallback_stats(self) -> Dict[str, Any]:
+        """默认生成器的内核成功/失败累计计数快照。
+
+        为兼容既有读取方保留旧字段名；Pillow 回退已移除，``fallback_*`` 恒为空/0。
+        """
+        with self._stats_lock:
+            return {
+                'kernel_ok': self._fallback_stats['kernel_ok'],
+                'kernel_failed': self._fallback_stats['kernel_failed'],
+                'fallback_attempted': {},
+                'fallback_succeeded': 0,
+                'fallback_failed': {},
+                'fallback_blocked': {},
+            }
 
     def _mime_for(self, rel_path: str) -> str:
         return self.mime_map.get(Path(rel_path).suffix.lower(), 'application/octet-stream')
@@ -120,55 +174,113 @@ class ThumbCache:
     def _generate(self, src_path: Path) -> Optional[Tuple[bytes, str]]:
         """缩略图生成入口（扩展点）。
 
-        优先级：构造注入的 generator > 子类覆写本方法 > 默认 Pillow 缩放。
+        优先级：构造注入的 generator > 子类覆写本方法 > 默认 Rust 缩略图生成。
         """
         if self._generator is not None:
             return self._generator(src_path)
         return self._default_generate(src_path)
 
     def _default_generate(self, src_path: Path) -> Optional[Tuple[bytes, str]]:
-        """默认实现：Pillow 缩放到 size；失败返回 None（不复制原图当假缩略图）。"""
+        """默认实现：只走 Rust 缩略图（进程内库优先，其次桌面 sidecar）；失败返回 None。
+
+        任何失败都写结构化日志（``[thumb-cache] generate event=failed reason=...``）并
+        计入 ``fallback_stats()['kernel_failed']``；不写缓存，不回退 Pillow。
+        """
+        kernel_result, reason = self._kernel_thumbnail_attempt(src_path)
+        if kernel_result is not None:
+            self._record_stat('kernel_ok')
+            return kernel_result
+        self._record_stat('kernel_failed')
+        reason = reason or 'unknown'
+        log.warning('[thumb-cache] generate event=failed reason=%s', reason)
+        return None
+
+    def _kernel_thumbnail(self, src_path: Path) -> Optional[Tuple[bytes, str]]:
+        """调用 Rust 缩略图能力；成功返回 (bytes, mime)，否则 None。"""
+        result, _reason = self._kernel_thumbnail_attempt(src_path)
+        return result
+
+    def _kernel_thumbnail_attempt(
+        self, src_path: Path,
+    ) -> Tuple[Optional[Tuple[bytes, str]], Optional[str]]:
+        """返回 `(结果, 失败原因)`；进程内库可用时优先，否则走桌面 sidecar 协议。"""
+        # 进程内 Rust 库（Android 必选；桌面随包分发/开发构建时可用）失败后不回退 Pillow。
         try:
-            from PIL import Image
-            with Image.open(src_path) as img:
-                img.thumbnail(self.size)
-                fmt = (img.format or 'JPEG').upper()
-                if fmt == 'JPG':
-                    fmt = 'JPEG'
-                if fmt not in ('JPEG', 'PNG', 'WEBP', 'GIF', 'BMP'):
-                    fmt = 'JPEG'
-                if fmt == 'JPEG' and img.mode in ('RGBA', 'LA', 'P'):
-                    img = img.convert('RGB')
-                out = io.BytesIO()
-                if fmt == 'JPEG':
-                    img.save(out, format='JPEG', quality=85, optimize=True)
-                elif fmt == 'WEBP':
-                    img.save(out, format='WEBP', quality=82, method=4)
-                else:
-                    img.save(out, format=fmt, optimize=True)
-                data = out.getvalue()
-                mime = self.mime_map.get('.' + fmt.lower(), 'image/jpeg')
-                return data, mime
-        except Exception:
-            return None
+            from shell.backend import image_native
+            if image_native.available():
+                try:
+                    image = image_native.thumbnail(
+                        src_path, self.size[0], self.size[1], 85,
+                        # 适配层与平台默认取较大者：桌面保持 100M，Android 40M→至少 64M。
+                        max_decode_pixels=image_native.GALLERY_MAX_DECODE_PIXELS,
+                    )
+                    return (image.data, image.mime), None
+                except image_native.NativeImageError as exc:
+                    return None, f'{exc.status}:{exc.operation}'
+                except Exception as exc:
+                    return None, f'inprocess_exception:{type(exc).__name__}'
+        except ImportError:
+            pass
+        try:
+            from shell.backend.media_kernel import image_thumbnail
+        except ImportError:
+            return None, 'import_error'
+        try:
+            outcome = image_thumbnail(
+                src_path,
+                quality=85,
+                max_width=self.size[0],
+                max_height=self.size[1],
+            )
+        except Exception as exc:
+            return None, f'exception:{type(exc).__name__}'
+        status = getattr(outcome, 'status', None)
+        error_code = getattr(outcome, 'error_code', None)
+        if status == 'ok':
+            value = getattr(outcome, 'value', None)
+            if not isinstance(value, dict):
+                return None, 'invalid_payload'
+            data = value.get('data')
+            mime = value.get('mime')
+            if not isinstance(data, bytes) or not isinstance(mime, str) or not mime:
+                return None, 'invalid_payload'
+            return (data, mime), None
+        if not isinstance(status, str) or not status:
+            return None, 'invalid_outcome'
+        code = error_code if isinstance(error_code, str) and error_code else status
+        if status == 'unavailable':
+            return None, f'unavailable:{code}'
+        if status == 'unsupported':
+            return None, f'unsupported:{code}'
+        if status == 'failed':
+            return None, f'failed:{code}'
+        return None, f'{status}:{code}'
 
     def _read_valid(self, conn: sqlite3.Connection, rel_path: str,
                     source_mtime: float, source_size: int) -> Optional[Tuple[bytes, str]]:
-        row = conn.execute(
-            'SELECT data, mime, source_mtime, source_size FROM thumbs WHERE path = ?',
-            (rel_path,),
-        ).fetchone()
+        try:
+            row = conn.execute(
+                'SELECT data, mime, source_mtime, source_size, generation, render_version '
+                'FROM thumbs WHERE path = ?',
+                (rel_path,),
+            ).fetchone()
+        except sqlite3.OperationalError:
+            # 缺 generation / render_version 列的旧库（补列失败或只读打开）：旧行不可信。
+            return None
         if row and abs(float(row[2]) - float(source_mtime)) < self._mtime_tolerance \
-                and int(row[3]) == int(source_size):
+                and int(row[3]) == int(source_size) \
+                and int(row[4]) == self.generation \
+                and int(row[5]) == THUMBNAIL_RENDER_VERSION:
             return row[0], row[1]
         return None
 
     def _write(self, conn: sqlite3.Connection, rel_path: str,
                data: bytes, mime: str, source_mtime: float, source_size: int) -> None:
         conn.execute(
-            'INSERT OR REPLACE INTO thumbs(path, source_mtime, source_size, mime, data, created_at) '
-            'VALUES (?, ?, ?, ?, ?, ?)',
-            (rel_path, source_mtime, source_size, mime, data, time.time()),
+            'INSERT OR REPLACE INTO thumbs(path, source_mtime, source_size, mime, data, '
+            'created_at, generation, render_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            (rel_path, source_mtime, source_size, mime, data, time.time(), self.generation,
+             THUMBNAIL_RENDER_VERSION),
         )
 
     # ===== 单图：按需生成（/thumbs 路由用） =====
@@ -333,7 +445,7 @@ class ThumbCache:
                     continue
                 pending.append((rel, str(src), st.st_mtime, st.st_size))
 
-            # 并行生成（worker 只做 Pillow 解码，无 DB 访问）
+        # 并行生成（worker 只做图像生成调用，无 DB 访问）
             executor = ThreadPoolExecutor(max_workers=self.workers)
             futures: Dict[Any, Tuple[str, float, int]] = {}
             pending_iter = iter(pending)

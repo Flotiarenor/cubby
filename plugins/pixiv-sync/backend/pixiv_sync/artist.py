@@ -25,7 +25,9 @@ _WINDOWS_RESERVED = {
 
 
 def sanitize(name: str) -> str:
-    cleaned = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", str(name)).strip().rstrip(" .")
+    """作者名转目录名：路径分隔符直接忽略，其余非法字符替换成下划线。"""
+    raw = str(name).replace("/", "").replace("\\", "")
+    cleaned = re.sub(r'[:*?"<>|\x00-\x1f]', "_", raw).strip().rstrip(" .")
     if not cleaned:
         return "unknown"
     stem = cleaned.split(".", 1)[0].upper()
@@ -77,15 +79,18 @@ def artist_dir(
     name: str,
     cache: Dict[str, str] | None = None,
     persist: bool = True,
+    renames: list[tuple[str, str]] | None = None,
 ) -> Path:
     """返回画师作品目录（以名字命名，统一放在 <root>/pixiv/ 下）。
 
     - 画师 id → 名字 记入本地缓存，画师改名后仍能识别为同一人；
-    - 检测到改名时把旧名字目录迁移合并到新名字目录，避免历史作品"分家"。
+    - 检测到改名时把旧名字目录迁移合并到新名字目录，避免历史作品"分家"；
     - 两个不同 id 但同名（sanitize 后相同）的新画师会消歧为 `名字 (uid)`；
       历史版本已经共用的目录保持不动，避免迁移时把另一位画师的文件一起搬走。
     - 批量解析目录时可由调用方传入同一个 cache 并设置 persist=False，
       最后再统一 save_cache，避免每个作品都读写一次 artists.json。
+    - 成功迁移目录时把 `(旧目录名, 新目录名)` 追加到 `renames`（可由调用方转成宿主
+      显示名映射的路径迁移）；没迁移（同名 / 共用旧目录 / 失败）不追加。
     """
     base = root / "pixiv"
     if cache is None:
@@ -136,6 +141,8 @@ def artist_dir(
                             shutil.move(str(item), str(dest))
                     old_dir.rmdir()
                 log.info(f"[pixiv-sync] 画师 {uid} 改名: {old_name} → {new_name}，目录已迁移")
+                if renames is not None:
+                    renames.append((old_name, new_name))
             except OSError as e:
                 log.error(f"[pixiv-sync] 画师改名目录迁移失败 {uid}: {e}")
 

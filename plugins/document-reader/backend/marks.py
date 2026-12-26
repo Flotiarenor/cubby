@@ -17,6 +17,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from shell.backend.json_cache import write_json
+
 log = logging.getLogger(__name__)
 
 
@@ -49,8 +51,8 @@ class Marks:
     def save_marks(self, marks: Dict[str, Any]) -> None:
         self._marks_cache = marks
         try:
-            with open(self._cache_path(self._file_name), 'w', encoding='utf-8') as handle:
-                json.dump(marks, handle, ensure_ascii=False, indent=2)
+            write_json(self._cache_path(self._file_name), marks,
+                       indent=2, create_parent=True)
         except Exception:
             pass
 

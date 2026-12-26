@@ -48,7 +48,7 @@ class MaterializedDirectoryTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls._root = Path(tempfile.mkdtemp(prefix='omnibox-materialize-'))
+        cls._root = Path(tempfile.mkdtemp(prefix='cubby-materialize-'))
         cls.addClassCleanup(cleanup_tree, cls._root)
 
         cls.original = bytes(range(256)) * 4
@@ -207,13 +207,36 @@ class PlaceholderAgainstImageViewerTest(unittest.TestCase):
         # ImportError（error），而不是按设计 skip。
         from PIL import Image
 
-        cls._root = Path(tempfile.mkdtemp(prefix='omnibox-viewer-'))
+        cls._root = Path(tempfile.mkdtemp(prefix='cubby-viewer-'))
         cls.addClassCleanup(cleanup_tree, cls._root)
 
         cls.shared = cls._root / 'shared'
         cls.shared.mkdir(parents=True)
         Image.new('RGB', cls.SIZE, (200, 30, 30)).save(cls.shared / cls.PHOTO, 'JPEG')
 
+        # 子进程没有宿主 FFI 库时，经临时 sitecustomize 安装 dev Pillow 测试 oracle，
+        # 让正例在本机/CI 都能覆盖“真字节到位后宽高与缩略图恢复”的插件接线。
+        cls._oracle_shim = tempfile.TemporaryDirectory(prefix='cubby-native-oracle-')
+        cls.addClassCleanup(cls._oracle_shim.cleanup)
+        shim = Path(cls._oracle_shim.name)
+        (shim / 'sitecustomize.py').write_text(
+            'from tests.harness.native_image_oracle import install_image_native_oracle\n'
+            'install_image_native_oracle()\n',
+            encoding='utf-8',
+        )
+        old_pythonpath = os.environ.get('PYTHONPATH')
+        pythonpath_parts = [str(shim), str(PROJECT_ROOT)]
+        if old_pythonpath:
+            pythonpath_parts.append(old_pythonpath)
+        os.environ['PYTHONPATH'] = os.pathsep.join(pythonpath_parts)
+
+        def restore_pythonpath() -> None:
+            if old_pythonpath is None:
+                os.environ.pop('PYTHONPATH', None)
+            else:
+                os.environ['PYTHONPATH'] = old_pythonpath
+
+        cls.addClassCleanup(restore_pythonpath)
         cls.cluster = MeshCluster(cls._root / 'instances', names=('owner', 'member'))
         cls.addClassCleanup(cls.cluster.stop)
         cls.cluster.start()
@@ -232,7 +255,7 @@ class PlaceholderAgainstImageViewerTest(unittest.TestCase):
                          {'device_id': '', 'share_id': cls.SHARE_ID})
 
         # 通过插件自己的设置 API 把物化目录加成额外图片目录（不重启实例）：
-        # `save_folder_settings` 接受"只传一个 dict"的形态 → 存为全局设置并触发
+        # `save_folder` 接受"只传一个 dict"的形态 → 存为全局设置并触发
         # on_settings_changed，之后 `_roots()` 就会带上它。
         saved = cls.cluster.members[0].call('image-viewer', 'save_settings',
                                            {'extra_roots': str(cls.cache_root)})
@@ -294,14 +317,14 @@ class PlaceholderAgainstImageViewerTest(unittest.TestCase):
         images = listing.get('images') or []
         self.assertEqual(len(images), 1, f'额外根里应当只看到那一张: {listing}')
         self.assertEqual((images[0]['width'], images[0]['height']), (0, 0),
-                         'Pillow 打不开 0 字节文件，宽高只能是 0×0（瀑布流布局因此退化）')
+                         '原生图像库读不了 0 字节文件，宽高只能是 0×0（瀑布流布局因此退化）')
 
         status, _body, _headers = self._thumb()
         self.assertEqual(status, 404,
-                         '源是 0 字节时缩略图不可用：Pillow 打不开，而散文件兜底写的是 '
+                         '源是 0 字节时缩略图不可用：原生图像库/旧 Pillow 回退都打不开，而散文件兜底写的是 '
                          'thumb_dir/<根内路径>、路由查的是 thumb_dir/<虚拟路径>，两者对不上')
 
-        # 兜底分支的副作用：`ensure_thumbnail()` 在 Pillow 失败后 `shutil.copy` 源文件，
+        # 兜底分支的副作用：`ensure_thumbnail()` 生成失败后 `shutil.copy` 源文件，
         # 目的路径是 `thumb_dir / <根内相对路径>`（**不带** `__命名空间` 前缀）。
         # 所以它在 `thumb_dir` 里留一个 0 字节文件，且这个路径与第一根的同名图片
         # 共用 —— 是一处潜在的跨根覆盖，本文档只记录、未修（修它会动 image-viewer

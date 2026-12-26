@@ -101,14 +101,6 @@ SETTINGS_SCHEMA: List[Dict[str, Any]] = [
      "section": "playback", "sectionTitle": "播放",
      "sectionDescription": "视频默认播放模式、播放起点与全屏控件行为。",
      "sectionOrder": 20, "order": 20},
-    {"key": "ffmpeg_path", "label": "ffmpeg 路径（视频封面抽取）", "type": "text",
-     "placeholder": "留空自动检测 PATH",
-     "help": "可选：填写 ffmpeg 可执行文件路径（如 C:\\ffmpeg\\bin\\ffmpeg.exe 或所在目录）；"
-            "留空时自动检测 PATH。检测到 ffmpeg 后视频封面由后端直接抽取（无需打开页面），"
-            "检测不到则回退为前端抽帧。",
-     "section": "video", "sectionTitle": "视频与封面",
-     "sectionDescription": "视频封面抽取使用的 ffmpeg 路径。",
-     "sectionOrder": 50, "order": 10},
 ]
 
 #: 播放队列持久化上限：状态文件按 id 列表存储，只保留前若干条以约束文件体积；

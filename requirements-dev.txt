@@ -1,9 +1,9 @@
-# OmniBox 开发 / 构建依赖
+# Cubby 开发 / 构建依赖
 #
 # 用途：
 #   - setup-venv.ps1 -Install -Dev / setup-venv.sh --dev 会安装本文件；
 #   - deploy.ps1 与 build-release.* 都走 -Dev（构建需要 pyinstaller）；
-#   - 只想运行 OmniBox（终端用户 / 运行时 CI）只需 requirements.txt。
+#   - 只想运行 Cubby（终端用户 / 运行时 CI）只需 requirements.txt。
 #
 # 说明：pyinstaller 会带上 altgraph / pefile / pywin32-ctypes / packaging，
 #       pyright 会带上 nodeenv，因此这里不重复声明传递依赖。
@@ -11,8 +11,13 @@
 -r requirements.txt
 
 # --- 静态检查 ---
-ruff==0.17.3
+ruff==0.17.7
 pyright==1.1.414
 
 # --- 打包 ---
 pyinstaller==6.22.3
+# PyInstaller 的构建依赖；固定到已修复 Windows 路径逃逸公告的版本
+setuptools==84.2.1
+
+# --- 仅开发/测试：图像夹具、对拍 oracle 与工具；运行时只走 Rust C ABI，不进安装包/APK ---
+pillow==13.0.0

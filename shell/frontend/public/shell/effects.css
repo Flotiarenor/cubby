@@ -1,5 +1,5 @@
 /* ============================================================
-   OmniBox Shell 通用动效库（自动注入所有插件 iframe）
+   Cubby Shell 通用动效库（自动注入所有插件 iframe）
    使用方式：
    - 直接给元素加类：obx-anim-fade-up / obx-anim-pop / obx-anim-scale ...
    - 列表批量交错入场：容器加 .obx-stagger，JS 调用
@@ -11,14 +11,14 @@
 
 /* ---------- 通用 tokens ---------- */
 :root {
-  --obx-radius: 14px;
-  --obx-radius-sm: 10px;
+  --obx-radius: var(--radius-lg, 12px);
+  --obx-radius-sm: var(--radius, 8px);
   --obx-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --obx-ease-spring: cubic-bezier(0.34, 1.45, 0.64, 1);
-  --obx-glass-blur: 18px;
+  --obx-glass-blur: var(--glass-blur, 18px);
   /* 玻璃底色的唯一来源：`.obx-glass` 类与需要自己拼背景的插件（如 media-player 的
      `--mp-glass`）都从这里取，避免同一个 color-mix 公式被抄成多份 */
-  --obx-glass-bg: color-mix(in srgb, var(--bg-surface) 84%, transparent);
+  --obx-glass-bg: color-mix(in srgb, var(--bg-surface) var(--glass-alpha, 84%), transparent);
   --obx-glass-bg-strong: color-mix(in srgb, var(--bg-surface) 92%, transparent);
   --obx-shadow-1: 0 6px 24px rgba(0, 0, 0, 0.10);
   --obx-shadow-2: 0 14px 44px rgba(0, 0, 0, 0.18);

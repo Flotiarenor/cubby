@@ -22,6 +22,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from shell.backend.json_cache import write_json
+
 log = logging.getLogger(__name__)
 
 #: 任务列表的排序权重：优先级高的在前，同优先级按开始时间。
@@ -277,12 +279,13 @@ class DownloadCenter:
         try:
             download_dir = task.download_dir or os.path.join(
                 str(self._paths.root), task.album_id)
-            json_path = os.path.join(download_dir, "album_info.json")
+            json_path = Path(download_dir) / "album_info.json"
             album_info['download_time'] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             # 早先漫画的 page_count 恒为 0（api 客户端），只能拿"已完成数"充总数；
             # 现在 downloader 按章节累加出了真值，优先写它，避免续传时把总数写小。
             album_info['total_page_count'] = task.total_images or task.completed_images
-            with open(json_path, 'w', encoding='utf-8') as handle:
-                json.dump(album_info, handle, ensure_ascii=False, indent=2, default=str)
+            payload = json.loads(json.dumps(album_info, ensure_ascii=False, default=str))
+            if not write_json(json_path, payload, indent=2, create_parent=True):
+                raise OSError(f'写入失败: {json_path}')
         except Exception as e:
             log.error(f"保存 album_info.json 失败: {e}", exc_info=True)

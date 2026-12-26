@@ -1,6 +1,6 @@
 """image-viewer 文件夹级设置的 number/range 契约。
 
-背景：`save_folder_settings`（对外注册为 `save_settings`）在 `rel_path` 非空时
+背景：`SettingsResolver.save_folder`（对外注册为 `save_settings`）在 `rel_path` 非空时
 直接把 payload 写进 `folders[rel_path]` 并返回 `success:true`，绕过了
 `PluginBase.save_settings` 的 min/max 校验。于是越界/空的 `row_height`/`per_page`/
 `lightbox_cache` 会原样落盘，前端 `_saveStep` 看不到失败（P2-10），用户以为保存成功。

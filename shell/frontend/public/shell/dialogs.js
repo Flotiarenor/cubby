@@ -1,5 +1,5 @@
 /**
- * This product includes software developed by flotiarenor.Copyright 2026 flotiarenor
+ * This product includes software developed by Flotiarenor. Copyright 2026 Flotiarenor
  * 共享运行时 · 弹窗层：焦点与键盘公共工具（_focusableIn / _trapTab / _dialogKeydown …）、
  * 零侵入模态行为（window.Shell.dialog）、确认对话框（confirmDialog）。
  *

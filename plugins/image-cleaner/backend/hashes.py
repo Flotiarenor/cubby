@@ -12,7 +12,7 @@
 import hashlib
 import logging
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, Optional, Set, cast
+from typing import Any, Callable, Dict, Optional, Set
 
 from shell.backend.json_cache import read_json, write_json
 
@@ -74,7 +74,7 @@ class DHashStore:
     # ===== 计算 =====
 
     def get(self, abs_path: str, mtime: float) -> Optional[int]:
-        """64-bit 差异哈希（dHash）；读图失败返回 None 且不写缓存。
+        """64-bit 差异哈希（dHash）；读图失败或 Rust 库不可用返回 None 且不写缓存。
 
         缓存条目带 `'v'`：旧版把"读图失败"也作为 hash 0 存进缓存，缺版本号的条目
         一律重算，避免那些 0 被当成合法哈希继续参与分组。
@@ -86,19 +86,10 @@ class DHashStore:
             return int(cached.get('hash', 0))
 
         try:
-            from PIL import Image
-            with Image.open(abs_path) as img:
-                small = img.convert('L').resize((9, 8))
-            pixels = list(cast(Iterable[int], small.getdata()))
+            from shell.backend import image_native
+            value = image_native.dhash(abs_path)
         except Exception:
             return None
-
-        value = 0
-        for row in range(8):
-            for col in range(8):
-                value <<= 1
-                if pixels[row * 9 + col] > pixels[row * 9 + col + 1]:
-                    value |= 1
         self._entries[key] = {'v': self._version, 'mtime': mtime, 'hash': value}
         self._dirty = True
         return value

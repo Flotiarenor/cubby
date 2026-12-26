@@ -22,6 +22,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -52,6 +53,20 @@ class ScanTaskTests(unittest.TestCase):
         cls.cleaner_module = _load('plugins/image-cleaner/backend/main.py', 'ic_main_scan_task_test')
 
     def setUp(self):
+        from shell.backend import image_native
+
+        def oracle_dhash(path):
+            try:
+                from PIL import Image
+                with Image.open(path) as image:
+                    r, g, b = image.convert('RGB').getpixel((0, 0))
+                return (r << 16) | (g << 8) | b
+            except Exception as exc:
+                raise image_native.NativeImageError('dhash', 2) from exc
+
+        patcher = mock.patch.object(image_native, 'dhash', side_effect=oracle_dhash)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.tmp = Path(self._tmp.name)
@@ -286,6 +301,7 @@ class ScanTaskTests(unittest.TestCase):
         spec = cleaner.freshness_spec()
 
         self.assertEqual(cleaner.hashes.version, self.cleaner_module._const.DHASH_VERSION)
+        self.assertEqual(self.cleaner_module._const.DHASH_VERSION, 4)
         self.assertEqual(spec['content_version'], cleaner.hashes.version,
                          '引擎的整体作废判据必须跟着指纹条目版本走')
 

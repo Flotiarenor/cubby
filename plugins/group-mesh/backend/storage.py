@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from shell.backend.json_cache import write_json
 from shell.backend.ports import SettingsPort
 from shell.groupmesh import roster_history as roster_history_mod
 from shell.groupmesh.identity import Identity
@@ -89,7 +90,7 @@ class Storage:
 
         身份目录整个申报为受保护：里面是主体的长期私钥与设备私钥。设备私钥不导出：
         私钥内容由 `secret_store` 保护（Windows DPAPI / 桌面 keyring /
-        `OMNIBOX_SECRET_KEY` 口令），这里再申报为受保护路径，保证它不会经 `/file`、
+        `CUBBY_SECRET_KEY` 口令），这里再申报为受保护路径，保证它不会经 `/file`、
         `/files`、`/thumbs` 被端出去 —— `plain` 回落时这条是唯一防线，因此不能省。
         """
         return [*base, self.identity_dir]
@@ -170,12 +171,9 @@ class Storage:
            手里那份"，而本机当前名单只说明"见过这一份"。缺了历史，落后多版的设备
            （群主连加两人，它只有 v1）就取不到新名单，只能回去要邀请串。
         """
-        self.identity_dir.mkdir(parents=True, exist_ok=True)
         path = self.identity_dir / 'roster.json'
-        tmp = path.with_suffix('.json.tmp')
-        tmp.write_text(json.dumps(roster.to_dict(), ensure_ascii=False, indent=2) + '\n',
-                       encoding='utf-8')
-        os.replace(tmp, path)
+        if not write_json(path, roster.to_dict(), indent=2, create_parent=True):
+            raise OSError(f'写入名单失败: {path}')
         self.record_roster_history(roster)
         # 名单变了：唤醒后台同步，把它 push 给对端；否则只能等对方下一次轮询来拉。
         self._pulse.request(roster_dirty=True)
@@ -225,10 +223,9 @@ class Storage:
         return roots if isinstance(roots, dict) else {}
 
     def save_share_roots(self, roots: Dict[str, Dict[str, Any]]) -> None:
-        self.identity_dir.mkdir(parents=True, exist_ok=True)
-        self.share_roots_file().write_text(
-            json.dumps({'roots': roots}, ensure_ascii=False, indent=2) + '\n',
-            encoding='utf-8')
+        path = self.share_roots_file()
+        if not write_json(path, {'roots': roots}, indent=2, create_parent=True):
+            raise OSError(f'写入共享位置表失败: {path}')
 
     def load_shares(self) -> Dict[str, LocalShare]:
         """把「声明的协议对象」与「本机的路径/配额」合成 `LocalShare`。
@@ -240,9 +237,17 @@ class Storage:
         path = self.identity_dir / 'shares.json'
         if not path.is_file():
             return {}
+        try:
+            payload = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            log.warning('[group-mesh] shares.json 无法解析，按空共享表处理')
+            return {}
+        raw_shares = payload.get('shares') if isinstance(payload, dict) else None
+        if not isinstance(raw_shares, dict):
+            return {}
         roots = self.load_share_roots()
         shares: Dict[str, LocalShare] = {}
-        for share_id, item in (json.loads(path.read_text(encoding='utf-8')).get('shares') or {}).items():
+        for share_id, item in raw_shares.items():
             try:
                 share = LocalShare.from_dict(item)
             except RecordError as e:
@@ -258,10 +263,10 @@ class Storage:
 
     def save_shares(self, shares: Dict[str, LocalShare]) -> None:
         """声明写 `shares.json`，位置写 `share_roots.json`（两类数据分开存）。"""
-        self.identity_dir.mkdir(parents=True, exist_ok=True)
+        path = self.identity_dir / 'shares.json'
         payload = {'shares': {sid: share.to_dict() for sid, share in shares.items()}}
-        (self.identity_dir / 'shares.json').write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        if not write_json(path, payload, indent=2, create_parent=True):
+            raise OSError(f'写入共享声明失败: {path}')
         self.save_share_roots({sid: {'path': share.path, 'max_bytes': share.max_bytes}
                                for sid, share in shares.items()})
 
@@ -285,7 +290,6 @@ class Storage:
         return entries if isinstance(entries, list) else []
 
     def save_manual_peers(self, entries: List[Dict[str, Any]]) -> None:
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
-        self.peers_file().write_text(
-            json.dumps({'peers': entries}, ensure_ascii=False, indent=2) + '\n',
-            encoding='utf-8')
+        path = self.peers_file()
+        if not write_json(path, {'peers': entries}, indent=2, create_parent=True):
+            raise OSError(f'写入手动对端失败: {path}')

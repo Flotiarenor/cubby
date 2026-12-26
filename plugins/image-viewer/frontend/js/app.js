@@ -11,8 +11,8 @@
 //
 // 页面 chrome（品牌块 / 左栏 / 导航 / 扩展入口 / 顶栏 / 搜索 / 状态栏 / 分隔条）由壳按
 // manifest 的 frontend.chrome 渲染；本文件只维护内容与 chrome 数据：
-//   壳 → 内容  omnibox:view（albums / timeline / latest）、omnibox:action、omnibox:query
-//   内容 → 壳  omnibox:chrome（标题、副标题、视图、动作显隐、搜索占位、状态）
+//   壳 → 内容  cubby:view（albums / timeline / latest）、cubby:action、cubby:query
+//   内容 → 壳  cubby:chrome（标题、副标题、视图、动作显隐、搜索占位、状态）
 // ============================================================
 
 class ImageViewer {
@@ -43,12 +43,19 @@ class ImageViewer {
         this.currentSettings = {};
         this.currentRowHeight = 200;
         this.albums = [];
+        // 目录索引还没建立（真·首次安装）：后端返回 warming，内容页显示加载态而不是空态。
+        // 索引由壳的被动同步在后台建立，完成后经既有 cubby:action: refresh 回到这里重载。
+        this.albumsWarming = false;
+        this._warmingTimer = null;
+        this._warmingTries = 0;
+        // 重试用尽仍未建立索引：显示"点顶栏刷新"的可行动文案，不再显示加载态
+        this._indexMissing = false;
         this.albumConfig = { collapsed: [], promoted: [], expanded: [], visible_empty_dirs: [] };
         this.rootsPicker = null;         // 图片根目录列表（共享组件，主目录 + 额外目录）
         this.albumSortBy = 'mtime';      // 作者页面二次排序：mtime | name | count（设置项 album_sort_by）
         this.albumSortOrder = 'desc';    // 作者页面二次排序方向（设置项 album_sort_order）
         this._albumSortVisible = false;  // 设置弹窗里是否显示二次排序选项（生效 Pixiv 排序才显示）
-        this.searchQuery = '';           // 壳搜索框下发的关键词（omnibox:query）
+        this.searchQuery = '';           // 壳搜索框下发的关键词（cubby:query）
         this._searchClear = 0;           // 进二级页时递增，通知壳清空搜索框
         this._appearance = { alpha: 84, follow: true, shellAlpha: 84 };
         this._appearanceBound = false;
@@ -158,7 +165,7 @@ class ImageViewer {
         const multi = this.isMultiSelectMode;
         const slideshow = !!this.slideshowTimer;
         this._postHost({
-            type: 'omnibox:chrome',
+            type: 'cubby:chrome',
             title: this._extensionOpen
                 ? (this._extensionTitle || '扩展')
                 : this._chromeTitle,
@@ -202,14 +209,14 @@ class ImageViewer {
 
     /** 壳的握手与反向下发：视图、顶栏动作、搜索输入、背景外观。
         校验、分发与 ready 握手都在 /shell/chrome-client.js（四个内容页共用一份）；
-        `omnibox:appearance` 只有本插件消费，走 onMessage 自己解释。 */
+        `cubby:appearance` 只有本插件消费，走 onMessage 自己解释。 */
     _bindHost() {
         this._chrome = window.ChromeClient.create({
             onView: (view) => this._applyHostView(view),
             onAction: (action) => this._applyHostAction(action),
             onQuery: (query) => this._onQuery(query),
             onMessage: (data) => {
-                if (data.type !== 'omnibox:appearance') return;
+                if (data.type !== 'cubby:appearance') return;
                 this._appearance = {
                     alpha: Number(data.alpha) || 84,
                     follow: data.follow !== false,
@@ -246,13 +253,16 @@ class ImageViewer {
         this.navStack = [];
         this.scrollStack = [];
         this.showAlbums();
+        // 相册树可能已被附属插件改了显示名或折叠配置（native 面板关闭后不一定有
+        // 刷新报告，壳只重发当前视图）；每次真实导航都重取一次，`list_albums` 走 TTL 缓存。
+        this.loadAlbums();
     }
 
     /**
      * 灯箱打开时先关掉它，返回是否真的关了一个。
      *
      * 壳的返回/导航在灯箱之上仍可点击；不关灯箱就会出现“点了返回/导航没反应
-     * （内容在灯箱背后切层）”。关闭后补报一次当前视图：壳在发 omnibox:view 时
+     * （内容在灯箱背后切层）”。关闭后补报一次当前视图：壳在发 cubby:view 时
      * 已把高亮改到目标项，而本次动作被吞掉，不补报会让高亮与内容不一致。
      * 焦点归还在 `createLightbox().hide()` 内部完成（onClose/previousFocus）。
      */
@@ -377,6 +387,9 @@ class ImageViewer {
                 this._slideshowResumeIndex = this.lightbox.getIndex();
             }
             this._stopSlideshow();
+            // 隐藏期间没有任何理由继续换图或继续等索引：本文件既有原则是"停视觉与轮询类
+            // 工作"。重新可见时由 `loadAlbums` 自然重排（它读到 warming 会再排一次）。
+            this._clearWarmingRetry();
             // 后台不必继续加载/渲染大图
             if (this.mode === 'images' && this.lightbox) {
                 this.lightbox.hide();
@@ -387,13 +400,19 @@ class ImageViewer {
             if (this._slideshowWanted && !this.slideshowTimer && this.currentAllImages.length) {
                 this.toggleSlideshow(this._slideshowResumeIndex || 0);
             }
-            // 重新可见是用户切回本插件时唯一可靠的时机：同步一次当前作用域，报告里有
-            // 变化才重载（`_syncFreshness(true)`）。注册时若已可见，生命周期会立刻补一次
+            // `onHide` 会把等待索引的定时器停掉，重新可见时若仍处于 warming 必须重新排上：
+            // `_syncFreshness(true)` 在"被去抖 / 引擎忙 / 没有变化"时不会重载，否则页面
+            // 会停在"正在建立相册索引…"而没有任何出口。
+            if (this.albumsWarming) this._scheduleWarmingRetry();
+            // 重新可见是用户切回本插件时唯一可靠的时机：重取相册树（附属插件推送的
+            // 显示名不产生刷新引擎的条目计数），再同步一次当前作用域，报告里有变化才
+            // 重载当前层（`_refreshOnShow`）。注册时若已可见，生命周期会立刻补一次
             // —— 那次就是首帧同步，所以 `init()` 不必再单独调。
-            this._syncFreshness(true);
+            this._refreshOnShow();
         });
         lifecycle.onDispose(() => {
             this._cancelSlideshow();
+            this._clearWarmingRetry();
             if (this._onResize) {
                 window.removeEventListener('resize', this._onResize);
                 this._onResize = null;

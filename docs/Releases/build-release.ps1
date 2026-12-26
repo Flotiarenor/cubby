@@ -1,22 +1,25 @@
 <#
 .SYNOPSIS
-    OmniBox 一键发布构建脚本
+    Cubby 一键发布构建脚本
 .DESCRIPTION
     1. 构建 Vue 前端
-    2. PyInstaller 打包（onedir + UPX）
-    3. 7z/zip 压缩为便携包
-    4. 输出到 docs/Releases/
+    2. 安装固定 Rust 工具链并构建原生内核（tools/build_native.py）
+    3. PyInstaller 打包（onedir + UPX）
+    4. 产物校验与产物内内核直跑冒烟（check_build_tree.py / kernel_session.py）
+    5. 7z/zip 压缩为便携包
+    6. 输出到 docs/Releases/
 .PARAMETER UseCleanPath
     自动复制项目到纯 ASCII 临时路径（解决中文路径导致 DLL 加载失败问题）
 .PARAMETER SkipFrontend
     跳过前端构建（要求 dist 已存在；dist 缺失时直接失败，不产白屏包）
 .PARAMETER SkipPyInstaller
+    跳过 Rust / 内核构建与 PyInstaller，直接校验并压缩已有产物
 .PARAMETER SkipArchive
 .PARAMETER CleanUserData
     打包前删掉产物目录里的 data/ .config/ logs/。
-    程序把可写数据写在 exe 旁边（见 shell/backend/paths.py），所以在产物目录里跑过
-    一次程序做测试，那些目录里就是**你本机的设置**（媒体目录路径、refresh_token、
-    缩略图缓存）。默认不删也不放行：发现残留直接中止打包。
+    2.0 起默认数据根不在产物目录里（见 shell/backend/paths.py：装好的程序写到用户
+    数据根），保留这项检查是因为两个入口仍会把数据写进产物目录 —— 1.x 旧产物残留、
+    以及便携模式（exe 旁放了 portable.txt）。默认不删也不放行：发现残留直接中止打包。
 .PARAMETER OutputDir
 #>
 
@@ -42,12 +45,12 @@ $ColorWarning = "Yellow"
 $ColorError   = "Red"
 
 $ProjectRoot  = Resolve-Path "$PSScriptRoot/../.."
-$SpecFile     = "$PSScriptRoot/omnibox.spec"
+$SpecFile     = "$PSScriptRoot/cubby.spec"
 $BuildDir     = "$ProjectRoot/.build"
 $DistDir      = "$OutputDir"
 
 Write-Host ("=" * 46) -ForegroundColor $ColorInfo
-Write-Host "  OmniBox Build Script v1.0" -ForegroundColor $ColorInfo
+Write-Host "  Cubby Build Script v1.0" -ForegroundColor $ColorInfo
 Write-Host ("=" * 46) -ForegroundColor $ColorInfo
 Write-Host "Project : $ProjectRoot"  -ForegroundColor $ColorInfo
 Write-Host "Output  : $DistDir"      -ForegroundColor $ColorInfo
@@ -57,14 +60,14 @@ $hasNonAscii = [regex]::Match($ProjectRoot, '[^\x00-\x7F]').Success
 if ($hasNonAscii -and -not $UseCleanPath) {
     Write-Host "`n[WARN] 项目路径包含非 ASCII 字符（中文），运行 exe 时会报错:" -ForegroundColor $ColorWarning
     Write-Host "  'Failed to load Python DLL ... 内存位置访问无效'" -ForegroundColor $ColorWarning
-    Write-Host "  方案 A: 解压后将 OmniBox/ 移到纯英文路径（如 D:\OmniBox）" -ForegroundColor $ColorWarning
+    Write-Host "  方案 A: 解压后将 Cubby/ 移到纯英文路径（如 D:\Cubby）" -ForegroundColor $ColorWarning
     Write-Host "  方案 B: 用 -UseCleanPath 参数自动复制到 Temp 目录构建" -ForegroundColor $ColorWarning
     Write-Host ""
 }
 
 # -- 1. 构建 Vue 前端 --
 if (-not $SkipFrontend) {
-    Write-Host "[1/3] Building Vue frontend..." -ForegroundColor $ColorInfo
+    Write-Host "[1/4] Building Vue frontend..." -ForegroundColor $ColorInfo
     $frontendDir = "$ProjectRoot/shell/frontend"
 
     if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
@@ -87,12 +90,12 @@ if (-not $SkipFrontend) {
     }
     Write-Host "  [OK] Frontend built" -ForegroundColor $ColorSuccess
 } else {
-    Write-Host "[1/3] Skipping frontend" -ForegroundColor $ColorWarning
+    Write-Host "[1/4] Skipping frontend" -ForegroundColor $ColorWarning
 }
 
 # -- 2. PyInstaller 打包 --
 if (-not $SkipPyInstaller) {
-    Write-Host "[2/3] PyInstaller packaging..." -ForegroundColor $ColorInfo
+    Write-Host "[2/4] PyInstaller packaging..." -ForegroundColor $ColorInfo
 
     # 虚拟环境与依赖统一交给 setup-venv.ps1 处理（必须在 UseCleanPath 复制之前执行，
     # 因为 venv 不随项目一起复制到临时路径）
@@ -105,6 +108,57 @@ if (-not $SkipPyInstaller) {
     if (-not (Test-Path $venvPython)) {
         Write-Host "ERROR: 未找到虚拟环境 Python: $venvPython" -ForegroundColor $ColorError; exit 1
     }
+
+    # -- 安装固定 Rust 工具链并构建原生内核（必须在 PyInstaller 之前）--
+    Write-Host "  -> 读取固定 Rust 工具链（native/rust-toolchain.toml）..." -ForegroundColor $ColorWarning
+    $toolchainFile = Join-Path $ProjectRoot "native/rust-toolchain.toml"
+    $toolchainInfo = & $venvPython -c "import sys, tomllib; from pathlib import Path; t = tomllib.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))['toolchain']; print(t['channel'] + '|' + ' '.join(t.get('components', [])))" $toolchainFile
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($toolchainInfo)) {
+        Write-Host "ERROR: 读取 native/rust-toolchain.toml 失败" -ForegroundColor $ColorError; exit 1
+    }
+    $toolchainParts = ([string]$toolchainInfo).Trim().Split('|', 2)
+    $rustChannel = $toolchainParts[0].Trim()
+    $rustComponents = if ($toolchainParts.Length -gt 1) { $toolchainParts[1].Trim() } else { '' }
+    if ([string]::IsNullOrWhiteSpace($rustChannel)) {
+        Write-Host "ERROR: native/rust-toolchain.toml 缺少 toolchain.channel" -ForegroundColor $ColorError; exit 1
+    }
+
+    if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+        Write-Host "ERROR: 未找到 rustup/cargo：本脚本需要固定 Rust 工具链来构建 cubby-kernel。" -ForegroundColor $ColorError
+        Write-Host "  安装：https://rustup.rs （或 winget install --id Rustlang.Rustup -e），重新打开终端后重试。" -ForegroundColor $ColorError
+        exit 1
+    }
+    Write-Host "  -> 安装固定 Rust 工具链（$rustChannel）..." -ForegroundColor $ColorWarning
+    & rustup toolchain install $rustChannel --profile minimal
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "ERROR: rustup toolchain install 失败（channel $rustChannel）" -ForegroundColor $ColorError; exit 1
+    }
+    foreach ($component in ($rustComponents -split '\s+')) {
+        if ($component) {
+            & rustup component add --toolchain $rustChannel $component
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host "ERROR: rustup component add 失败（$component）" -ForegroundColor $ColorError; exit 1
+            }
+        }
+    }
+    & rustup target add --toolchain $rustChannel x86_64-pc-windows-msvc
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "ERROR: rustup target add x86_64-pc-windows-msvc 失败" -ForegroundColor $ColorError; exit 1
+    }
+    if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+        Write-Host "ERROR: 安装后仍找不到 cargo；请按 https://rustup.rs 安装 Rust 并确认 cargo 在 PATH 里。" -ForegroundColor $ColorError; exit 1
+    }
+
+    Write-Host "  -> 构建原生内核（tools/build_native.py）..." -ForegroundColor $ColorWarning
+    & $venvPython "$ProjectRoot/tools/build_native.py"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "ERROR: 构建原生内核失败" -ForegroundColor $ColorError; exit 1
+    }
+    & $venvPython "$ProjectRoot/tools/build_native.py" --check
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "ERROR: 原生内核产物校验失败（--check）" -ForegroundColor $ColorError; exit 1
+    }
+    Write-Host "  [OK] cubby-kernel built" -ForegroundColor $ColorSuccess
 
     # 记录打包环境的依赖快照（仅用于审计；requirements.txt 是手写声明，绝不被覆盖）
     Write-Host "  -> 生成依赖快照 requirements.lock.txt..." -ForegroundColor $ColorWarning
@@ -126,7 +180,7 @@ if (-not $SkipPyInstaller) {
 
     # UseCleanPath: copy to ASCII temp dir for PyInstaller
     if ($UseCleanPath -and $hasNonAscii) {
-        $cleanTempDir = Join-Path $env:TEMP "OmniBox_Build_$(Get-Date -Format 'yyyyMMdd_HHmmss')"
+        $cleanTempDir = Join-Path $env:TEMP "Cubby_Build_$(Get-Date -Format 'yyyyMMdd_HHmmss')"
         Write-Host "  -> Copying to ASCII path: $cleanTempDir" -ForegroundColor $ColorWarning
         $excludeList = @('venv', '.git', 'node_modules', '.cache', '__pycache__', '.build')
         New-Item -ItemType Directory -Path $cleanTempDir -Force | Out-Null
@@ -137,12 +191,12 @@ if (-not $SkipPyInstaller) {
         }
         $ProjectRoot = Resolve-Path $cleanTempDir
         $BuildDir = "$cleanTempDir/.build"
-        $SpecFile = "$cleanTempDir/docs/Releases/omnibox.spec"
+        $SpecFile = "$cleanTempDir/docs/Releases/cubby.spec"
         $DistDir = "$cleanTempDir/dist"
         Write-Host "     -> Build will run in: $cleanTempDir" -ForegroundColor $ColorInfo
     }
 
-    $oldDistDir = "$DistDir/OmniBox"
+    $oldDistDir = "$DistDir/Cubby"
     if (Test-Path $oldDistDir) { Remove-Item -Recurse -Force $oldDistDir }
 
     Write-Host "  -> Running PyInstaller..." -ForegroundColor $ColorWarning
@@ -157,30 +211,55 @@ if (-not $SkipPyInstaller) {
         Write-Host "ERROR: PyInstaller failed" -ForegroundColor $ColorError; exit 1
     }
 
-    $exePath = "$DistDir/OmniBox/OmniBox.exe"
+    $exePath = "$DistDir/Cubby/Cubby.exe"
     if (-not (Test-Path $exePath)) {
         Write-Host "ERROR: Output not found at $exePath" -ForegroundColor $ColorError; exit 1
     }
 
     # PyInstaller leaves a stray executable outside the COLLECT folder; remove it
-    $strayExe = "$DistDir/OmniBox.exe"
+    $strayExe = "$DistDir/Cubby.exe"
     if (Test-Path $strayExe) {
         Remove-Item -Force $strayExe
         Write-Host "  [OK] Removed stray exe: $strayExe" -ForegroundColor $ColorSuccess
     }
 
-    $size = (Get-ChildItem -Recurse "$DistDir/OmniBox" | Measure-Object -Property Length -Sum).Sum
+    $size = (Get-ChildItem -Recurse "$DistDir/Cubby" | Measure-Object -Property Length -Sum).Sum
     $sizeMB = [math]::Round($size / 1MB, 2)
     Write-Host "  [OK] PyInstaller done" -ForegroundColor $ColorSuccess
-    Write-Host "       Output: $DistDir/OmniBox/" -ForegroundColor $ColorSuccess
+    Write-Host "       Output: $DistDir/Cubby/" -ForegroundColor $ColorSuccess
     Write-Host "       Size: ${sizeMB}MB" -ForegroundColor $ColorSuccess
 } else {
-    Write-Host "[2/3] Skipping PyInstaller" -ForegroundColor $ColorWarning
+    Write-Host "[2/4] Skipping PyInstaller" -ForegroundColor $ColorWarning
 }
 
-# -- 3. 7z/zip 压缩 --
+# -- 3. 产物校验与内核直跑冒烟 --
+$sourceDir = "$DistDir/Cubby"
+$gatePy = "$ProjectRoot/venv/Scripts/python.exe"
+if (-not (Test-Path $gatePy)) { $gatePy = "python" }
+Write-Host "[3/4] 产物校验 (tools/check_build_tree.py)..." -ForegroundColor $ColorInfo
+& $gatePy "$ProjectRoot/tools/check_build_tree.py" $sourceDir --expect-exe "Cubby.exe"
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "ERROR: 产物校验未通过，已中止打包（详见上面的报告）" -ForegroundColor $ColorError
+    exit 1
+}
+
+Write-Host "  -> 产物内内核直跑冒烟 (tools/debug/kernel_session.py)..." -ForegroundColor $ColorWarning
+$kernelBin = Join-Path $sourceDir "native/bin/windows-x86_64/cubby-kernel.exe"
+if (-not (Test-Path $kernelBin)) {
+    Write-Host "ERROR: 产物里没有内核: $kernelBin" -ForegroundColor $ColorError
+    exit 1
+}
+$smokeSamples = Join-Path $env:TEMP ("cubby-kernel-smoke-" + [guid]::NewGuid().ToString('N'))
+& $gatePy "$ProjectRoot/tools/debug/kernel_session.py" --bin $kernelBin --samples $smokeSamples
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "ERROR: 产物内内核直跑冒烟失败" -ForegroundColor $ColorError
+    exit 1
+}
+Write-Host "  [OK] Native kernel smoke passed" -ForegroundColor $ColorSuccess
+
+# -- 4. 7z/zip 压缩 --
 if (-not $SkipArchive) {
-    Write-Host "[3/3] Creating archive..." -ForegroundColor $ColorInfo
+    Write-Host "[4/4] Creating archive..." -ForegroundColor $ColorInfo
 
     $sevenZip = Get-Command 7z -ErrorAction SilentlyContinue
     if (-not $sevenZip) {
@@ -195,8 +274,6 @@ if (-not $SkipArchive) {
     }
 
     $useZip = $null -eq $sevenZip
-
-    $sourceDir  = "$DistDir/OmniBox"
 
     # ── 打包前把关：产物目录里绝不能带用户数据 ──
     # 踩过的坑：在产物目录里跑过程序做测试（可写数据写在 exe 旁边，见
@@ -219,17 +296,9 @@ if (-not $SkipArchive) {
         Write-Host "  处理：删掉它们，或加 -CleanUserData 让脚本在打包前自动清理。" -ForegroundColor $ColorError
         exit 1
     }
-    $gatePy = "$ProjectRoot/venv/Scripts/python.exe"
-    if (-not (Test-Path $gatePy)) { $gatePy = "python" }
-    Write-Host "  -> 产物校验 (tools/check_build_tree.py)..." -ForegroundColor $ColorWarning
-    & $gatePy "$ProjectRoot/tools/check_build_tree.py" $sourceDir --expect-exe "OmniBox.exe"
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "ERROR: 产物校验未通过，已中止打包（详见上面的报告）" -ForegroundColor $ColorError
-        exit 1
-    }
 
     $version    = (Get-Date -Format "yyyyMMdd")
-    $archiveName = "OmniBox_${version}"
+    $archiveName = "Cubby_${version}"
 
     if (-not $useZip) {
         $archiveFile = "$OutputDir/${archiveName}.7z"
@@ -258,7 +327,7 @@ if (-not $SkipArchive) {
     Write-Host "       File: $archiveFile" -ForegroundColor $ColorSuccess
     Write-Host "       Size: ${dirSize}MB -> ${archiveSize}MB (${[math]::Round((1-$archiveSize/$dirSize)*100, 0)}% saved)" -ForegroundColor $ColorSuccess
 } else {
-    Write-Host "[3/3] Skipping archive" -ForegroundColor $ColorWarning
+    Write-Host "[4/4] Skipping archive" -ForegroundColor $ColorWarning
 }
 
 Write-Host ("=" * 46) -ForegroundColor $ColorSuccess
@@ -268,8 +337,8 @@ Write-Host ("=" * 46) -ForegroundColor $ColorSuccess
 if ($hasNonAscii -and -not $UseCleanPath) {
     Write-Host "`n[IMPORTANT] Path has non-ASCII chars. To run the exe:" -ForegroundColor $ColorWarning
     Write-Host "  1. Extract the 7z archive" -ForegroundColor $ColorWarning
-    Write-Host "  2. Move OmniBox/ folder to an ASCII path, e.g.:" -ForegroundColor $ColorWarning
-    Write-Host "     D:\OmniBox\OmniBox.exe" -ForegroundColor $ColorInfo
+    Write-Host "  2. Move Cubby/ folder to an ASCII path, e.g.:" -ForegroundColor $ColorWarning
+    Write-Host "     D:\Cubby\Cubby.exe" -ForegroundColor $ColorInfo
 }
 if (-not $upxFound) {
     Write-Host "`n[TIP] Install UPX for smaller binary: https://github.com/upx/upx/releases" -ForegroundColor $ColorWarning

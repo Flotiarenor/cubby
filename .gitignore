@@ -18,6 +18,8 @@ opencode.json
 data/
 .config/
 .build/
+.build-dist/
+.build-work/
 
 # 脚本
 scripts/
@@ -28,19 +30,30 @@ chromedriver/
 se-metadata.json
 
 docs/Releases/*.exe
+docs/Releases/*.exe.sha256
 docs/Releases/*.7z
 docs/Releases/*.zip
-docs/Releases/omnibox/
+docs/Releases/*.zip.sha256
+docs/Releases/*.tar.gz
+docs/Releases/*.tar.gz.sha256
+# Inno Setup 安装器（Windows build job 的 iscc 产物，发布链只从 CI 上传）
+Cubby-Setup-*.exe
+Cubby-Setup-*.exe.sha256
+# 发布构建的输出树（PyInstaller 的 onedir 产物，构建时才有）
 docs/Releases/__pycache__/
 
 # 构建脚本写出的打包环境依赖快照，仅供审计，不参与安装
 requirements.lock.txt
 
+# 原生内核（Rust sidecar）：cargo 输出与 build_native.py 的复制目标都不入库；
+# 源码、Cargo.lock、licenses/、BENCHMARKS.md 与文档入库。
+native/target/
+native/bin/
+
 #linux 启动脚本
-OmniBox-OneClick.ps1
+Cubby-OneClick.ps1
 
 # Linux 构建产物
 .build-linux/
-docs/Releases/OmniBox/
-docs/Releases/OmniBox.bin
-docs/Releases/*.tar.gz
+docs/Releases/Cubby/
+docs/Releases/Cubby.bin

@@ -7,6 +7,8 @@ name: ci
 #                  + 测试文件可运行性 + 文档引用一致性（本地隐私门禁只在开发机跑，runner 上必然 SKIP）
 #   docs        —— 只在变更集含 .md 时跑：文档引用一致性（AGENTS.md 的名字 / 路径 / 链接）
 #   typecheck   —— pyright（内核 + 全部插件，零错误硬门禁）
+#   native      —— Rust 原生内核门禁：cargo fmt / clippy / test，Windows + Linux
+#                  （Linux 运行器不安装 GStreamer 开发包，构建通过即证明内核没有构建期 GStreamer 链接）
 #   test        —— 构建前端 + 共享测试（tools/plugin_ci.py --core），Windows + Linux 双平台
 #   plugin      —— 每个插件一条 job（tools/plugin_ci.py --plugin <name>），Windows + Linux
 #   frontend    —— 转义一致性门禁 + vue-tsc 类型检查 + vite 构建
@@ -27,11 +29,13 @@ name: ci
 # 检查算通过"这个开关。改用 job 级过滤：一个便宜的 changes job 先算出变更集，其余 job 用
 # `if:` 决定跑不跑 —— 被 `if` 跳过的 job 会以 Success 上报，必需检查因此不会被卡住。
 #
-#   只有 .md 改动  → changes + docs（约 10 秒），代码门禁全部跳过
-#   .md + 代码     → 全跑
-#   只有代码       → 除 docs 外全跑
+#   只有 .md 改动      → changes + docs（约 10 秒），代码门禁全部跳过
+#   只有 android/**    → changes（android=true，不触发桌面端门禁）
+#   .md + 桌面代码     → 全跑
+#   只有桌面代码       → 除 docs 外全跑
 #
-# 判定规则只有两条分支（见 changes job）：`*.md` 算文档，其余任何文件都算"动了代码"。
+# 判定规则有三条分支（见 changes job）：`*.md` 算文档，`android/*` 算 Android 端，
+# 其余任何文件都算"动了桌面代码"。
 # 因此 LICENSE / .gitignore 这类少见改动会照常全跑 —— 宁可多跑一次，不要少跑一次；
 # 判定不出变更集时（例如强推导致取不到比对点）同样按"动了代码"处理。
 # 哪些东西算"代码"：除 `*.md` 之外的一切，包括 docs/Releases/**（打包 spec 与资源，是构建
@@ -60,8 +64,8 @@ permissions:
   contents: read
 
 env:
-  PYTHON_VERSION: '3.12'
-  NODE_VERSION: '20'
+  PYTHON_VERSION: '3.15'
+  NODE_VERSION: '24'
   # Windows runner 默认 ANSI cp1252；门禁与测试会输出中文，统一 UTF-8 避免 UnicodeEncodeError。
   PYTHONIOENCODING: 'utf-8'
 
@@ -72,13 +76,15 @@ jobs:
     outputs:
       code: ${{ steps.classify.outputs.code }}
       docs: ${{ steps.classify.outputs.docs }}
+      android: ${{ steps.classify.outputs.android }}
     steps:
       - uses: actions/checkout@v4
         with:
           # 要与比对点算出完整变更集，浅克隆里没有那些对象
           fetch-depth: 0
 
-      # 判定只有两条分支：`*.md` 算文档，其余任何文件都算"动了代码"。
+      # 判定有三条分支：`*.md` 算文档，`android/*` 算 Android 端（不触发桌面端门禁），
+      # 其余任何文件都算"动了桌面代码"。
       # 用 bash 的 case 而不是 on: 上的 `**/*.md`：case 模式里 `*` 可以跨 `/`，根目录与
       # 任意层级的 .md 都命中，不依赖 `**` 是否匹配"零个目录"（这一点文档没有定论）。
       - id: classify
@@ -94,6 +100,7 @@ jobs:
             echo "手动触发：全部跑"
             echo "code=true" >> "$GITHUB_OUTPUT"
             echo "docs=true" >> "$GITHUB_OUTPUT"
+            echo "android=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -116,11 +123,13 @@ jobs:
 
           code=false
           docs=false
+          android=false
           while IFS= read -r f; do
             [ -z "$f" ] && continue
             case "$f" in
-              *.md) docs=true ;;
-              *)    code=true ;;
+              *.md)      docs=true ;;
+              android/*) android=true ;;
+              *)         code=true ;;
             esac
           done <<< "$changed"
 
@@ -132,6 +141,7 @@ jobs:
 
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "docs=$docs" >> "$GITHUB_OUTPUT"
+          echo "android=$android" >> "$GITHUB_OUTPUT"
 
   docs:
     name: docs（AGENTS.md 引用一致性）
@@ -196,8 +206,6 @@ jobs:
         run: python tools/check_plugins.py
 
       # 后端分层门禁：禁 Mixin 切分、文件行数上限、只有入口可以加载兄弟模块。
-      # 尚未迁移的插件靠 tools/layering_allowlist/<plugin>.txt 豁免（每个插件一份，
-      # 迁移完成即删除），因此这条步骤在迁移进行中是"逐插件收紧"的棘轮。
       - name: 插件后端分层检查
         run: python tools/check_plugin_layering.py
 
@@ -209,6 +217,16 @@ jobs:
 
       - name: 图标 sprite 一致性（sprite ↔ icon_data ↔ 引用）
         run: python tools/build_icons.py --check
+
+      # 图标按像素比对（不比压缩字节，避免 zlib 版本差异导致误报）：只有几何绘制、不读字体，所以能跑在 Linux 的 lint 上。
+      - name: 应用图标一致性（res/brand ↔ 生成脚本，按像素比对、不读字体）
+        run: python tools/build_brand.py --check-icons
+
+      # 向导图只做形态校验（存在 / 可解码 / 尺寸对得上三档 DPI）：向导图要用 Windows
+      # 系统字体渲染，而 runner 上没有那套字体、Server 镜像的字体版本也不同，逐字节
+      # 比对只会在 CI 上红。逐字节那一份留给本地提交前的 --check（见 AGENTS.md）。
+      - name: 安装器向导图形态（存在 / 可解码 / 尺寸，不读字体）
+        run: python tools/build_brand.py --check-banners
 
       - name: 测试文件可运行性（tests/test_*.py 必须真的有用例）
         run: python tools/check_tests.py
@@ -235,7 +253,7 @@ jobs:
             requirements.txt
             requirements-dev.txt
 
-      - name: 安装依赖（pyright 需要能解析 flask/PIL/webview）
+      - name: 安装依赖（pyright 需要能解析 flask/webview 等；含开发期 Pillow）
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements-dev.txt
@@ -245,6 +263,240 @@ jobs:
       - name: pyright（内核 + 全部插件，零错误门禁）
         run: python -m pyright main.py shell tools plugins
 
+  native:
+    name: native（cargo fmt / clippy / test，${{ matrix.os }}）
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+
+      # 工具链版本只有 native/rust-toolchain.toml 一处来源（channel 与 components）：
+      # 用标准库 tomllib 读出来交给 rustup，ci.yml 不另抄一份版本号或组件名。
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: 读取固定的 Rust 工具链（native/rust-toolchain.toml）
+        id: rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - >> "$GITHUB_OUTPUT" <<'PY'
+          import tomllib
+          from pathlib import Path
+
+          toolchain = tomllib.loads(Path('native/rust-toolchain.toml').read_text(encoding='utf-8'))['toolchain']
+          print(f"channel={toolchain['channel']}")
+          print("components=" + " ".join(toolchain.get('components', [])))
+          PY
+
+      - name: 安装固定 Rust 工具链（channel 与 components 来自工具链文件）
+        run: |
+          rustup toolchain install ${{ steps.rust.outputs.channel }} --profile minimal
+          rustup component add --toolchain ${{ steps.rust.outputs.channel }} ${{ steps.rust.outputs.components }}
+
+      # 目标平台不在工具链文件里：各平台 job 自己追加（Windows / Linux 各自的宿主目标）。
+      - name: 追加平台目标
+        run: rustup target add --toolchain ${{ steps.rust.outputs.channel }} ${{ matrix.target }}
+
+      # cargo 的构建输出与下载缓存；key 跟着 Cargo.lock 与工具链文件走，按 OS 分开。
+      - name: 缓存 native/target
+        uses: actions/cache@v4
+        with:
+          path: |
+            native/target
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ runner.os }}-${{ hashFiles('native/Cargo.lock', 'native/rust-toolchain.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
+
+      # 都在 native/ 下执行：cargo 按当前目录向上找到 rust-toolchain.toml，使用的就是上面装的固定工具链。
+      # Linux 运行器不安装任何 GStreamer 开发包：这一组检查通过本身就证明内核没有构建期 GStreamer 链接；
+      # 真实解码所需的 Rust 工具链、GStreamer 运行时插件与样本生成由 kernel-e2e job 配置。
+      - name: 格式检查（cargo fmt --check）
+        working-directory: native
+        run: cargo fmt --check
+
+      - name: 静态检查（cargo clippy --all-targets -- -D warnings）
+        working-directory: native
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: 单元测试（cargo test --locked）
+        working-directory: native
+        run: cargo test --locked
+
+  kernel-e2e:
+    name: kernel-e2e（真实平台解码，${{ matrix.label }}）
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: windows
+            mode: windows
+            target: x86_64-pc-windows-msvc
+            kernel: native/bin/windows-x86_64/cubby-kernel.exe
+          - os: ubuntu-latest
+            label: linux-with-gstreamer
+            mode: with-gstreamer
+            target: x86_64-unknown-linux-gnu
+            kernel: native/bin/linux-x86_64/cubby-kernel
+          - os: ubuntu-latest
+            label: linux-no-gstreamer
+            mode: no-gstreamer
+            target: x86_64-unknown-linux-gnu
+            kernel: native/bin/linux-x86_64/cubby-kernel
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      # 工具链版本只有 native/rust-toolchain.toml 一处来源（channel 与 components），
+      # 与 native job 同一读法，不在 workflow 里抄第二份版本号。
+      - name: 读取固定的 Rust 工具链（native/rust-toolchain.toml）
+        id: rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - >> "$GITHUB_OUTPUT" <<'PY'
+          import tomllib
+          from pathlib import Path
+
+          toolchain = tomllib.loads(Path('native/rust-toolchain.toml').read_text(encoding='utf-8'))['toolchain']
+          print(f"channel={toolchain['channel']}")
+          print("components=" + " ".join(toolchain.get('components', [])))
+          PY
+
+      # no-gstreamer 的内核在干净容器里构建，宿主不需要 Rust（容器内用同一 channel/components）。
+      - name: 安装固定 Rust 工具链（channel 与 components 来自工具链文件）
+        if: matrix.mode != 'no-gstreamer'
+        run: |
+          rustup toolchain install ${{ steps.rust.outputs.channel }} --profile minimal
+          rustup component add --toolchain ${{ steps.rust.outputs.channel }} ${{ steps.rust.outputs.components }}
+
+      - name: 追加平台目标
+        if: matrix.mode != 'no-gstreamer'
+        run: rustup target add --toolchain ${{ steps.rust.outputs.channel }} ${{ matrix.target }}
+
+      # 与 native job 共用同一份 cargo 缓存（key 只跟 Cargo.lock 与工具链文件走）。
+      - name: 缓存 native/target
+        if: matrix.mode != 'no-gstreamer'
+        uses: actions/cache@v4
+        with:
+          path: |
+            native/target
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ runner.os }}-${{ hashFiles('native/Cargo.lock', 'native/rust-toolchain.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
+
+      - name: 安装 ffmpeg（Windows runner）
+        if: matrix.mode == 'windows'
+        run: choco install ffmpeg -y --no-progress
+
+      # with-gstreamer：装运行时插件集合（不进内核构建；内核只做运行时可选加载）。
+      # 含 plugins-bad（h264parse 等解析器）与 plugins-libav（avdec_h264）配合 libx264 MP4 样本。
+      - name: 安装 ffmpeg 与 GStreamer 运行时插件（Linux with-gstreamer）
+        if: matrix.mode == 'with-gstreamer'
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg \
+            gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad gstreamer1.0-libav
+
+      - name: 构建内核（Windows / Linux with-gstreamer 宿主）
+        if: matrix.mode != 'no-gstreamer'
+        run: |
+          python tools/build_native.py
+          python tools/build_native.py --check
+
+      - name: 真实 H.264 样本与内核协议会话（Windows 平台解码）
+        if: matrix.mode == 'windows'
+        shell: pwsh
+        run: |
+          $samples = Join-Path $env:RUNNER_TEMP 'cubby-kernel-e2e-samples'
+          if (Test-Path $samples) { Remove-Item -Recurse -Force $samples }
+          # 先由合成构造器补齐 17 种同名样本；本趟不断言抽帧。
+          python tools/debug/kernel_session.py --bin ${{ matrix.kernel }} --samples $samples
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # 再把 sample.mp4 覆盖为 ffmpeg 生成的真实 H.264（其余 16 种保持合成样本）。
+          New-Item -ItemType Directory -Force -Path $samples | Out-Null
+          ffmpeg -hide_banner -loglevel error -y -f lavfi -i "testsrc=duration=1.2:size=320x240:rate=10" -f lavfi -i "sine=frequency=440:duration=1.2" -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest (Join-Path $samples 'sample.mp4')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # 真实 H.264 样本上断言抽帧成功（Windows：Media Foundation / Shell 缩略图）。
+          python tools/debug/kernel_session.py --bin ${{ matrix.kernel }} --samples $samples --no-generate --expect-frame
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: 真实 H.264 样本与内核协议会话（Linux with-gstreamer）
+        if: matrix.mode == 'with-gstreamer'
+        run: |
+          set -euo pipefail
+          samples="$RUNNER_TEMP/cubby-kernel-e2e-samples"
+          rm -rf "$samples"
+          # 先由合成构造器补齐 17 种同名样本；这两趟都以 DISPLAY= 运行（内核不依赖窗口系统）。
+          DISPLAY= python tools/debug/kernel_session.py --bin ${{ matrix.kernel }} --samples "$samples"
+          # 再把 sample.mp4 覆盖为 ffmpeg 生成的真实 H.264（其余 16 种保持合成样本）。
+          ffmpeg -hide_banner -loglevel error -y -f lavfi -i "testsrc=duration=1.2:size=320x240:rate=10" -f lavfi -i "sine=frequency=440:duration=1.2" -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest "$samples/sample.mp4"
+          DISPLAY= python tools/debug/kernel_session.py --bin ${{ matrix.kernel }} --samples "$samples" --no-generate --expect-frame
+
+      # no-gstreamer：干净容器内先确认没有 GStreamer 库/包，再构建内核并以空 DISPLAY 跑协议会话；
+      # parse_audio/probe_video 仍可用，decoders.video_frame 为空、抽帧为 decoder_unavailable。
+      - name: 干净容器内无 GStreamer 解码断言（Linux no-gstreamer）
+        if: matrix.mode == 'no-gstreamer'
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD:/src" -w /src \
+            -e RUST_CHANNEL='${{ steps.rust.outputs.channel }}' \
+            -e RUST_COMPONENTS='${{ steps.rust.outputs.components }}' \
+            -e DISPLAY= \
+            python:3.15-slim-trixie bash -lc '
+              set -euo pipefail
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y -qq build-essential curl ca-certificates ffmpeg
+              if ldconfig -p | grep -qi gstreamer; then
+                echo "::error::no-gstreamer 容器里出现了 GStreamer 共享库"
+                ldconfig -p | grep -i gstreamer
+                exit 1
+              fi
+              if dpkg -l | grep -qi gstreamer; then
+                echo "::error::no-gstreamer 容器里装了 GStreamer 包"
+                dpkg -l | grep -i gstreamer
+                exit 1
+              fi
+              export RUSTUP_HOME=/tmp/rustup CARGO_HOME=/tmp/cargo
+              export PATH="/tmp/cargo/bin:$PATH"
+              curl -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain "$RUST_CHANNEL"
+              rustup component add --toolchain "$RUST_CHANNEL" $RUST_COMPONENTS
+              rustup target add --toolchain "$RUST_CHANNEL" x86_64-unknown-linux-gnu
+              python3 tools/build_native.py
+              python3 tools/build_native.py --check
+              samples=/tmp/cubby-kernel-e2e-samples
+              rm -rf "$samples"
+              # 先合成 17 种样本（本趟不断言抽帧），再把 sample.mp4 覆盖为真实 H.264。
+              python3 tools/debug/kernel_session.py --bin native/bin/linux-x86_64/cubby-kernel --samples "$samples"
+              ffmpeg -hide_banner -loglevel error -y -f lavfi -i "testsrc=duration=1.2:size=320x240:rate=10" -f lavfi -i "sine=frequency=440:duration=1.2" -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest "$samples/sample.mp4"
+              python3 tools/debug/kernel_session.py --bin native/bin/linux-x86_64/cubby-kernel --samples "$samples" --no-generate --expect-no-decoder
+            '
+
   test:
     name: test（${{ matrix.os }} / py${{ matrix.python }}）
     needs: changes
@@ -253,8 +505,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
-        python: ['3.11', '3.12']
+        include:
+          - os: windows-latest
+            python: '3.15'
+          - os: ubuntu-latest
+            python: '3.15'
     steps:
       - uses: actions/checkout@v4
 
@@ -316,7 +571,7 @@ jobs:
       - name: 安装依赖
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+          python -m pip install -r requirements-dev.txt
 
       # 每个插件一条独立 job：失败能直接落到插件名；测试归属由 tools/plugin_ci.py 按
       # test_<插件名下划线>_* 前缀决定，新增插件不需要改本文件。
@@ -429,11 +684,12 @@ jobs:
     # 打包不在每次 push / PR 上跑：省掉 Linux + Windows 两个 runner 与约 100s 墙钟。
     # 覆盖率没有丢：
     #   - 改到打包相关文件（docs/Releases/**、requirements*.txt、pyproject.toml、
-    #     tools/check_packaging.py、tools/check_build_tree.py）时，package-smoke.yml
-    #     会在 PR 与 main/develop push 上按路径触发，跑的是同一套双平台 PyInstaller
-    #     + check_build_tree.py 产物校验；
+    #     tools/check_packaging.py、tools/check_build_tree.py、native/**、tools/build_native.py、
+    #     licenses/**、LICENSE、NOTICE、THIRD_PARTY_NOTICES.md、shell/backend/native_platform.py 等）时，
+    #     package-smoke.yml 会在 PR 与 main/develop push 上按路径触发，跑的是同一套双平台
+    #     内核构建 + PyInstaller + check_build_tree.py 产物校验；
     #   - 进主干（push main）或手动触发时，这里再各跑一次，作为"改应用代码把打包
-    #     悄悄改坏"（例如新增 PyInstaller 看不见的导入）的最后一道闸。
+    #     悄悄改坏"（例如新增 PyInstaller 看不见的导入或漏收内核）的最后一道闸。
     if: ${{ needs.changes.outputs.code == 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -441,22 +697,23 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            spec: docs/Releases/omnibox.spec
+            spec: docs/Releases/cubby.spec
             dist: .build-dist
-            expect_exe: OmniBox.exe
+            expect_exe: Cubby.exe
+            target: x86_64-pc-windows-msvc
+            kernel: native/bin/windows-x86_64/cubby-kernel.exe
           - os: ubuntu-latest
-            spec: docs/Releases/omnibox-linux.spec
+            spec: docs/Releases/cubby-linux.spec
             dist: .build-dist
-            expect_exe: OmniBox.bin
+            expect_exe: Cubby.bin
+            target: x86_64-unknown-linux-gnu
+            kernel: native/bin/linux-x86_64/cubby-kernel
     steps:
       - uses: actions/checkout@v4
 
-      # Windows 走 setup-python；Linux 用发行版 python3 + venv —— setup-python 那份
-      # libpython 与打包产物不兼容：产物启动时报
-      # "Failed to load Python shared library .../libpython3.12.so.1.0"（详见 release.yml
-      # build job 的注释）。venv 的 bin 追加到 GITHUB_PATH，后续 `python` 就是它。
+      # 两个平台都用 setup-python：Windows 在宿主跑 PyInstaller；Linux 的构建在
+      # python:3.15-slim-trixie 容器内完成，宿主 Python 只服务工具脚本（check_build_tree 等）。
       - uses: actions/setup-python@v5
-        if: runner.os == 'Windows'
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
@@ -464,16 +721,26 @@ jobs:
             requirements.txt
             requirements-dev.txt
 
-      - name: Linux 构建前置（发行版 Python + venv + binutils）
-        if: runner.os == 'Linux'
+      - name: 读取固定的 Rust 工具链（native/rust-toolchain.toml）
+        id: rust
+        shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq python3 python3-venv python3-pip binutils
-          # venv 放在工作区**外面**：放进仓库会被 ruff 之类的工具当成源码扫到
-          # （extend-exclude 里没有 .venv-build，实测 verify 的 ruff 直接炸掉）。
-          python3 -m venv "$RUNNER_TEMP/omnibox-build-venv"
-          echo "$RUNNER_TEMP/omnibox-build-venv/bin" >> "$GITHUB_PATH"
+          python - >> "$GITHUB_OUTPUT" <<'PY'
+          import tomllib
+          from pathlib import Path
+
+          toolchain = tomllib.loads(Path('native/rust-toolchain.toml').read_text(encoding='utf-8'))['toolchain']
+          print(f"channel={toolchain['channel']}")
+          print("components=" + " ".join(toolchain.get('components', [])))
+          PY
+
+      - name: 安装固定 Rust 工具链（Windows 宿主）
+        if: runner.os == 'Windows'
+        run: |
+          rustup toolchain install ${{ steps.rust.outputs.channel }} --profile minimal
+          rustup component add --toolchain ${{ steps.rust.outputs.channel }} ${{ steps.rust.outputs.components }}
+          rustup target add --toolchain ${{ steps.rust.outputs.channel }} ${{ matrix.target }}
 
       - uses: actions/setup-node@v4
         with:
@@ -492,7 +759,16 @@ jobs:
           npm --prefix shell/frontend ci
           npm --prefix shell/frontend run build
 
-      - name: PyInstaller 打包
+      # 所有打包入口都在 PyInstaller 之前构建内核：Windows 宿主装固定 Rust 后构建；
+      # Linux 在 trixie 容器内构建（见下一步），与发布产物保持同一 glibc 2.41 基线。
+      - name: 构建原生内核（Windows 宿主）
+        if: runner.os == 'Windows'
+        run: |
+          python tools/build_native.py
+          python tools/build_native.py --check
+
+      - name: PyInstaller 打包（Windows）
+        if: runner.os == 'Windows'
         run: >-
           python -m PyInstaller
           --workpath .build-work
@@ -501,15 +777,82 @@ jobs:
           --log-level WARN
           ${{ matrix.spec }}
 
+      # Linux 产物在 python:3.15-slim-trixie 容器里构建（glibc 2.41 基线）：容器内装固定
+      # Rust 与既有构建依赖，先 build_native 再 PyInstaller；宿主不安装 Rust、也不用宿主二进制。
+      - name: 内核构建 + PyInstaller 打包（Linux，python:3.15-slim-trixie 容器）
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD:/src" -w /src \
+            -e RUST_CHANNEL='${{ steps.rust.outputs.channel }}' \
+            -e RUST_COMPONENTS='${{ steps.rust.outputs.components }}' \
+            python:3.15-slim-trixie bash -lc '
+            set -euo pipefail
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get install -y -qq binutils build-essential ninja-build pkg-config \
+              libgirepository-2.0-dev libcairo2-dev \
+              gir1.2-gtk-3.0 gir1.2-webkit2-4.1 curl ca-certificates
+            export RUSTUP_HOME=/tmp/rustup CARGO_HOME=/tmp/cargo
+            export PATH="/tmp/cargo/bin:$PATH"
+            curl -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain "$RUST_CHANNEL"
+            rustup component add --toolchain "$RUST_CHANNEL" $RUST_COMPONENTS
+            rustup target add --toolchain "$RUST_CHANNEL" x86_64-unknown-linux-gnu
+            python -m venv /tmp/venv
+            /tmp/venv/bin/pip install -q --upgrade pip
+            /tmp/venv/bin/pip install -q -r requirements-dev.txt
+            /tmp/venv/bin/pip install -q "PyGObject==3.58.2"
+            /tmp/venv/bin/python tools/build_native.py
+            /tmp/venv/bin/python tools/build_native.py --check
+            /tmp/venv/bin/python -m PyInstaller --workpath .build-work --distpath .build-dist --noconfirm --log-level WARN docs/Releases/cubby-linux.spec
+            # 产物内核在 trixie 基线内构建；显式补可执行位（不依赖 PyInstaller 对数据文件权限的行为）
+            chmod +x .build-dist/Cubby/native/bin/linux-x86_64/cubby-kernel
+            # 只跑 HTTP 服务的启动器随 datas 进来不保留可执行位，check_build_tree 会断言可执行
+            chmod +x .build-dist/Cubby/cubby-web.sh
+            # 依赖快照写到产物目录树之外：只用于审计构建环境，不能随包分发。
+            /tmp/venv/bin/pip freeze > .build-dist/requirements.lock.txt
+            echo "--- requirements.lock.txt（仅审计，不随包分发）---"
+            cat .build-dist/requirements.lock.txt
+          '
+
       - name: 校验产物内容
         run: >-
           python tools/check_build_tree.py
-          ${{ matrix.dist }}/OmniBox
+          ${{ matrix.dist }}/Cubby
           --expect-exe ${{ matrix.expect_exe }}
+
+      # 直跑冒烟覆盖全部打包入口（不在本 job 做 --app-url 应用冒烟）。
+      - name: 产物内内核直跑冒烟（Windows）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $samples = Join-Path $env:RUNNER_TEMP 'cubby-product-kernel-samples'
+          python tools/debug/kernel_session.py --bin .build-dist/Cubby/${{ matrix.kernel }} --samples $samples
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # trixie 构建的内核以 glibc 2.41 为基线，ubuntu-latest 宿主 glibc 2.39 无法直接运行，
+      # 放到 debian:13 容器里直跑冒烟。
+      - name: 产物内内核直跑冒烟（Linux，debian:13 容器）
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD:/src:ro" -w /src debian:13 bash -lc '
+            set -euo pipefail
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq >/dev/null
+            apt-get install -y -qq python3 >/dev/null
+            python3 tools/debug/kernel_session.py --bin .build-dist/Cubby/${{ matrix.kernel }} --samples /tmp/cubby-product-kernel-samples
+          '
 
       - name: 上传产物（供人工验证，非发布）
         uses: actions/upload-artifact@v4
         with:
-          name: omnibox-preview-${{ matrix.os }}
-          path: ${{ matrix.dist }}/OmniBox
+          name: cubby-preview-${{ matrix.os }}
+          path: ${{ matrix.dist }}/Cubby
+          # 产物在 .build-dist/ 下，而 upload-artifact v4 默认把"点开头的目录里的文件"
+          # 当隐藏文件排除（include-hidden-files 默认 false）：不加这一行会得到 0 个文件，
+          # 只打印一条 warning 就交出一个空 artifact。if-no-files-found 再兜一层，
+          # 让"路径写错/过滤语义变化"变成红的，而不是静默的空包。
+          include-hidden-files: true
+          if-no-files-found: error
           retention-days: 7

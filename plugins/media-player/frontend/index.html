@@ -73,7 +73,10 @@
             </div>
             <div class="mp-progress-row">
               <span id="time-current" class="mp-time">00:00</span>
-              <input type="range" id="progress-bar" class="mp-range mp-progress" min="0" max="100" value="0" step="0.1">
+              <div class="mp-seek-wrap" id="player-seek-wrap">
+                <input type="range" id="progress-bar" class="mp-range mp-progress" min="0" max="100" value="0" step="0.1">
+                <span class="mp-seek-tip" id="player-seek-tip">00:00</span>
+              </div>
               <span id="time-duration" class="mp-time">00:00</span>
             </div>
           </div>
@@ -96,25 +99,105 @@
       <div class="view-content mp-content obx-scroll" id="media-content"></div>
     </div>
 
-    <!-- ===== 歌词沉浸页 ===== -->
-    <div class="mp-lyrics-page" id="lyrics-page">
+    <!-- ===== 音乐全屏沉浸页 ===== -->
+    <div class="mp-lyrics-page" id="lyrics-page" data-visual="vinyl">
       <div class="mp-lyrics-bg" id="lyrics-page-bg"></div>
       <div class="mp-lyrics-aurora" id="lyrics-page-aurora"></div>
+      <div class="mp-lyrics-scrim"></div>
       <canvas id="lyrics-viz-canvas" class="mp-lyrics-viz"></canvas>
+
       <div class="mp-lyrics-toolbar">
-        <button class="mp-ghost-btn mp-ghost-light" id="btn-lyrics-back" title="返回"><svg class="obx-icon"><use href="#arrow-left"></use></svg></button>
-        <span class="mp-lyrics-title" id="lyrics-page-title">未在播放</span>
-        <button class="mp-ghost-btn mp-ghost-light" id="btn-lyrics-settings" title="歌词设置"><svg class="obx-icon"><use href="#settings"></use></svg></button>
+        <button class="mp-ghost-btn mp-ghost-light" id="btn-lyrics-back" title="收起全屏">
+          <svg class="obx-icon"><use href="#chevron-down"></use></svg>
+        </button>
+        <div class="mp-lyrics-toolbar-spacer"></div>
+        <button class="mp-ghost-btn mp-ghost-light mp-lyrics-style-btn" id="btn-lyrics-style" title="切换黑胶 / 封面样式">
+          <svg class="obx-icon"><use href="#disc"></use></svg>
+          <span id="lyrics-style-label">黑胶</span>
+        </button>
       </div>
-      <div class="mp-lyrics-body">
-        <div class="mp-lyrics-content" id="lyrics-page-content">
-          <div class="mp-lyrics-empty">暂无歌词</div>
+
+      <div class="mp-lyrics-stage">
+        <div class="mp-lyrics-visual">
+          <div class="mp-lyrics-disc-outer" id="lyrics-disc-outer">
+            <div class="mp-lyrics-disc" id="lyrics-disc">
+              <div class="mp-lyrics-disc-grooves"></div>
+              <div class="mp-lyrics-cover" id="lyrics-cover">
+                <img id="lyrics-cover-img" alt="" draggable="false">
+              </div>
+            </div>
+          </div>
+          <div class="mp-lyrics-center-meta">
+            <div class="mp-lyrics-center-title" id="lyrics-center-title">未在播放</div>
+            <div class="mp-lyrics-center-sub" id="lyrics-center-sub"></div>
+          </div>
+        </div>
+
+        <div class="mp-lyrics-pane">
+          <div class="mp-lyrics-header">
+            <h1 class="mp-lyrics-title" id="lyrics-page-title">未在播放</h1>
+            <div class="mp-lyrics-meta" id="lyrics-page-meta"></div>
+          </div>
+          <div class="mp-lyrics-body">
+            <div class="mp-lyrics-content" id="lyrics-page-content">
+              <div class="mp-lyrics-empty">暂无歌词</div>
+            </div>
+          </div>
         </div>
       </div>
-      <div class="mp-lyrics-progress">
-        <span class="mp-time" id="lyrics-time-current">00:00</span>
-        <input type="range" id="lyrics-progress-bar" class="mp-range mp-progress" min="0" max="100" value="0" step="0.1">
-        <span class="mp-time" id="lyrics-time-duration">00:00</span>
+
+      <div class="mp-lyrics-dock">
+        <div class="mp-lyrics-progress">
+          <div class="mp-seek-wrap mp-seek-wrap--full" id="lyrics-seek-wrap">
+            <input type="range" id="lyrics-progress-bar" class="mp-range mp-progress" min="0" max="100" value="0" step="0.1">
+            <span class="mp-seek-tip" id="lyrics-seek-tip">00:00</span>
+          </div>
+        </div>
+        <div class="mp-lyrics-controls">
+          <div class="mp-lyrics-dock-left">
+            <div class="mp-lyrics-dock-track">
+              <div class="mp-lyrics-dock-title" id="lyrics-dock-title">未在播放</div>
+              <div class="mp-lyrics-dock-artist" id="lyrics-dock-artist"></div>
+            </div>
+            <button id="btn-lyrics-fav" class="mp-icon-btn" title="喜欢">
+              <svg class="obx-icon"><use href="#heart"></use></svg>
+            </button>
+            <div class="mp-lyrics-time-group">
+              <span class="mp-time" id="lyrics-time-current">00:00</span>
+              <span class="mp-lyrics-time-sep">/</span>
+              <span class="mp-time" id="lyrics-time-duration">00:00</span>
+            </div>
+          </div>
+
+          <div class="mp-lyrics-dock-center">
+            <button id="btn-lyrics-mode" class="mp-icon-btn" title="顺序播放">
+              <svg class="obx-icon"><use href="#repeat"></use></svg>
+            </button>
+            <button id="btn-lyrics-prev" class="mp-icon-btn" title="上一曲">
+              <svg class="obx-icon"><use href="#skip-back"></use></svg>
+            </button>
+            <button id="btn-lyrics-play" class="mp-lyrics-play-btn" title="播放/暂停">
+              <svg class="obx-icon"><use href="#play"></use></svg>
+            </button>
+            <button id="btn-lyrics-next" class="mp-icon-btn" title="下一曲">
+              <svg class="obx-icon"><use href="#skip-forward"></use></svg>
+            </button>
+            <button id="btn-lyrics-queue" class="mp-icon-btn" title="播放队列">
+              <svg class="obx-icon"><use href="#list-music"></use></svg>
+            </button>
+          </div>
+
+          <div class="mp-lyrics-dock-right">
+            <span class="mp-lyrics-badge hidden" id="lyrics-quality-badge"></span>
+            <div class="mp-volume">
+              <button id="btn-lyrics-volume-icon" class="mp-icon-btn" title="静音">
+                <svg class="obx-icon"><use href="#volume-2"></use></svg>
+              </button>
+              <input type="range" id="lyrics-volume-bar" class="mp-range mp-volume-bar" min="0" max="1" step="0.02" value="1">
+            </div>
+            <button id="btn-lyrics-exit" class="mp-icon-btn" title="退出全屏">⛶</button>
+          </div>
+        </div>
       </div>
     </div>
 

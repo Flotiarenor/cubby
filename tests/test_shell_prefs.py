@@ -117,6 +117,13 @@ class ShellPrefsKeyValidationTests(ShellPrefsTestCase):
         self.assertEqual(startup['page'], 'settings')
         self.assertNotIn('nope', startup)
 
+    def test_android_drawer_startup_pref_is_boolean(self):
+        self.prefs.apply_patch({'startup': {'openDrawerOnLaunch': True}})
+        self.assertIs(self.prefs.read()['startup']['openDrawerOnLaunch'], True)
+        self.prefs.apply_patch({'startup': {'openDrawerOnLaunch': 'yes'}})
+        self.assertIs(self.prefs.read()['startup']['openDrawerOnLaunch'], True,
+                      '非布尔值不按真值处理，也不覆盖已有的合法值')
+
 
 class ShellPrefsAppearanceTests(ShellPrefsTestCase):
     """外观是开放式键集：只校验名字与取值形状。"""

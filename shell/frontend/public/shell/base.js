@@ -1,5 +1,5 @@
 /**
- * This product includes software developed by flotiarenor.Copyright 2026 flotiarenor
+ * This product includes software developed by Flotiarenor. Copyright 2026 Flotiarenor
  * 共享运行时 · 基础层：插件生命周期钩子（onShow / onHide / onDispose）、内核 → 插件的消息接收、
  * Bridge（与后端通信）、Utils（转义 / 图标 / 文本工具）。
  *
@@ -13,7 +13,7 @@
  */
 
 /**
- * This product includes software developed by flotiarenor.Copyright 2026 flotiarenor
+ * This product includes software developed by Flotiarenor. Copyright 2026 Flotiarenor
  * Shell 注入的基础运行时
  * 提供：Bridge（通信）、Utils（工具）、通用 UI 组件函数
  */
@@ -40,7 +40,7 @@ window.PluginLifecycle = (function() {
       try {
         list[i]();
       } catch (e) {
-        console.error('[OmniBox] on' + label + ' 钩子抛异常:', e);
+        console.error('[Cubby] on' + label + ' 钩子抛异常:', e);
       }
     }
   }
@@ -56,7 +56,7 @@ window.PluginLifecycle = (function() {
     // 注册时若已可见（插件在 onShow 里做"进入即恢复"是常见写法），立刻补一次
     add(hooks.show, fn);
     if (state.visible && !state.disposed && typeof fn === 'function') {
-      try { fn(); } catch (e) { console.error('[OmniBox] onShow 钩子抛异常:', e); }
+      try { fn(); } catch (e) { console.error('[Cubby] onShow 钩子抛异常:', e); }
     }
   }
 
@@ -70,7 +70,7 @@ window.PluginLifecycle = (function() {
   function onHide(fn) {
     add(hooks.hide, fn);
     if (!state.visible && !state.disposed && typeof fn === 'function') {
-      try { fn(); } catch (e) { console.error('[OmniBox] onHide 钩子抛异常:', e); }
+      try { fn(); } catch (e) { console.error('[Cubby] onHide 钩子抛异常:', e); }
     }
   }
 
@@ -84,7 +84,7 @@ window.PluginLifecycle = (function() {
   function onDispose(fn) {
     add(hooks.dispose, fn);
     if (state.disposed && typeof fn === 'function') {
-      try { fn(); } catch (e) { console.error('[OmniBox] onDispose 钩子抛异常:', e); }
+      try { fn(); } catch (e) { console.error('[Cubby] onDispose 钩子抛异常:', e); }
     }
   }
 
@@ -158,7 +158,7 @@ window.addEventListener('message', function(event) {
   if (!isMessageFromShell(event)) return;
   var data = event.data;
   if (!data || typeof data.type !== 'string') return;
-  if (data.type === 'omnibox:appearance') {
+  if (data.type === 'cubby:appearance') {
     var alpha = Number(data.alpha);
     if (alpha === alpha) {
       alpha = Math.max(0, Math.min(100, Math.round(alpha)));
@@ -167,20 +167,20 @@ window.addEventListener('message', function(event) {
     }
     return;
   }
-  if (data.type === 'omnibox:settings-changed') {
+  if (data.type === 'cubby:settings-changed') {
     // 壳通知设置已变更：整页重载（插件自身状态由设置重新拉取）
     window.location.href = window.location.href.split('?')[0] + '?_t=' + Date.now();
     return;
   }
-  if (data.type === 'omnibox:plugin-shown') {
+  if (data.type === 'cubby:plugin-shown') {
     window.PluginLifecycle.setVisible(true);
     return;
   }
-  if (data.type === 'omnibox:plugin-hidden') {
+  if (data.type === 'cubby:plugin-hidden') {
     window.PluginLifecycle.setVisible(false);
     return;
   }
-  if (data.type === 'omnibox:plugin-dispose') {
+  if (data.type === 'cubby:plugin-dispose') {
     window.PluginLifecycle.dispose();
   }
 });

@@ -39,26 +39,9 @@ FRONTEND_DIR = PROJECT_ROOT / 'shell' / 'frontend'
 REGISTRY = 'https://registry.npmjs.org'
 
 # 当前接受、且只能在同一层级修掉的漏洞：advisory 的 GHSA 编号 → (包名, 接受理由, 何时能消)
-ACCEPTED: dict = {
-    'GHSA-4w7w-66w2-5vf9': (
-        'vite', '仅 vite dev server 的 .map 路径穿越受影，打包产物不含 dev server', 'vite 8'),
-    'GHSA-v6wh-96g9-6wx3': (
-        'vite', 'launch-editor 经 UNC 路径泄露 NTLMv2 哈希，仅 vite dev server', 'vite 8'),
-    'GHSA-fx2h-pf6j-xcff': (
-        'vite', 'server.fs.deny 在 Windows 备用路径上被绕过，仅 vite dev server', 'vite 8'),
-    'GHSA-67mh-4wv8-2f99': (
-        'esbuild', 'vite 传递依赖；同样的 dev server 场景，随 vite 一并解决', 'vite 8'),
-    'GHSA-587h-7wmj-h5pm': (
-        'vite', 'launch-editor 的 Windows 路径检查绕过，仅 vite dev server', 'vite 8'),
-    'GHSA-698v-4r3x-3vcv': (
-        'vite', 'launch-editor 参数转义遗漏，仅 vite dev server', 'vite 8'),
-    'GHSA-9jrq-w75r-8gcw': (
-        'vite', 'dev server 自定义中间件的跨源脚本执行，打包产物不含 dev server', 'vite 8'),
-    'GHSA-r825-w8mm-5pxw': (
-        'vite', 'launch-editor 参数被当作编辑器参数解析，仅 vite dev server', 'vite 8'),
-    'GHSA-rq7h-c2jc-7f22': (
-        'vite', 'server.fs.allow 在特定路径下被绕过，仅 vite dev server', 'vite 8'),
-}
+# 前端已升到 Vite 8.4.4 + @vitejs/plugin-vue 6.1.1：Vite 8 不再使用 esbuild 开发服务器，
+# 旧表里的 vite / esbuild 公告均已不在当前 `npm audit` 报告中。
+ACCEPTED: dict = {}
 
 
 def _run_audit() -> dict | None:
@@ -168,10 +151,13 @@ def main() -> int:
             print(f'[error] {error}', file=sys.stderr)
         return 1
 
-    print(
-        f'check_npm_audit: OK（无未接受漏洞；已接受 {len(ACCEPTED)} 条，'
-        f'均为 {accepted_summary()} 的 dev server 问题，随 vite 8 升级消除）'
-    )
+    if ACCEPTED:
+        print(
+            f'check_npm_audit: OK（无未接受漏洞；已接受 {len(ACCEPTED)} 条，'
+            f'均为 {accepted_summary()} 的 dev server 问题，随 vite 8 升级消除）'
+        )
+    else:
+        print('check_npm_audit: OK（无未接受漏洞；例外表为空）')
     return 0
 
 

@@ -1,8 +1,8 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 
 <#
 .SYNOPSIS
-    OmniBox 虚拟环境统一入口 / pip 管理台
+    Cubby 虚拟环境统一入口 / pip 管理台
 .DESCRIPTION
     -Install 模式（非交互）:
         ensure venv 存在 -> 校验 Python 版本 -> 升级 pip -> 从 requirements.txt 安装运行时依赖。
@@ -31,10 +31,10 @@ $ColorError = "Red"
 $ColorInfo = "Cyan"
 $ColorMenu = "White"
 
-# requirements.txt 的 pythonnet 声明 Requires-Python >=3.11,<3.16，而 pyproject.toml
-# 的 requires-python 与 pyrightconfig.json 也写同一区间。版本不合时在装依赖之前
+# requirements.txt 的 pythonnet 声明 Requires-Python >=3.11,<3.16，pyproject.toml
+# 与 pyrightconfig.json 统一要求 Python 3.15。版本不合时在装依赖之前
 # 直接给出可读的提示，不要让 pip 在解析 pythonnet 时抛一句"找不到发行版"。
-$MinPython = [version]'3.11'
+$MinPython = [version]'3.15'
 $MaxPythonExclusive = [version]'3.16'
 
 $venvDir = Join-Path $ProjectRoot "venv"

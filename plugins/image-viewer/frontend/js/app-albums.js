@@ -1,10 +1,13 @@
 // ============================================================
-// OmniBox 图片相册 — 相册树浏览、渲染与排序
+// 格子铺图片相册 — 相册树浏览、渲染与排序
 //
 // 本文件是 ImageViewer.prototype 的一个分片：类骨架与构造函数在 app.js，
 // 这里用 Object.assign 把方法扩回同一个原型。**加载顺序是硬约束** —— 必须在
 // app.js 之后、实例化之前（见 index.html），契约由 tests/js/image_viewer_app_split.mjs 把关。
 // ============================================================
+
+// 等待"目录索引建立"的最大重试次数（每次 3 秒）。用尽后不再显示加载态，改给可行动文案。
+const IV_WARMING_MAX_TRIES = 20;
 
 Object.assign(ImageViewer.prototype, {
 
@@ -16,15 +19,59 @@ Object.assign(ImageViewer.prototype, {
         try {
             const result = await Bridge.call('list_albums');
             this.albums = (result && result.albums) || [];
+            // warming：目录索引还没建立（真·首次安装）。后端返回的是空集合，
+            // 内容是"正在建立相册索引…"而不是"暂无相册"——后者会被读成数据丢了。
+            this.albumsWarming = !!(result && result.warming);
             if (result && result.config) this.albumConfig = result.config;
         } catch (e) {
             this.albums = [];
+            this.albumsWarming = false;
+        }
+        if (this.albumsWarming) this._scheduleWarmingRetry();
+        else {
+            this._warmingTries = 0;
+            this._indexMissing = false;
+            this._clearWarmingRetry();
         }
         // 只刷新相册数据，不改变当前层级：`showAlbums()` 会把 mode 强制切回 albums，
         // 并清空当前目录与图片列表；在图片层点「校验」或保存设置时调用本方法，
         // 用户会被弹回全部相册，随后的 `loadImages` 也因 mode 已变而永不执行。
         if (this.mode === 'images') return;
         this.showAlbums();
+    },
+
+    /** 取消"等待索引建立"的定时重试。 */
+    _clearWarmingRetry() {
+        if (this._warmingTimer) {
+            clearTimeout(this._warmingTimer);
+            this._warmingTimer = null;
+        }
+    },
+
+    /**
+     * 索引建立期间做有限次定时重试。
+     *
+     * 为什么需要：索引由壳的被动同步在后台建立，绝大多数情况下它会发回
+     * `cubby:action: refresh` 触发重载；但同步可能因去抖（`min_sync_interval`）被跳过，
+     * 那时页面会一直停在加载态。有限次（20 × 3s）重试把这种情形兜住，不引入轮询通道。
+     *
+     * 用尽之后不能再无限停在"正在建立相册索引…"：那是一条没有任何出口的加载态。改成
+     * 清掉 warming 与定时器、置 `_indexMissing`，由 `showAlbums` 渲染"点顶栏「刷新」
+     * 重试"的可行动文案 —— 刷新按钮走的就是统一刷新的同步链路。
+     */
+    _scheduleWarmingRetry() {
+        if (this._warmingTimer) return;
+        if (this._warmingTries >= IV_WARMING_MAX_TRIES) {
+            this.albumsWarming = false;
+            this._indexMissing = true;
+            if (this.mode !== 'images') this.showAlbums();
+            return;
+        }
+        this._warmingTries += 1;
+        this._warmingTimer = setTimeout(() => {
+            this._warmingTimer = null;
+            this.loadAlbums();
+        }, 3000);
     },
 
     showAlbums() {
@@ -53,7 +100,9 @@ Object.assign(ImageViewer.prototype, {
         }
         if (keyword) {
             albums = albums.filter(a =>
-                a.name.toLowerCase().includes(keyword) || a.path.toLowerCase().includes(keyword));
+                a.name.toLowerCase().includes(keyword)
+                || (a.display_name || '').toLowerCase().includes(keyword)
+                || a.path.toLowerCase().includes(keyword));
         }
 
         // 作者网格二次排序：只在生效 Pixiv 排序的页面应用（与设置页显示该组选项的
@@ -69,7 +118,7 @@ Object.assign(ImageViewer.prototype, {
         content.innerHTML = '';
 
         if (this.mode === 'children') {
-            this._chromeTitle = this.childParentPath.split('/').pop() || '未分类';
+            this._chromeTitle = this._albumLabelByPath(this.childParentPath);
             this._chromeSub = `${albums.length} 个子相册`;
         } else if (this.currentView === 'timeline') {
             this._chromeTitle = '时间线';
@@ -80,6 +129,26 @@ Object.assign(ImageViewer.prototype, {
         } else {
             this._chromeTitle = '全部相册';
             this._chromeSub = keyword ? `搜索 “${this.searchQuery}”` : `${albums.length} 个相册`;
+        }
+
+        if (!albums.length && this.albumsWarming) {
+            // 目录索引还没建立（真·首次安装）：显示加载态而不是空态。空态在首次安装
+            // 期间会被读成"数据丢了"，而这一刻实际上是后端在后台建立索引。
+            this._chromeSub = '正在建立索引…';
+            content.innerHTML = '<div class="loading">正在建立相册索引…</div>';
+            this._updateStats();
+            this._pushChrome();
+            return;
+        }
+
+        if (!albums.length && this._indexMissing) {
+            // 重试用尽仍未建立索引：给出可行动文案，而不是留在没有出口的加载态。
+            this._chromeSub = '索引尚未建立';
+            content.innerHTML = this._emptyHtml(
+                'icon:images', '索引尚未建立', '点顶栏「刷新」重试');
+            this._updateStats();
+            this._pushChrome();
+            return;
         }
 
         if (!albums.length) {
@@ -233,9 +302,23 @@ Object.assign(ImageViewer.prototype, {
         target.replaceChildren(fragment);
     },
 
+    /** 相册的展示标题：显示名映射存在时取 display_name，否则回退物理目录名。 */
+    _albumLabel(album) {
+        if (!album) return '';
+        return album.display_name || album.name || '';
+    },
+
+    /** 按路径取展示标题；相册不在当前列表里时用调用方给的兜底（缺省取路径末段）。 */
+    _albumLabelByPath(path, fallback) {
+        const album = (this.albums || []).find(a => a.path === path);
+        if (album) return this._albumLabel(album);
+        return fallback !== undefined ? fallback : (String(path || '').split('/').pop() || '未分类');
+    },
+
     /** 单张相册卡：结构/键盘激活/操作菜单/封面叠加都由 ContentUI.card 提供。 */
     _albumCard(album, opts, sets) {
         const sub = album.path ? album.path : '根目录 · 未分类';
+        const label = this._albumLabel(album);
         // 含子相册的目录显示递归总数（后端 readable），纯图片目录显示直接图片数
         const total = album.readable != null ? album.readable : album.image_count;
         const countText = album.has_children && total !== album.direct_count
@@ -267,10 +350,10 @@ Object.assign(ImageViewer.prototype, {
                 count: countText,
                 time: opts.showTime ? this._timeAgo(album.mtime) : undefined,
             },
-            title: album.name,
+            title: label,
             sub,
             data: { path: album.path },
-            ariaLabel: `${album.name}，${countText}`,
+            ariaLabel: `${label}，${countText}`,
             onActivate: () => this.openAlbum(album.path),
             actions: menuAction ? [menuAction] : undefined,
             actionsPlacement: menuAction ? 'top-right' : undefined,
@@ -299,7 +382,7 @@ Object.assign(ImageViewer.prototype, {
             label: '⋯',
             className: 'iv-album-menu',
             title: '相册设置',
-            ariaLabel: `相册设置：${album.name}`,
+            ariaLabel: `相册设置：${this._albumLabel(album)}`,
             data: { path: album.path },
             onClick: (event) => {
                 const btn = event.currentTarget;
@@ -510,7 +593,6 @@ Object.assign(ImageViewer.prototype, {
     _showFolder(path) {
         this._navSeq += 1;
         this._resetImageListState();
-        const album = this.albums.find(a => a.path === path);
         this.currentPath = path;
         this.currentPage = 1;
         this.mode = 'images';
@@ -522,7 +604,7 @@ Object.assign(ImageViewer.prototype, {
         // 可能还留着上一次的关键词，但过滤从这里重置（已知边界，见 AGENTS.md）。
         this.searchQuery = '';
         this._searchClear += 1;
-        this._chromeTitle = album ? album.name : (path.split('/').pop() || '未分类');
+        this._chromeTitle = this._albumLabelByPath(path);
         this._chromeSub = path || '根目录 · 未分类';
         document.getElementById('iv-albums').innerHTML = '';
         this._armViewReplayGuard();

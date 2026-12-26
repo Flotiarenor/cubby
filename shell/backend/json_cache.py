@@ -44,6 +44,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
@@ -97,7 +98,14 @@ def write_json(
             handle.flush()
             if fsync:
                 os.fsync(handle.fileno())
-        os.replace(tmp_name, path)
+        for attempt in range(20):
+            try:
+                os.replace(tmp_name, path)
+                break
+            except PermissionError:
+                if os.name != 'nt' or attempt == 19:
+                    raise
+                time.sleep(0.002 * (attempt + 1))
     except (OSError, TypeError, ValueError):
         if tmp_name is not None:
             try:

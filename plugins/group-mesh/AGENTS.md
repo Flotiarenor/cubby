@@ -4,49 +4,13 @@
 
 - 职责：在本机建立主体与设备密钥、用签名名单维护团体，把本机目录挂成共享项并由节点在 Noise 加密连接上对外提供，同时把团体成员共享项里的文件取回、物化或镜像到本地。
 - 形态：独立页插件，路由 `frontend.route` 为 `/group-mesh`；manifest 声明 `frontend.chrome`（`brand`、`nav`、`toolbar`、`status`、`freshness`），品牌块、导航、顶栏、状态栏与侧栏分隔条由壳的 `PluginChrome.vue` 渲染。壳加载内容页时追加 `?content=1`，iframe 内只有五个面板与六个弹窗；声明里没有 `search`，壳不渲染搜索框。顶栏「设置」由壳的 `PluginSettingsModal` 打开，保存后内容页收到 `settings-saved`；统一刷新控件由壳挂载（`freshness.unit` 为「项」）。
+- `manifest.json` 关键字段：`name` = `group-mesh`；`backend.entry` = `backend/main.py`；`backend.class` = `GroupMeshPlugin`；`frontend.entry` = `frontend/index.html`；`frontend.route` = `/group-mesh`；`keepAlive` = `true`；`permissions` = `filesystem:read`、`filesystem:write`、`network:listen`、`network:connect`；`dependencies` = `[]`；`icon` = `icon:network`；`minShellVersion` = `1.2.0`。
 - 同时是扩展提供方：`get_extensions()` 以 placement 值 `network-location` 注册，供 `/shell/folder-picker.js` 的目录组件发现并使用（`loadNetworkProviders` 按 placement 取提供方，`openNetworkPicker` 嵌入 `embedUrl` 并追加 `?embed=1`；`openDirBrowser` 负责本地目标目录）。壳的 `PluginSettingsModal` 目录字段（`SettingsDirectoryField`）与内容页 `openSettingsModal`（如 image-viewer）都走同一个 `FolderPicker`：字段未声明 `local_only` 时，目录行上的「网络位置」入口即发现本提供方；`local_only: true` 的字段不显示该入口。嵌入页为 `/plugins/group-mesh/frontend/network-location.html`。
 - 复用方式：其它插件通过 `PluginBase.get_dependency('group-mesh')` 取本插件实例；`dependencies` 为空数组，本插件不依赖任何插件。
 
-## 后端分层
-
-入口 `plugins/group-mesh/backend/main.py` 是唯一的装配点：它 `load_sibling` 加载
-`const` 与 18 个组件模块（`pulse`、`peer_facts`、`storage`、`registry`、`connections`、
-`node`、`discovery`、`peers`、`group`、`share_paths`、`shares`、`status`、`remote`、
-`materialize`、`mirror`、`fetch`、`uploads`、`upload`），构造组件并注入依赖。**组件之间不
-互相 import**（分层门禁 R3），共享的无状态工具（`MeshRules`）与常量放在 `const.py` 由入口
-传下去。
-
-装配顺序就是依赖顺序（自下而上）：
-
-| 层 | 组件 | 构造依赖 |
-| --- | --- | --- |
-| 常量 | `const` | 无 |
-| 脉冲 | `pulse.SyncPulse` | 设置端口 |
-| 对端事实 | `peer_facts.PeerFacts` | 共享锁 |
-| 本机数据 | `storage.Storage` | 数据根、设置端口、脉冲 |
-| 注册表 | `registry.MeshRegistry` | 存储、共享锁 |
-| 连接 | `connections.ConnectionPool` | 共享锁 |
-| 节点 | `node.Node` | 存储、注册表、连接池、脉冲、设置端口、默认端口 |
-| 发现 | `discovery.Discovery` | 存储、注册表、连接池、脉冲、对端事实、节点 |
-| 对端 | `peers.Peers` | 存储、注册表、发现、节点、对端事实、脉冲、规则 |
-| 团体 | `group.Group` | 存储、设置端口、规则 |
-| 共享路径 | `share_paths.SharePaths` | 无（纯函数） |
-| 共享项 | `shares.Shares` | 存储、节点、设置端口、共享锁、规则、全局数据根、刷新引擎闭包、`SharePaths` |
-| 状态 | `status.StatusReport` | 存储、节点、发现、脉冲、共享项、对端事实、设置端口 |
-| 远端链 | `remote.Remote`、`materialize.Materialize` | 存储、注册表、连接池、规则 |
-| 镜像 | `mirror.Mirror` | 存储、注册表、连接池、物化、规则、受保护判定 |
-| 取字节 | `fetch.Fetch` | 存储、物化、远端、设置端口、规则 |
-| 上传 | `uploads.UploadQueue`、`upload.Uploader` | 存储、规则／存储、注册表、任务表、规则 |
-
-**一个共享锁**：连接池、注册表合并、共享项读改写共用装配期创建的那一把 `lock`。
-迁移前它们就是同一把锁，拆开会改变并发行为（后台探测与界面请求的互斥范围）。
-
-**两条刻意保留的注入接缝**：`Shares` 收的是一个 `lambda: engine_for(self)` 闭包
-（刷新引擎按插件实例缓存，需要入口身份），以及一个无状态的 `SharePaths`（路径规范、
-嵌套归属、根目录指纹由入口装配一次注入）；`Mirror` 收的是 `self.is_protected_path`
-（受保护判定在基类）。两者都是构造参数注入，不是运行期 `getattr`。
-
 ## 文件地图
+
+装配顺序与注入接缝见 [docs/plugin-backend-layout.md](../../docs/plugin-backend-layout.md) 的 group-mesh 一节；入口 `main.py` 是唯一 `load_sibling` 点。
 
 | 文件 | 职责 | 关键符号 |
 | --- | --- | --- |
@@ -72,7 +36,7 @@
 | `plugins/group-mesh/backend/uploads.py` | 上传任务表与续传记录（不持有线程、不发请求） | `UploadQueue`、`UPLOAD_KEEP`、`UPLOAD_TASK_FILE`、`register`、`prune`、`persist`、`restore`、`view`、`finish`、`fail`、`cancel_all`、`status`、`cancel`、`upload_key`、`load_records`、`save_record`、`clear_record`、`resume_offset`、`local_stamp` |
 | `plugins/group-mesh/backend/upload.py` | 把本机文件投放到对端：来源校验、任务启动、上传线程 | `Uploader`、`UPLOAD_TIMEOUT_SECONDS`、`upload_remote`、`worker` |
 | `plugins/group-mesh/frontend/index.html` | 内容页入口：五个面板、六个弹窗与脚本装载（页面骨架由壳渲染，不在这里） | `#gm-panels`、`#gm-content`、`#kernel-missing`、`data-panel`、`data-title`、`data-sub`、`data-active` |
-| `plugins/group-mesh/frontend/network-location.html` | 网络位置提供方页面（弹窗 iframe） | `nl-peers`、`nl-shares`、`nl-dest-input`、`nl-dest`、`nl-note`、`nl-pick`、`nl-run`、`nl-cancel`、`nl-item`、`nl-sub`、`nl-path`、`nl-step`、`nl-list`、`nl-actions`、`nl-pick-row`、`is-active`、`MESSAGE_TYPE`、`omnibox:network-location`、`loadPeers`、`selectPeer`、`selectShare`、`pickDestination`、`run`、`reply`、`destinationProblem`、`syncFromInput`、`normalizeDestination`、`applyPickedDestination`、`updateHint`、`updateRunButton`、`FolderPicker.openDirBrowser` |
+| `plugins/group-mesh/frontend/network-location.html` | 网络位置提供方页面（弹窗 iframe） | `nl-peers`、`nl-shares`、`nl-dest-input`、`nl-dest`、`nl-note`、`nl-pick`、`nl-run`、`nl-cancel`、`nl-item`、`nl-sub`、`nl-path`、`nl-step`、`nl-list`、`nl-actions`、`nl-pick-row`、`is-active`、`MESSAGE_TYPE`、`cubby:network-location`、`loadPeers`、`selectPeer`、`selectShare`、`pickDestination`、`run`、`reply`、`destinationProblem`、`syncFromInput`、`normalizeDestination`、`applyPickedDestination`、`updateHint`、`updateRunButton`、`FolderPicker.openDirBrowser` |
 | `plugins/group-mesh/frontend/group-mesh.css` | 插件自有样式：面板栅格、卡片、表格、徽章、远端两栏 | `--gm-radius`、`--gm-radius-sm`、`--gm-accent-soft`、`--gm-success-soft`、`--gm-warn-soft`、`--gm-danger-soft`、`--gm-peers-width`、`.gm-content`、`.gm-panel`、`.gm-grid`、`.gm-card`、`.gm-card-ok`、`.gm-card-warn`、`.gm-card-error`、`.gm-card-muted`、`.gm-card-wide`、`.gm-body`、`.gm-kv`、`.gm-actions`、`.gm-form`、`.gm-table`、`.gm-badge`、`.gm-badge-owner`、`.gm-badge-admin`、`.gm-badge-member`、`.gm-badge-ok`、`.gm-badge-warn`、`.gm-hint`、`.gm-empty`、`.gm-skeleton-line`、`.gm-list`、`.gm-details`、`.gm-address`、`.gm-address-row`、`.gm-address-label`、`.gm-address-value`、`.gm-remote`、`.gm-remote-tools`、`.gm-remote-peers`、`.gm-remote-files`、`.gm-remote-head`、`.gm-remote-peer`、`.gm-remote-peer-head`、`.gm-remote-peer-name`、`.gm-remote-peer-ep`、`.gm-remote-row`、`.gm-remote-item`、`.gm-remote-item-active`、`.gm-remote-badge`、`.gm-remote-note`、`.gm-remote-crumb`、`.gm-remote-progress`、`.gm-remote-progress-error`、`.gm-remote-cache`、`.gm-upload-progress`、`.gm-check`、`.gm-banner`、`.gm-banner-error` |
 | `plugins/group-mesh/frontend/js/app.js` | 状态读取、面板切换、五个面板渲染、弹窗与动作绑定；`refresh` 动作按 `payload` 判回声 | `state`、`el`、`call`、`toast`、`escapeHtml`、`stagger`、`cardOf`、`openModal`、`closeModal`、`roleBadge`、`shortKey`、`button`、`fillActions`、`setPanel`、`render`、`protectionBadge`、`renderIdentity`、`renderRoster`、`renderShares`、`renderNode`、`renderUnsupported`、`renderSideSummary`、`renderLoading`、`showError`、`afterAction`、`applyHostAction`、`refresh`、`showInvite`、`bind`、`init` |
 | `plugins/group-mesh/frontend/js/remote.js` | 「远端共享」分片的取数与渲染、上传轮询、可见性轮询 | `window.GroupMeshRemote`、`state`、`gmIcon`、`el`、`esc`、`renderPeers`、`renderPath`、`renderEntries`、`formatSize`、`renderProgress`、`refreshMyEndpoint`、`copyMyEndpoint`、`updatePeerEndpoint`、`refreshPeers`、`reportPeers`、`refreshCache`、`renderCacheSummary`、`materialize`、`listDirectory`、`download`、`openUpload`、`setUploadRunning`、`renderUploadProgress`、`uploadText`、`stopUploadPolling`、`pollUpload`、`doUpload`、`cancelUpload`、`bind`、`startViewPolling`、`stopViewPolling`、`bindLifecycle`、`init`、`VIEW_POLL_MS`、`viewTimer` |
@@ -129,7 +93,7 @@
 | `get_settings` | 无 | 设置键值 | 壳的统一设置弹窗读取 |
 | `save_settings` | 设置键值 | `success`、`error` | 壳的统一设置弹窗落盘 |
 
-入参形态：上面除无参方法外都接受一个 `opts` 字典，或同名的逐个位置参数（由 `MeshRules.opts` 归一）。
+入参形态：除无参方法外都接受一个 `opts` 字典，或同名的逐个位置参数（由 `MeshRules.opts` 归一）。
 
 壳按名调用的成员：
 
@@ -154,8 +118,8 @@
 - 品牌块：`icon:network`、标题「团体组网」、副标题「无中心 · IPv6」、`accent` 为 `#22d3ee`。
 - 导航四组：`本机`（`machine` 身份与节点）、`团体`（`group` 名单与成员、`shares` 共享项）、`传输`（`remote` 远端共享）、`关于`（`roadmap` 路线图）。
 - 顶栏动作：`refresh`（刷新状态）、`settings`（设置）；设置由壳的 `PluginSettingsModal` 打开。
-- 搜索：manifest 没有 `search` 声明，壳不渲染搜索框，内容页也不处理 `omnibox:query`。
-- 状态栏与统一刷新：`status: true`，文本由内容页按节点/团体/名单状态上报；统一刷新由壳挂载，`freshness.unit` 为「项」，有结论时先收 `omnibox:freshness`，紧跟的 `omnibox:action: refresh` 带同形 `payload`，`applyHostAction` 据此判回声、只重读一次。
+- 搜索：manifest 没有 `search` 声明，壳不渲染搜索框，内容页也不处理 `cubby:query`。
+- 状态栏与统一刷新：`status: true`，文本由内容页按节点/团体/名单状态上报；统一刷新由壳挂载，`freshness.unit` 为「项」，有结论时先收 `cubby:freshness`，紧跟的 `cubby:action: refresh` 带同形 `payload`，`applyHostAction` 据此判回声、只重读一次。
 
 DOM 结构树（`plugins/group-mesh/frontend/index.html`，内容 iframe 不含页面骨架）：
 
@@ -195,16 +159,16 @@ DOM 结构树（`plugins/group-mesh/frontend/index.html`，内容 iframe 不含�
 - `gm-badge`、`gm-badge-ok`、`gm-badge-warn`、`gm-badge-owner`、`gm-badge-admin`、`gm-badge-member`：`roleBadge` 与 `protectionBadge` 生成的角色与保护状态徽章
 - `gm-skeleton-line`：`renderLoading` 的首屏骨架
 - `gm-remote-item-active`、`gm-remote-progress-error`：远端分片的选中态与错误态
-- `data-state` 取值 `ok`、`warn`、`error`、`idle`：`renderSideSummary` 写进 `state.statusState` 并经 `omnibox:chrome` 上报，壳据此画状态点
+- `data-state` 取值 `ok`、`warn`、`error`、`idle`：`renderSideSummary` 写进 `state.statusState` 并经 `cubby:chrome` 上报，壳据此画状态点
 - `data-remove`、`data-enter`、`data-download`、`data-materialize`、`data-device`、`data-share`：列表项上的动作标记，由 `bind` 与 `renderEntries` 的事件委托读取
 
 ## 与壳的契约
 
 - **chrome 消息**（只在壳与内容 iframe 之间，同源 `postMessage`）：
-  - 壳 → 内容 `omnibox:view`：导航项 id（`machine` / `group` / `shares` / `remote` / `roadmap`），内容页 `setPanel` 切面板。
-  - 壳 → 内容 `omnibox:action`：`refresh` 重读 `get_status`；`settings-saved` 在壳内设置弹窗保存成功后重读状态。设置弹窗由壳的 `PluginSettingsModal` 打开，壳不下发 `settings`。
-  - 内容 → 壳 `omnibox:ready`：握手。
-  - 内容 → 壳 `omnibox:chrome`：`title`、`subtitle`、`badges`（`shares` / `remote` 计数）、`status`（文本与 `ok` / `warn` / `error` / `idle`）。本插件不声明搜索，也不上报 `view` / `nav` / `actions`；导航高亮由壳维护。
+  - 壳 → 内容 `cubby:view`：导航项 id（`machine` / `group` / `shares` / `remote` / `roadmap`），内容页 `setPanel` 切面板。
+  - 壳 → 内容 `cubby:action`：`refresh` 重读 `get_status`；`settings-saved` 在壳内设置弹窗保存成功后重读状态。设置弹窗由壳的 `PluginSettingsModal` 打开，壳不下发 `settings`。
+  - 内容 → 壳 `cubby:ready`：握手。
+  - 内容 → 壳 `cubby:chrome`：`title`、`subtitle`、`badges`（`shares` / `remote` 计数）、`status`（文本与 `ok` / `warn` / `error` / `idle`）。本插件不声明搜索，也不上报 `view` / `nav` / `actions`；导航高亮由壳维护。
 - 内容页不得出现 chrome 标记：`.view-sub-sidebar`、`.view-toolbar`、`.sub-sidebar-brand`、`.obx-nav-item`（`tools/plugin_ui_audit.py` 的 `iframe.content-only` 会检查）。侧栏分隔条由壳持有，本页不含 `data-obx-splitter*`。
 
 壳类（`shell/frontend/public/shell/base.css`，内容 iframe 实际使用的）：`.view-body`、`.view-content`、`.modal`、`.modal.active`、`.empty-state--inline`、`.btn-sm`、`.btn-danger`。

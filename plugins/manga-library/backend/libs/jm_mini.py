@@ -10,7 +10,8 @@
   5. 乱序图片的分割数计算与纵向条带重排
 许可: MIT (Copyright (c) 2023 hect0x7)，出处见仓库根 THIRD_PARTY_NOTICES.md。
 
-依赖: requests、pycryptodome（Crypto）、Pillow。用法:
+依赖: requests、pycryptodome（Crypto）；条带重排经进程内 Rust 图像库（shell.backend.image_native）。
+用法:
     from jm_mini import JmClient, save_image
     client = JmClient()
     album = client.album('1043134')
@@ -25,13 +26,11 @@ import base64
 import hashlib
 import json
 import logging
-import math
 import random
 import re
 import threading
 import time
 from dataclasses import dataclass, field
-from io import BytesIO
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -434,47 +433,30 @@ def segmentation_num(scramble_id: Any, photo_id: Any, filename: str) -> int:
     return ord(digest[-1]) % buckets * 2 + 2
 
 
-def decode(image: Any, num: int) -> Any:
-    """把纵向条带按 `num` 倒序拼回；`num == 0` 时原样返回。
-
-    条带高度向下取整、余数补在第一条上 —— 这是参考实现的取整方式，改成四舍五入
-    会让每一条错开一两个像素，累积起来就是整页斜切。
-    """
-    if num <= 0:
-        return image
-    from PIL import Image  # 延迟导入：只有真正下载时才需要 Pillow
-
-    width, height = image.size
-    decoded = Image.new('RGB', (width, height))
-    over = height % num
-    for index in range(num):
-        move = math.floor(height / num)
-        y_src = height - move * (index + 1) - over
-        y_dst = move * index
-        if index == 0:
-            move += over
-        else:
-            y_dst += over
-        decoded.paste(image.crop((0, y_src, width, y_src + move)), (0, y_dst, width, y_dst + move))
-    return decoded
-
-
 def save_image(raw: bytes, save_path: Path, *, scramble_id: Any, photo_id: Any,
                source_name: str) -> None:
     """把接口返回的原始字节落盘。
 
-    `.gif` 原样写出：动画没有单帧可重排，切开就废了。其余按分割数重排后存成 JPEG
-    （调用方给的 `save_path` 因此是 `.jpg`；漫画库的扫描只认 jpg/jpeg/png/webp）。
+    `.gif` 原样写出：动画没有单帧可重排，切开就废了。其余按分割数交给进程内 Rust 库
+    ``image_native.reorder_strips`` 重排并编码为 JPEG（调用方给的 `save_path` 因此是
+    ``.jpg``；漫画库的扫描只认 jpg/jpeg/png/webp），成功字节经
+    `shell.backend.atomic_write.atomic_write_bytes` 写同目录唯一临时文件再 ``os.replace``
+    （保留已有目标权限、新文件按 umask）。库不可用、解码/重排失败或写盘失败都向上抛，
+    不回落 Pillow，也不留下半截目标或临时文件。
     """
-    from PIL import Image  # 延迟导入：只有真正下载时才需要 Pillow
-
+    from shell.backend.atomic_write import atomic_write_bytes
     save_path.parent.mkdir(parents=True, exist_ok=True)
     if source_name.lower().endswith('.gif'):
-        save_path.write_bytes(raw)
+        atomic_write_bytes(save_path, raw)
         return
 
     stem = Path(source_name).stem
-    with Image.open(BytesIO(raw)) as opened:
-        num = segmentation_num(scramble_id, photo_id, stem)
-        decoded = decode(opened.convert('RGB'), num)
-    decoded.save(save_path)
+    num = segmentation_num(scramble_id, photo_id, stem)
+    try:
+        from shell.backend import image_native
+    except ImportError as exc:  # pragma: no cover - 随包始终存在
+        raise RuntimeError('进程内 Rust 图像库不可用，无法重排漫画图片') from exc
+    converted = image_native.reorder_strips(raw, num, quality=75)
+    if not converted.data:
+        raise RuntimeError('禁漫图片重排输出为空')
+    atomic_write_bytes(save_path, converted.data)

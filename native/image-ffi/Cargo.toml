@@ -1,0 +1,19 @@
+[package]
+name = "cubby-image-ffi"
+description = "Cubby 图像能力的稳定 C ABI：Android 进程内 cdylib 与桌面 ctypes 验证入口"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "cubby_image_ffi"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+image_core = { package = "cubby-image", path = "../image" }
+
+[dev-dependencies]
+image.workspace = true
+webp-animation.workspace = true

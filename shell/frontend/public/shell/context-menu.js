@@ -1,5 +1,5 @@
 /**
- * This product includes software developed by flotiarenor.Copyright 2026 flotiarenor
+ * This product includes software developed by Flotiarenor. Copyright 2026 Flotiarenor
  * 共享运行时 · 右键菜单（createContextMenu）：按条目渲染菜单，选中后回传动作，
  * 并用 getTargetData() 交出这次右键指向的数据。
  *

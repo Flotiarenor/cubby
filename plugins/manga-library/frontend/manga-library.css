@@ -4,8 +4,8 @@
    ============================================================ */
 
 :root {
-  --ml-radius: 14px;
-  --ml-radius-sm: 10px;
+  --ml-radius: var(--radius-lg, 12px);
+  --ml-radius-sm: var(--radius, 8px);
   --ml-gradient: linear-gradient(135deg, var(--accent) 0%, color-mix(in srgb, var(--accent) 55%, #8b5cf6) 100%);
   --ml-accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
 }

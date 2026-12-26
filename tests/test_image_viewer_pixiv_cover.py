@@ -10,8 +10,7 @@
 2. **作者网格的二次排序持久化**：原先只存在于显示页顶部排序栏的 localStorage，
    设置页没有入口；现在落库到 `album_sort_by` / `album_sort_order`，
    默认"更新时间 / 倒序"，设置页与显示页排序栏共用同一份值。
-3. **全局设置能读回**：`save_folder_settings('')` 走 PluginBase.settings.save_folder()，
-   写的是插件级键，而 get_settings 原先只读 `folders['__global__']`
+3. **全局设置能读回**：`save_folder('')` 写的是插件级键，而 get_settings 原先只读 `folders['__global__']`
    （全仓没有写入方），于是"保存到全局"重启后静默回落到硬默认值。
 
 运行：
@@ -33,6 +32,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from PIL import Image
 
 from shell.backend.settings_store import SettingsStore
+from tests.harness.image_viewer import seed_dir_index
 
 
 def _load_plugin_module():
@@ -94,6 +94,7 @@ class ImageViewerPixivCoverTestCase(unittest.TestCase):
             module.ImageViewerPlugin._resolved_config = original
         if with_store:
             plugin._settings_store = SettingsStore(str(self.settings_dir))
+        seed_dir_index(plugin)
         return plugin
 
     def _covers(self, config: dict) -> dict:

@@ -12,6 +12,8 @@ import time
 from pathlib import Path
 from typing import Any, List, Optional
 
+from shell.backend.atomic_write import atomic_write_bytes
+
 #: 标题拼进文件名之前的长度上限（够长，又不会撞上路径长度限制）。
 TITLE_MAX = 60
 #: 清单默认标题（前端不传时的全量清单名）。
@@ -62,8 +64,7 @@ class MissingReport:
         target = self.report_root() / f'{safe_title}.txt'
         header = f'# {safe_title}\n# 生成时间：{time.strftime("%Y-%m-%d %H:%M:%S")}\n'
         try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(header + '\n'.join(body) + '\n', encoding='utf-8')
+            atomic_write_bytes(target, (header + '\n'.join(body) + '\n').encode('utf-8'))
         except OSError as error:
             return {'success': False, 'error': f'写入失败: {error}'}
         return {'success': True, 'path': str(target), 'count': len(clean)}

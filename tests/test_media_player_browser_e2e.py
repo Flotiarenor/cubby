@@ -15,8 +15,8 @@
 
 为什么用桩 Bridge 而不是真实媒体库
 ----------------------------------
-缺陷位于插件前端（`player-core.js` 的队列索引与失败跳转），而真实媒体库依赖标签解析 /
-ffmpeg，且无法稳定构造「部分条目加载失败」。本用例在页面脚本执行前注入
+缺陷位于插件前端（`player-core.js` 的队列索引与失败跳转），而真实媒体库依赖外部解析
+与平台解码器，且无法稳定构造「部分条目加载失败」。本用例在页面脚本执行前注入
 `window.pywebview.api`，只桩掉数据来源；页面、样式、音频元素与完整事件路径都是真实的
 （入口 `/plugins/media-player/frontend/index.html`，与宿主 iframe 加载的是同一份文件），
 可播放条目用页面内生成的 data: URL WAV，不可播放条目用伪造的 wma data: URL。
@@ -29,8 +29,8 @@ ffmpeg，且无法稳定构造「部分条目加载失败」。本用例在页�
 依赖：selenium 4.6+ 与本机 Chrome / Edge（selenium 自带 driver 管理）。
 如需指定浏览器或驱动路径（例如 Linux 上使用解压后的 Chrome for Testing）：
 
-    OMNIBOX_CHROME_BINARY=/opt/cft/chrome-linux64/chrome \
-    OMNIBOX_CHROMEDRIVER=/opt/cft/chromedriver-linux64/chromedriver \
+    CUBBY_CHROME_BINARY=/opt/cft/chrome-linux64/chrome \
+    CUBBY_CHROMEDRIVER=/opt/cft/chromedriver-linux64/chromedriver \
     venv/bin/python -m unittest tests.test_media_player_browser_e2e -v
 
 未安装 selenium 或未检测到浏览器时用例自动跳过，不会让 `unittest discover` 变红。
@@ -218,7 +218,7 @@ def _chrome_binary() -> str | None:
     `unrecognized Chrome version: Edg/...` 失败。把 Edge 当候选只会让"环境不具备"伪装成
     "用例失败"。仓库内那份 chrome-for-testing 由 `_local_chrome()` 负责先找。
     """
-    override = (os.environ.get('OMNIBOX_CHROME_BINARY') or '').strip()
+    override = (os.environ.get('CUBBY_CHROME_BINARY') or '').strip()
     if override and Path(override).is_file():
         return override
     for exe in ('chrome', 'chrome.exe', 'chromium', 'chromium-browser'):
@@ -235,7 +235,7 @@ def _chrome_binary() -> str | None:
 
 
 def _chromedriver_path() -> str | None:
-    override = (os.environ.get('OMNIBOX_CHROMEDRIVER') or '').strip()
+    override = (os.environ.get('CUBBY_CHROMEDRIVER') or '').strip()
     return override if override and Path(override).is_file() else None
 
 
@@ -466,7 +466,7 @@ class MediaPlayerBrowserE2ETests(unittest.TestCase):
         fragment 用单参数 `#cfg=键:值|键:值`（见 STUB_SCRIPT 注释）。
 
         歌单入口已迁到壳的「我的歌单」导航组，内容页不再渲染 `.mp-playlist-item`；
-        本文件直接加载内容页，因此走壳的同一条消息路径（`omnibox:view:
+        本文件直接加载内容页，因此走壳的同一条消息路径（`cubby:view:
         playlist:<id>`），验证的仍是内容页按 id 打开歌单并上报导航的逻辑。
         """
         type(self)._nav_seq += 1
@@ -479,7 +479,7 @@ class MediaPlayerBrowserE2ETests(unittest.TestCase):
         )
         self.driver.execute_script(
             "window.dispatchEvent(new MessageEvent('message', {"
-            "  data: {type: 'omnibox:view', view: 'playlist:' + arguments[0]},"
+            "  data: {type: 'cubby:view', view: 'playlist:' + arguments[0]},"
             "  origin: location.origin, source: window}));",
             playlist_id)
         expected = len(TITLES) if playlist_id == 'pl1' else 2
@@ -717,7 +717,7 @@ class MediaPlayerBrowserE2ETests(unittest.TestCase):
                              f'播放模式 {mode} 下均衡器未打开')
 
     def test_playlist_view_opens_its_own_items(self):
-        """壳发 `omnibox:view: playlist:<id>` 后，打开的是那份歌单自己的条目。
+        """壳发 `cubby:view: playlist:<id>` 后，打开的是那份歌单自己的条目。
 
         歌单行与「⋯」菜单已由壳的「我的歌单」导航组承担（入口是壳上的
         `.plugin-nav-item`，见 `tools/plugin_ui_audit.py` 的用例）；本文件只剩内容页，
@@ -725,7 +725,7 @@ class MediaPlayerBrowserE2ETests(unittest.TestCase):
         """
         self._open_playlist('pls:2', playlist_id='pl2')
         self._wait(lambda: self._current_playlist() == '第二个歌单',
-                   'omnibox:view 没有打开「第二个歌单」')
+                   'cubby:view 没有打开「第二个歌单」')
         self._wait(lambda: self._rows() == list(TITLES[3:]),
                    '第二个歌单的条目与自己的 item_ids 不符')
 
@@ -861,7 +861,7 @@ class MediaPlayerBrowserE2ETests(unittest.TestCase):
         try:
             from PIL import Image
         except Exception:   # pragma: no cover - 取决于本机依赖
-            self.skipTest('未安装 Pillow（requirements.txt），跳过像素断言')
+            self.skipTest('未安装 Pillow（仅测试用，requirements-dev.txt），跳过像素断言')
 
         with Image.open(io.BytesIO(self.driver.get_screenshot_as_png())) as image:
             rgb = image.convert('RGB')

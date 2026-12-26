@@ -67,6 +67,18 @@ SETTINGS_SCHEMA: List[Dict[str, Any]] = [
     #     如需调整请直接改 backend/pixiv_sync/download.py 中 all_image_urls 的
     #     want_original 与 process_illust 的 subfolder 判定。
     {
+        "key": "gif_to_webp",
+        "label": "下载时 GIF 默认转 WebP",
+        "section": "download",
+        "sectionTitle": "下载",
+        "sectionDescription": "下载落点与并发；目录改动需要管理员。",
+        "sectionOrder": 30,
+        "order": 30,
+        "type": "switch",
+        "default": True,
+        "help": "下载原始 GIF 后转成无损 WebP，成功才删除 GIF；JPG/PNG 与 ugoira 不受影响",
+    },
+    {
         "key": "workers",
         "label": "并发下载数",
         "section": "download",
@@ -95,18 +107,18 @@ SETTINGS_SCHEMA: List[Dict[str, Any]] = [
         "help": "每次「同步画师/同步喜欢」最多下载的作品数；0 = 不限。想分批下载可设小值，下完再点同步继续",
     },
     {
-        "key": "max_artists",
-        "label": "单次全量扫描画师数上限",
+        "key": "max_requests",
+        "label": "单轮全量扫描请求数上限",
         "section": "limits",
         "sectionTitle": "扫描与上限",
         "sectionDescription": "单次同步与全量扫描的数量上限；0 = 不限。",
         "sectionOrder": 40,
         "order": 20,
         "type": "number",
-        "default": 30,
+        "default": 150,
         "min": 0,
-        "max": 500,
-        "help": "每次同步最多「全量扫描」（首次入库/新关注画师拉全部历史）的画师数；仅需增量更新的画师不受此限制、会一次扫完。实测约 30 个全量画师可能触发 429，建议保持默认。0 = 不限（有 429 风险）",
+        "max": 5000,
+        "help": "每轮「全量扫描」（首次入库/新关注画师拉全部历史）最多累计的逐画师翻页请求数；仅需增量更新的画师不受此限制。实测约 205 次翻页请求触发 429，默认 150。0 = 不限（有 429 风险）",
     },
     {
         "key": "rate_limit",

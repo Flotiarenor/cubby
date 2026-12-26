@@ -1,5 +1,5 @@
 // ============================================================
-// OmniBox 图片相册 — 图片网格、Justified 布局、幻灯与多选操作
+// 格子铺图片相册 — 图片网格、Justified 布局、幻灯与多选操作
 //
 // 本文件是 ImageViewer.prototype 的一个分片：类骨架与构造函数在 app.js，
 // 这里用 Object.assign 把方法扩回同一个原型。**加载顺序是硬约束** —— 必须在
@@ -164,6 +164,15 @@ Object.assign(ImageViewer.prototype, {
             this._sequencePath = null;
             this._sequenceFull = null;
             this.filteredSeqIndexes = null;
+            // 目录索引还没建立（真·首次安装）：显示加载态而不是"最近没有图片"。
+            if (data && data.warming && !this.currentItems.length) {
+                this._statusText = '正在建立相册索引…';
+                this._statusState = 'idle';
+                grid.innerHTML = '<div class="loading">正在建立相册索引…</div>';
+                grid.style.height = 'auto';
+                this._pushChrome();
+                return;
+            }
             // total 是单元数（作品 + 单图），image_total 才是图片张数：两者不同时必须
             // 分开说，否则"共 3 张"会让人以为本页只有 3 张图。
             const total = data && data.total != null ? data.total : this.currentItems.length;
@@ -291,7 +300,7 @@ Object.assign(ImageViewer.prototype, {
             if (item.type === 'album') {
                 // 子文件夹直接用 p0 图片瓦片展示（不做文件夹卡片）
                 card.dataset.path = item.path;
-                const name = item.name;
+                const name = item.display_name || item.name;
                 const isContainer = item.image_count === 0 && item.has_children;
                 if (item.pending) card.classList.add('iv-tile-pending');
                 if (item.cover) {
@@ -505,7 +514,7 @@ Object.assign(ImageViewer.prototype, {
             if (img) {
                 const real = document.createElement('img');
                 real.className = 'iv-cover-img';
-                real.alt = item.name || '';
+                real.alt = item.display_name || item.name || '';
                 real.loading = 'lazy';
                 real.onerror = function () {
                     this.outerHTML = '<div class="iv-cover-fallback">'
@@ -546,6 +555,7 @@ Object.assign(ImageViewer.prototype, {
         this.currentItems.forEach((it, index) => {
             const haystack = [
                 it.name || '',
+                it.display_name || '',
                 it.path || '',
                 it.url ? it.url.split('/').pop() : ''
             ].join(' ').toLowerCase();

@@ -16,6 +16,7 @@ import threading
 import time
 from typing import Any, Dict, Optional, Tuple
 
+from shell.backend.json_cache import write_json
 from shell.backend.ports import SettingsPort
 from shell.groupmesh import registry as registry_mod
 from shell.groupmesh.node import serve
@@ -218,8 +219,8 @@ class Node:
                 state['endpoints'] = [[a, p] for a, p in endpoints]
                 # 记下共享清单，`refresh_own` 才能发现"共享项变了要重发"。
                 state['shares'] = shares
-                state_file.write_text(json.dumps(state, ensure_ascii=False, indent=2) + '\n',
-                                      encoding='utf-8')
+                if not write_json(state_file, state, indent=2, create_parent=True):
+                    raise OSError(f'写入状态文件失败: {state_file}')
             log.info(f'[group-mesh] 已发布注册记录 seq={seq}，端点 {endpoints}，共享项 {shares}')
             # 注册记录变了：唤醒后台同步，把它 push 给对端。
             self._pulse.request(registry_dirty=True)
@@ -288,7 +289,7 @@ class Node:
         表现出来就是"明明都在同一个团体里却看不到对方"。
 
         为什么失败后还要再试：**服务重启瞬间端口经常还被旧进程占着**（实测：远端
-        omnibox-web 重启后自动启动失败一次，之后端口空出来了，但"只试一次"的策略
+        Web-only 服务重启后自动启动失败一次，之后端口空出来了，但"只试一次"的策略
         让它永远不再启动，节点就一直挂着）。因此失败只进入冷却，不永久放弃 ——
         冷却避免每次取状态都去抢一次端口和写日志。
         """
@@ -338,7 +339,7 @@ class Node:
             in_use_codes.add(wsa_eacces)
         if codes & in_use_codes:
             return (head + f'该端口当前不可用：可能被别的进程占着（例如上一个节点还没退出、'
-                           '同一台机器上另一个 OmniBox 实例），'
+                           '同一台机器上另一个格子铺实例），'
                            '也可能落在 Windows 的保留/排除端口段里（Hyper-V / WinNAT）。'
                            '在插件设置里把「监听端口」改成别的值通常即可；'
                            '想确认是谁占的：'

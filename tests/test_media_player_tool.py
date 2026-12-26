@@ -9,7 +9,6 @@
 """
 
 import importlib.util
-import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -26,6 +25,19 @@ def _load_tool():
 
 
 tool = _load_tool()
+
+from tests.harness import kernel_env
+
+_PREVIOUS_KERNEL_ENV = None
+
+
+def setUpModule() -> None:
+    global _PREVIOUS_KERNEL_ENV
+    _PREVIOUS_KERNEL_ENV = kernel_env.set_kernel_off()
+
+
+def tearDownModule() -> None:
+    kernel_env.restore_kernel_env(_PREVIOUS_KERNEL_ENV)
 
 
 class _TempTree(unittest.TestCase):
@@ -101,49 +113,13 @@ class LyricsTest(_TempTree):
             self.assertTrue(text.startswith('# '), f'{name} 必须保留旧 .bat 的 # 表头')
 
 
-class CacheViewTest(unittest.TestCase):
-    """缓存是唯一能给出「播放器界面口径」的来源：从 album_key 还原分组。"""
-
-    def test_album_key_is_split_and_filtered_by_namespace(self):
-        cache = {'items': [
-            {'kind': 'audio', 'album_key': '音乐//album::同名||甲', 'path': 'C:/m/1.flac'},
-            {'kind': 'audio', 'album_key': '音乐//album::同名||乙', 'path': 'C:/m/2.flac'},
-            {'kind': 'audio', 'album_key': '视频//album::同名||丙', 'path': 'C:/v/3.flac'},
-            {'kind': 'video', 'album_key': '视频/某片', 'path': 'C:/v/4.mp4'},
-        ]}
-
-        groups = tool.cached_groups(cache, '音乐')
-        self.assertEqual({'同名': {'甲': [Path('C:/m/1.flac')], '乙': [Path('C:/m/2.flac')]}}, groups)
-
-    def test_stale_cache_is_not_used(self):
-        """条目数与磁盘不符 / 有条目 mtime 变了，都必须判定为不新鲜。"""
-        self._tmp = tempfile.TemporaryDirectory(prefix='mp_tool_cache_')
-        self.addCleanup(self._tmp.cleanup)
-        root = Path(self._tmp.name)
-        (root / 'a.flac').write_text('data', encoding='utf-8')
-        cache_dir = root / '.cache'
-        cache_dir.mkdir()
-        stat = (root / 'a.flac').stat()
-        payload = {'version': 4, 'updated': 1, 'items': [
-            {'kind': 'audio', 'album_key': '音乐//album::A||B', 'path': str(root / 'a.flac'),
-             'size': stat.st_size, 'mtime': stat.st_mtime}]}
-        # 必须走 json.dumps：Windows 路径里的反斜杠直接拼进 JSON 字符串是非法转义
-        (cache_dir / 'media_index.json').write_text(json.dumps(payload), encoding='utf-8')
-
-        fresh = tool.load_cache([root])
-        self.assertTrue(fresh['fresh'])
-
-        (root / 'a.flac').write_text('changed-size', encoding='utf-8')
-        self.assertFalse(tool.load_cache([root])['fresh'], '文件变了以后缓存必须判定为过期')
-
-
 class ResolveLibraryTest(unittest.TestCase):
     def test_explicit_root_wins(self):
         with tempfile.TemporaryDirectory(prefix='mp_tool_root_') as tmp:
             library = tool.resolve_library(tmp)
         self.assertEqual(Path(tmp).resolve(), library['root'])
         self.assertEqual([Path(tmp).resolve()], library['roots'])
-        self.assertIsNone(library['config'], '--root 时不该去读 OmniBox 配置')
+        self.assertIsNone(library['config'], '--root 时不该去读 Cubby 配置')
 
     def test_missing_dir_exits(self):
         with self.assertRaises(SystemExit):

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -77,6 +78,9 @@ def selected_stems(mode: str, plugin: str | None, tests_dir: Path = TESTS_DIR) -
 
 
 def run_tests(stems: Iterable[str], verbosity: int = 2) -> int:
+    # 测试默认不拉起真实内核：CUBBY_NATIVE_KERNEL 未显式设置时设为 off（setdefault），
+    # 已设置的值（如诊断覆盖）保持不变；真实内核验证走 kernel_session.py 与 kernel-e2e。
+    os.environ.setdefault('CUBBY_NATIVE_KERNEL', 'off')
     loader = unittest.defaultTestLoader
     suite = unittest.TestSuite()
     for stem in sorted(set(stems)):

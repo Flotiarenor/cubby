@@ -80,7 +80,11 @@ def resolve_in_share(root: str, relative: str) -> str:
     parts = [p for p in normalized.split('/') if p not in ('', '.')]
     if any(p == '..' for p in parts):
         raise PathRejected(f'路径含 .. 段，拒绝: {relative!r}')
-    if os.path.isabs(normalized) or (len(normalized) > 1 and normalized[1] == ':'):
+    # Python 3.13 起 Windows 的 ntpath.isabs('/etc/passwd') 返回 False（单前导斜杠
+    # 不再视为绝对路径）；显式补上前导斜杠判断，保持"绝对路径一律拒绝"的协议约定。
+    if normalized.startswith('/') or os.path.isabs(normalized) or (
+        len(normalized) > 1 and normalized[1] == ':'
+    ):
         raise PathRejected(f'拒绝绝对路径: {relative!r}')
 
     root_abs = os.path.realpath(os.path.abspath(root))
@@ -544,7 +548,7 @@ class Node:
 
         这条准入挡的是"任何拿到端点的人都能取走完整成员名单"。只验"是同一团体、
         版本不比本机新"是不够的 —— 团体名是用户自己起的字符串（默认
-        `omnibox-group`），构造成本几乎为零；而 `content_hash` 无法伪造，
+        `cubby-group`），构造成本几乎为零；而 `content_hash` 无法伪造，
         "本机认得这一份"才是真凭据。
 
         血缘本身不构成授权，只是**准入**；内容一律由 `accepts()` 的规则 1–6
@@ -665,7 +669,7 @@ def serve(host: str, port: int, identity: Identity, roster: Optional[Roster],
         # bind/listen 必须在 try 之内：**实测踩到过描述符泄漏** —— 服务重启窗口期
         # 旧进程还占着端口时 bind 抛 EADDRINUSE，而这个 socket 建在 try 之外，
         # 于是它既没被 close() 也没人再引用，却仍以 LISTEN 状态占着端口（`ss` 显示
-        # 该 socket 归 omnibox-web.service 的 cgroup，但当前进程里已经找不到它）。
+        # 该 socket 归 cubby-web.service 的 cgroup，但当前进程里已经找不到它）。
         # 后果是端口**永远显示被占用**：之后每次重试都 EADDRINUSE，节点再也起不来，
         # 只能靠重启整个服务释放。
         listener.bind((host, port))

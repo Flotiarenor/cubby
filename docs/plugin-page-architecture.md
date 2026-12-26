@@ -1,14 +1,14 @@
 # 插件页面架构
 
-> 页面骨架由壳渲染，插件 iframe 只提供内容；附属插件用壳的组件渲染 native 面板。
+> 页面骨架由壳渲染，插件 iframe 只提供内容；附属插件用壳的组件渲染 native 面板，view 型入口由壳下发给宿主内容页。
 
 ## 1 结论
 
-OmniBox 的插件页面不再各自实现品牌块、侧栏、导航、顶栏、搜索与状态栏。manifest 声明
+格子铺（Cubby）的插件页面不再各自实现品牌块、侧栏、导航、顶栏、搜索与状态栏。manifest 声明
 `frontend.chrome` 后，壳用 `PluginChrome` 渲染唯一的页面骨架，插件只保留内容；需要复杂自绘的
 页面保留 content iframe，文字/表单/表格/卡片类附属页面用 native schema 由壳渲染。
 
-这套结构覆盖 5 个侧栏插件与 2 个附属插件：
+这套结构覆盖 5 个侧栏插件与 3 个附属插件：
 
 | 插件 | 页面骨架 | 内容 |
 | --- | --- | --- |
@@ -19,6 +19,7 @@ OmniBox 的插件页面不再各自实现品牌块、侧栏、导航、顶栏、
 | group-mesh | 壳 | content iframe：身份、名单、共享项、远端、路线图 |
 | image-cleaner | 壳 | native 面板：分组复选框、缩略图、进度 |
 | pixiv-sync | 壳 | native 面板：状态、任务、OAuth、确认 |
+| netease-music | 壳（view 型入口） | 媒体播放器内容页渲染视图：每日推荐、推荐歌单、我的喜欢、我的歌单、登录 |
 
 ## 2 结构
 
@@ -53,7 +54,7 @@ flowchart LR
   取入口；`NativePanel` 用隐藏逻辑 iframe 提交的 blocks 渲染 native 内容。
 - **插件设置弹窗**：壳的 `PluginSettingsModal` 盖住整个壳文档（含导航栏），schema 与值来自
   `<插件>__get_settings_schema` / `<插件>__get_settings`，保存在 `<插件>__save_settings`；
-  保存成功后壳向内容 iframe 发 `omnibox:action: settings-saved`（native 目标发给隐藏逻辑页）。
+  保存成功后壳向内容 iframe 发 `cubby:action: settings-saved`（native 目标发给隐藏逻辑页）。
   内容页不再自绘设置弹窗。
 - **content iframe**：只保留内容，加载时带 `?content=1`；不得出现
   `.view-sub-sidebar`、`.view-toolbar`、`.sub-sidebar-brand`、`.obx-nav-item`。
@@ -63,7 +64,7 @@ flowchart LR
   [plugin-guide.md](plugin-guide.md) 的「插件是受信代码」。
 - **native 面板**：附属插件声明 `native: {url, title}`；壳把 `NativePanel` 放进宿主
   `PluginChrome` 的内容槽，宿主侧栏/顶栏保留，内容 iframe 用 `v-show` 隐藏但实例不销毁；
-  面板不再画自己的头部，标题与页面级动作（`omnibox:schema.toolbar`）都进宿主顶栏；退出走
+  面板不再画自己的头部，标题与页面级动作（`cubby:schema.toolbar`）都进宿主顶栏；退出走
   左侧导航或再次点当前扩展入口。入口选中态与主导航由 `PluginChrome.activeExtensionId` 统一维护。
 - **侧栏顺序**：`frontend.chrome.sidebarOrder` 用 `nav:<组id>` 与 `extensions` 声明 section 顺序；
   缺省按 nav 数组序、扩展收尾。媒体播放器把 `extensions` 放首位，图片相册放末位；扩展入口与
@@ -104,7 +105,7 @@ flowchart LR
 | `brand` | 品牌图标、标题、副标题与渐变第二色 |
 | `nav` | 分组导航；`id` 是视图标识，`visible` / `badge` 可由运行期覆盖 |
 | `toolbar` | 顶栏动作；`variant`（default/primary/danger）、`kind`（button/text/badge）、`visible` / `disabled` / `active` |
-| `search` | 壳渲染搜索框，输入经 `omnibox:query` 下发；内容页可用 `value` / `clear` 回填或清空输入框 |
+| `search` | 壳渲染搜索框，输入经 `cubby:query` 下发；内容页可用 `value` / `clear` 回填或清空输入框 |
 | `status` | `true` 或 `{kind: dot-text|eq-text, items[]}`（缺省 `dot-text`；`text` 已删除） |
 | `freshness` | 壳挂载统一「同步 / 校验」控件 |
 | `extensions` | 壳渲染扩展入口；native 入口打开面板，view 型入口下发视图 |
@@ -114,8 +115,8 @@ flowchart LR
 `get_extensions()` 是否返回 `native`（决定壳是否渲染 `NativePanel`）。壳不再读取任何
 内容归属枚举。
 
-运行期用 `omnibox:chrome` 打补丁：`title` / `subtitle` / `view` / `actions` / `nav` /
-`search` / `status` / `statusItems` / `freshness_scope`。壳只合并声明，不解释业务。
+运行期用 `cubby:chrome` 打补丁：`title` / `subtitle` / `view` / `actions` / `nav` /
+`search` / `status` / `statusItems` / `badges` / `freshness_scope`。壳只合并声明，不解释业务。
 `freshness_scope` 是内容页当前所在的同步作用域（目录相对路径，空串 = 全部根），由壳按
 插件记住并传给统一刷新的 `autoSync`；归一化在 `core/plugin-chrome-protocol.js` 的
 `normalizeFreshnessScope`，结果按引擎 `scope_start` 的解释对齐：去首尾 `/`、折叠重复
@@ -126,31 +127,31 @@ flowchart LR
 
 ## 4 消息
 
-壳与内容 iframe 之间（同源 `postMessage`）：
+壳与内容 iframe 之间（同源 `postMessage`）。消息类型统一带 `cubby:` 前缀。
 
 | 方向 | 消息 | 用途 |
 | --- | --- | --- |
-| 壳 → 内容 | `omnibox:view` | 切换视图；复合 id（如 `downloads:all`）由内容自行解释 |
-| 壳 → 内容 | `omnibox:action` | 顶栏动作；可带 `payload`。声明 `frontend.chrome` 的插件，`settings` 由壳接管、不下发 |
-| 壳 → 内容 | `omnibox:action`（`settings-saved`） | 壳内设置弹窗保存成功；内容页重读设置并刷新当前视图 |
-| 壳 → 内容 | `omnibox:query` | 搜索输入（壳侧 250ms 防抖） |
-| 壳 → 内容 | `omnibox:freshness` | 统一刷新的结果：`{plugin, scope, report}`。`report` 是后端同步/校验报告（`action` / `added` / `changed` / `removed` / `invalidated` / 校验任务的 `task` / `scope`），内容页据此决定重载哪一层；紧随其后还会补一条旧的 `omnibox:action: refresh`（`payload` 同报告）。两条都处理的页面按 `payload` 判回声：带 `payload` 的 `refresh` 属于刚到的富事件，只重载一次；没有 `payload` 的 `refresh`（旧壳 / 用户动作）照常处理 |
-| 壳 → 内容 | `omnibox:appearance` | 本插件背景不透明度、是否跟随壳、壳全局值；内容页据此让出底色 |
-| 内容 → 壳 | `omnibox:ready` | 握手，壳补发当前视图 |
-| 内容 → 壳 | `omnibox:chrome` | 标题、视图、动作、导航、搜索、状态补丁；`search.value` 回填输入框，`search.clear`（递增序号）清空；`freshness_scope` 上报当前同步作用域 |
-| 内容 → 壳 | `omnibox:open-settings` | 内容页自己的设置入口请求壳开弹窗（如歌词页右上角）；可选 `title` |
-| 内容 → 壳 | `omnibox:get-plugin-appearance` | 内容页拉取本插件的背景不透明度（设置页打开时） |
-| 内容 → 壳 | `omnibox:set-plugin-alpha` | 内容页写本插件背景不透明度；`follow: true` 表示跟随壳 |
+| 壳 → 内容 | `cubby:view` | 切换视图；复合 id（如 `downloads:all`）由内容自行解释 |
+| 壳 → 内容 | `cubby:action` | 顶栏动作；可带 `payload`。除 image-viewer 外，声明 `frontend.chrome` 的插件 `settings` 由壳接管、不下发 |
+| 壳 → 内容 | `cubby:action`（`settings-saved`） | 壳内设置弹窗保存成功；内容页重读设置并刷新当前视图 |
+| 壳 → 内容 | `cubby:query` | 搜索输入（壳侧 250ms 防抖） |
+| 壳 → 内容 | `cubby:freshness` | 统一刷新的结果：`{plugin, scope, report}`。`report` 是后端同步/校验报告（`action` / `added` / `changed` / `removed` / `invalidated` / 校验任务的 `task` / `scope`），内容页据此决定重载哪一层；紧随其后还会补一条旧的 `cubby:action: refresh`（`payload` 同报告）。两条都处理的页面按 `payload` 判回声：带 `payload` 的 `refresh` 属于刚到的富事件，只重载一次；没有 `payload` 的 `refresh`（旧壳 / 用户动作）照常处理 |
+| 壳 → 内容 | `cubby:appearance` | 本插件背景不透明度、是否跟随壳、壳全局值；内容页据此让出底色 |
+| 内容 → 壳 | `cubby:ready` | 握手，壳补发当前视图 |
+| 内容 → 壳 | `cubby:chrome` | 标题、视图、动作、导航、搜索、状态、徽标补丁；`search.value` 回填输入框，`search.clear`（递增序号）清空；`freshness_scope` 上报当前同步作用域 |
+| 内容 → 壳 | `cubby:open-settings` | 内容页自己的设置入口请求壳开弹窗（如歌词页右上角）；可选 `title` |
+| 内容 → 壳 | `cubby:get-plugin-appearance` | 内容页拉取本插件的背景不透明度（设置页打开时） |
+| 内容 → 壳 | `cubby:set-plugin-alpha` | 内容页写本插件背景不透明度；`follow: true` 表示跟随壳 |
 
 native 面板：
 
 | 方向 | 消息 | 用途 |
 | --- | --- | --- |
-| 逻辑页 → 壳 | `omnibox:native-ready` | 就绪 |
-| 壳 → 逻辑页 | `omnibox:native-init` | 开始取数并提交 blocks |
-| 逻辑页 → 壳 | `omnibox:schema` | `{blocks, toolbar?, layout?, toast?}` |
-| 壳 → 逻辑页 | `omnibox:native-action` | `{action, payload}`，payload 在发送前做 JSON 克隆 |
-| 逻辑页 → 壳 | `omnibox:native-error` | 内容加载失败 |
+| 逻辑页 → 壳 | `cubby:native-ready` | 就绪 |
+| 壳 → 逻辑页 | `cubby:native-init` | 开始取数并提交 blocks |
+| 逻辑页 → 壳 | `cubby:schema` | `{blocks, toolbar?, layout?, toast?}` |
+| 壳 → 逻辑页 | `cubby:native-action` | `{action, payload}`，payload 在发送前做 JSON 克隆 |
+| 逻辑页 → 壳 | `cubby:native-error` | 内容加载失败 |
 
 ## 5 native 内容
 
@@ -167,13 +168,16 @@ native 面板：
 | `kv` / `table` | 只读键值与表格 |
 | `list` / `cards` | 列表行与卡片；支持缩略图、徽标、动作 |
 | `checkbox-list` | 分组复选框文件列表（相册清理、批量选择） |
-| `form` | 设置表单；字段沿用设置 schema 的类型，字段可按 `section` 分组 |
+| `form` | 设置表单；字段沿用设置 schema 的类型，字段可按 `section` 分组；native 专用 `layout: 'inline'` 用于操作区紧凑行，可编辑字段可带 `change` 动作 |
 | `actions` | 动作组；`variant` 取 `default` / `primary` / `accent` / `danger` / `link`，`size: 'sm'` 压到小号档 |
+| `row` | 横向组合容器：左侧 `label`，右侧同排放子 blocks；`form` 与 `actions` 保持各自职责，操作区三行统一用它 |
 | `progress` | 长任务进度与取消；`indeterminate` 表示总数未知 |
 | `empty` | 空态与错误态；可带 `icon` |
 | `image-grid` | 只读图片网格 |
 
-版式由 `omnibox:schema` 的可选 `layout` 字段声明：`document` 把正文收窄到 960px 居中、组间 24px
+`switch` 字段由 `shell/frontend/src/components/ShellSwitch.vue` 渲染；轨道尺寸、圆尺寸、行程、配色和动画集中在组件的 `--shell-switch-*` 自定义属性里，壳内其他页面需要同类开关时直接复用该组件，不要在调用方复制轨道与滑块样式。插件页面不直接 import Vue 组件：native `form` 与 `settings_schema` 里的 `type: 'switch'` 字段由壳渲染为这个组件。
+
+版式由 `cubby:schema` 的可选 `layout` 字段声明：`document` 把正文收窄到 960px 居中、组间 24px
 （`NativeExtension.create(...).render(blocks, toolbar, { layout: 'document' })`）；缺省 `default`
 维持整宽与 14px 间距，未声明 `layout` 的插件渲染结果不变。
 
@@ -202,6 +206,8 @@ ready 重试、init、schema、action、error 与 pagehide 清理由客户端处
 | `min` / `max` / `step` | 设为控件属性；`min`/`max` 另由后端校验 | 同左 | 同左 |
 | `secret` | password；打开置空；勾选「清除已保存的凭据」提交空串（清除） | password；无清除控件 | 普通 text；掩码回填；清空输入框提交空串（清除） |
 | `admin_only` | 不置灰、不隐藏 | 不置灰、不隐藏 | 不置灰、不隐藏 |
+| `disabled` | 仅 `switch` 字段透传给 `ShellSwitch` | 仅 `switch` 字段透传给 `ShellSwitch` | 不消费 |
+| `change` | 不消费 | 可编辑字段值变化时发出的动作（payload `{values: {[key]: value}}`） | 不消费 |
 | `hidden` | 读取时过滤掉 | 不判断 | 跳过 |
 | `multi` / `emptyText` | `multi`、`emptyText` 使用 | `multi` 使用；`emptyText` 不使用 | `FolderPicker` 使用 |
 | `local_only` | `FolderPicker` 隐藏「网络位置」 | `FolderPicker` 隐藏「网络位置」 | `FolderPicker` 隐藏「网络位置」 |
@@ -242,7 +248,7 @@ key 显示到对应输入框。`pixiv-sync` 的 `refresh_token` 是 `secret`，�
   `#mp-extensions`。
 - **刷新控件只有一份**：`freshness.js` 由壳挂载，壳在挂载后与 `watch([activeView,
   freshnessScope])` 里调 `autoSync(scope)`（native 面板打开期间跳过）；同步/校验有结论时
-  先发 `omnibox:freshness`（带 `scope` 与报告），再补一条带同形 `payload` 的旧 `refresh`
+  先发 `cubby:freshness`（带 `scope` 与报告），再补一条带同形 `payload` 的旧 `refresh`
   动作，两种内容页都能重载——两条都处理的页面按 `payload` 判回声。内容页在重新可见时自己
   调 `Freshness.sync(plugin, scope)`（壳挂载型拿不到控件句柄）。控件在无任务时每 30 秒重读
   一次状态投影，「有变化 · 需要校验」会自己出现；窗口不可见或所在页被 `v-show` 隐藏时不读，
@@ -258,7 +264,7 @@ key 显示到对应输入框。`pixiv-sync` 的 `refresh_token` 是 `secret`，�
   顶栏的「设置」动作由壳拦截，隐藏逻辑页只重读 `settings-saved`。image-viewer 例外，设置仍在
   内容页。壳内设置页与 image-viewer 的内容设置页顶部还有一块通用「外观」：背景不透明度与
   「跟随壳透明度」，值存在壳偏好 `--plugin-glass-<插件名>` 里，不写进插件 `settings_schema`。
-  image-viewer 通过 `omnibox:get-plugin-appearance` / `omnibox:set-plugin-alpha` 读写同一份偏好；
+  image-viewer 通过 `cubby:get-plugin-appearance` / `cubby:set-plugin-alpha` 读写同一份偏好；
   附属插件的 native 面板不显示外观块（它没有自己的页面骨架）。
 - **搜索输入只有一份**：壳持有输入框；内容页切视图、进二级页时用 `search.clear` 复位，
   需要程序化回填时用 `search.value`，不另建搜索框。
@@ -292,11 +298,9 @@ key 显示到对应输入框。`pixiv-sync` 的 `refresh_token` 是 `secret`，�
   network-location 提供方把远端共享项取到本地目录后回填。插件目录字段不再使用系统目录
   对话框（`system_pick_path('directory')`）；`system_pick_path` 只剩壳自己的设置页选图片。
 - native 预览使用插件给的缩略图 URL，没有单独的原图字段；需要原图时再扩展 schema。
-- image-cleaner 的根目录在后端仍是 `info` 字段，壳设置弹窗里保存的是图片相册的 `root_dir`；
-  多根时只编辑主根，其余根仍到图片相册设置里管理。
-- 设置弹窗、搜索回填与 EQ 尚未纳入 `tools/plugin_ui_audit.py`，目前用一次性 Selenium
-  探针验收；这三项应写成可重复的门禁。
-- 迁移前的逐插件 UI e2e 已按壳 chrome 重写（内容页改发 `omnibox:view` / `omnibox:action`，分隔条改量壳侧栏）；CI 不安装 selenium，这些用例会跳过。
+- image-cleaner 的根目录在后端是 `info` 字段（只读展示），显示的是图片相册的 `root_dir`；要修改请到图片相册的设置里改，多根时只编辑主根，其余根仍到图片相册设置里管理。
+- 设置弹窗、搜索回填与迷你 EQ 已纳入 `tools/plugin_ui_audit.py` 的隔离实例检查（`--base-url` 时跳过这三项）。
+- 迁移前的逐插件 UI e2e 已按壳 chrome 重写（内容页改发 `cubby:view` / `cubby:action`，分隔条改量壳侧栏）；CI 不安装 selenium，这些用例会跳过。
 - 新增插件仍按「chrome 声明」「消息」「native 内容」三节手工接入；脚手架与组件预览页尚未接入。
 
 ## 9 验证
@@ -309,5 +313,5 @@ venv/Scripts/python.exe tools/plugin_ui_audit.py
 venv/Scripts/python.exe -m unittest discover -s tests -p 'test_*_js.py'
 ```
 
-审计工具支持 `--plugin`、`--base-url` 与 `--json`；失败退出 1，环境错误退出 2；不截图，
-断言全部来自 DOM、计算样式与 rect。
+审计工具支持 `--plugin`、`--base-url` 与 `--json`；退出码 `0` 全部检查项 PASS、`1` 有 FAIL、
+`2` 环境或参数错误、`3` 没有 FAIL 但存在 SKIP；不截图，断言全部来自 DOM、计算样式与 rect。

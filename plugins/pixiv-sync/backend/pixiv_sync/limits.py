@@ -17,11 +17,11 @@ class SettingsLimits:
         except (TypeError, ValueError):
             return 100
 
-    def max_artists(self) -> int:
+    def max_requests(self) -> int:
         try:
-            return max(0, int(self._settings.setting("max_artists", 30)))
+            return max(0, int(self._settings.setting("max_requests", 150)))
         except (TypeError, ValueError):
-            return 30
+            return 150
 
     def scan_workers(self) -> int:
         """刷新名单的并行拉取画师数（滑动窗口）。"""

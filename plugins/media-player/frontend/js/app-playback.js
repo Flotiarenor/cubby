@@ -1,5 +1,5 @@
 // ============================================================
-// OmniBox 媒体播放器 — 播放状态反馈、队列与歌单交互
+// 格子铺媒体播放器 — 播放状态反馈、队列与歌单交互
 //
 // 本文件是 MediaPlayerApp.prototype 的一个分片：类骨架与构造函数在 app.js，
 // 这里用 Object.assign 把方法扩回同一个原型。**加载顺序是硬约束** —— 必须在
@@ -60,7 +60,8 @@ Object.assign(MediaPlayerApp.prototype, {
         }
         if (this.lyrics.isVisible()) {
             this.lyrics.applyBg(item);
-            document.getElementById('lyrics-page-title').textContent = item ? item.title : '未在播放';
+            this.lyrics.syncTrack(item);
+            this.lyrics.syncPlaybackState();
             if (!item || item.kind !== 'audio') this.lyrics.hide();
         }
 
@@ -147,6 +148,7 @@ Object.assign(MediaPlayerApp.prototype, {
         bigBtn.innerHTML = MPUtils.icon(playing ? 'icon:pause' : 'icon:play');
 
         this._updateMiniEq(playing);
+        if (this.lyrics) this.lyrics.syncPlaybackState();
         if (playing && this.isFullscreen) this._scheduleAutoHide();
         if (!playing && this.isFullscreen) this._showControls();
     },
@@ -183,6 +185,7 @@ Object.assign(MediaPlayerApp.prototype, {
         const titles = ['顺序播放', '随机播放', '单曲循环'];
         btn.innerHTML = MPUtils.icon(icons[this.core.playMode] || 'icon:repeat');
         btn.title = titles[this.core.playMode] || '顺序播放';
+        if (this.lyrics) this.lyrics.syncPlaybackState();
     },
 
     updateVolumeUI() {
@@ -197,6 +200,7 @@ Object.assign(MediaPlayerApp.prototype, {
             else if (this.core.volume < 0.7) icon.innerHTML = MPUtils.icon('icon:volume-1');
             else icon.innerHTML = MPUtils.icon('icon:volume-2');
         }
+        if (this.lyrics) this.lyrics.syncPlaybackState();
     },
 
     _updateFavButton(itemId) {
@@ -206,6 +210,7 @@ Object.assign(MediaPlayerApp.prototype, {
         btn.innerHTML = MPUtils.icon('icon:heart');
         btn.classList.toggle('fav-active', !!fav);
         btn.title = fav ? '取消喜欢' : '喜欢';
+        if (this.lyrics) this.lyrics.syncPlaybackState();
     },
 
     async _toggleCurrentFavorite() {
@@ -222,6 +227,7 @@ Object.assign(MediaPlayerApp.prototype, {
             btn.classList.remove('fav-active');
             void btn.offsetWidth; // 重置动画
             if (result.is_fav) btn.classList.add('fav-active');
+            if (this.lyrics) this.lyrics.syncPlaybackState();
             this._refreshRowState();
         } catch (e) {
             Toast.error('操作失败');

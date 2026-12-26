@@ -1,5 +1,5 @@
 '''
-Copyright 2026 flotiarenor
+Copyright 2026 Flotiarenor
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -197,7 +197,14 @@ class BackgroundTask:
                     json.dump(payload, f, ensure_ascii=False, indent=2)
                     f.flush()
                     os.fsync(f.fileno())
-                os.replace(tmp_path, path)
+                for attempt in range(20):
+                    try:
+                        os.replace(tmp_path, path)
+                        break
+                    except PermissionError:
+                        if os.name != 'nt' or attempt == 19:
+                            raise
+                        time.sleep(0.002 * (attempt + 1))
             except Exception:
                 try:
                     tmp_path.unlink(missing_ok=True)

@@ -3,14 +3,14 @@
 状态自持：尺寸元数据缓存、脏标记、锁、缩略图库（`ThumbCache`）都在这里。落盘时机由
 `flush()` 统一 —— 列表、灯箱序列、重建、刷新钩子都调它，而不是各自记住"该存盘了"。
 
-**为什么锁在这里**：尺寸填充是多线程的（`fill_image_sizes` 开 8 个线程读 Pillow），
+**为什么锁在这里**：尺寸填充是多线程的（`fill_image_sizes` 开多个线程走 Rust 图像库读尺寸），
 而落盘发生在请求线程或后台任务线程上。旧实现里 `_meta_dirty` 与 `_meta_cache` 是入口
 类上的裸属性，任何分片都能直接改，没有一处明确的读写所有权。现在写路径只有本组件的
 几个方法，锁只保护"落盘"这一段（读尺寸时对 dict 的写依赖 GIL，与旧实现一致）。
 
 **写盘走共享基建**：`shell/backend/json_cache.py` 的临时文件 + `os.replace`，进程被杀
-不会留下半截 JSON。旧实现的 `image_meta.json` 是直接 `open(w)`，同目录的
-`dirs_index.json` 却是原子写 —— 同一插件里两种口径，前者损坏后的表现只是"打开变慢"。
+不会留下半截 JSON。旧实现的 `image_meta.json` 是直接 `open(w)`，同一插件里的相册索引
+却是原子写 —— 两种口径并存过，前者损坏后的表现只是"打开变慢"。
 
 缩略图字节走 `ThumbCache`（SQLite）：`/thumbs` 路由每次请求调 `get_thumb_data`，
 命中库就直接返回字节；库外的散文件目录只剩"旧版兼容入口"`ensure_thumb`。
@@ -26,6 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from shell.backend.atomic_write import atomic_write_bytes
 from shell.backend.json_cache import read_json, write_json
 from shell.backend.thumb_cache import ThumbCache
 
@@ -38,7 +39,7 @@ def _meta_key(abs_path: str) -> str:
 
 
 def _read_image_size(abs_path: str, mtime: float, meta_cache: dict) -> Tuple[int, int]:
-    """从元数据缓存读取图片尺寸，未命中时用 Pillow 读取并回写缓存。
+    """从元数据缓存读取图片尺寸，未命中时用进程内 Rust 图像库读取并回写缓存。
 
     读取失败时不写缓存：临时不可读（文件被占用/写入中）的文件不会被永久缓存成
     0×0，下次扫描会重试。
@@ -49,9 +50,8 @@ def _read_image_size(abs_path: str, mtime: float, meta_cache: dict) -> Tuple[int
         if data.get('mtime') == mtime:
             return data.get('width', 0), data.get('height', 0)
     try:
-        from PIL import Image
-        with Image.open(abs_path) as img:
-            width, height = img.size
+        from shell.backend import image_native
+        width, height = image_native.dimensions(abs_path)
     except Exception:
         return 0, 0
     meta_cache[key] = {'mtime': mtime, 'width': width, 'height': height}
@@ -66,19 +66,20 @@ def _stat_mtime(root: Path, rel_path: str) -> float:
 
 
 def _write_file_thumb(root: Path, rel_path: str, thumb_dir: Path) -> Path:
-    """旧版文件式缩略图入口的实现：目标不存在时现场生成一张。
+    """旧版文件式缩略图入口的实现：目标不存在时用进程内 Rust 图像库现场生成一张。
 
     保留给其他兼容代码使用（如 image-cleaner 代理宿主入口）；新代码请用 `ThumbCache`。
+    成功时字节先写同目录临时文件再 ``os.replace`` 原子落盘；生成或写盘失败时清理临时
+    文件，并保持旧降级语义把源文件复制到目标位置（旧兼容测试依赖 0 字节占位被复制）。
     """
     thumb_path = thumb_dir / rel_path
     if thumb_path.exists():
         return thumb_path
     thumb_path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        from PIL import Image
-        img = Image.open(root / rel_path)
-        img.thumbnail((300, 300))
-        img.save(thumb_path)
+        from shell.backend import image_native
+        thumb = image_native.thumbnail(root / rel_path, 300, 300, 85)
+        atomic_write_bytes(thumb_path, thumb.data)
     except Exception:
         try:
             shutil.copy(root / rel_path, thumb_path)
@@ -122,17 +123,18 @@ class ThumbStore:
 
     def get_image_size(self, abs_path: str, mtime: float) -> Tuple[int, int]:
         """读单张图片的尺寸（命中元数据缓存时无 I/O）。"""
-        before = len(self._meta)
-        result = _read_image_size(abs_path, mtime, self._meta)
-        if len(self._meta) != before:
-            # 新增了尺寸缓存条目才需要落盘，避免每次列表都全量重写 meta 文件
+        key = _meta_key(abs_path)
+        prev = self._meta.get(key)
+        width, height = _read_image_size(abs_path, mtime, self._meta)
+        if self._meta.get(key) is not prev:
+            # 新增或因 mtime 变更更新了尺寸缓存条目才需要落盘，避免每次列表都全量重写 meta 文件
             self._dirty = True
-        return result
+        return width, height
 
     def fill_image_sizes(self, images: List[dict]) -> None:
         """并行填充 images 列表的 width/height（要求条目含 path/mtime 字段）。
 
-        首次扫描大文件夹时 Pillow 打开文件读尺寸是主要开销，多线程可把 4 万张图片的
+        首次扫描大文件夹时进程内 Rust 库读文件尺寸是主要开销，多线程可把 4 万张图片的
         扫描从 ~5s 降到 ~1.5s。
         """
         if not images:
@@ -159,25 +161,58 @@ class ThumbStore:
         """标记尺寸元数据需要落盘（调用方改过缓存内容但没有新增条目时用）。"""
         self._dirty = True
 
+    def _meta_snapshot(self) -> Dict[str, Any]:
+        """尺寸元数据的浅拷贝快照：交给序列化的对象，**不是**活字典。
+
+        为什么不能直接交活字典：`fill_image_sizes` 用 8 个线程往 `self._meta` 里插新条目
+        （`get_image_size` 命中未缓存的文件就写一条），而 `json.dump` 要遍历它 —— 遍历
+        途中变长会抛 `RuntimeError: dictionary changed size during iteration`，于是触发
+        落盘的那一次 `list_folder_items` 整个变成异常，前端网格拿不到数据（现场表现是
+        "图片打不开"）。批量下载新图时命中率最高，所以是必现而非偶发。
+
+        `dict(...)` 在 GIL 内一次取走键值，序列化随后只碰这份快照：途中新增的条目最多
+        晚一趟落盘，不会损坏已写出的内容。**锁只保护落盘这一段，不覆盖写侧**（写侧靠
+        GIL 保证单次插入的完整性），所以快照必须在这里自己拿，不能指望"加了锁就没有
+        竞态"。
+        """
+        return dict(self._meta)
+
     def flush(self) -> None:
-        """把新增的尺寸元数据落盘一次（列表/重建/刷新钩子的收尾调用）。"""
+        """把新增的尺寸元数据落盘一次（列表/重建/刷新钩子的收尾调用）。
+
+        序列化的是 `_meta_snapshot()` 的快照：活字典同时被 8 个尺寸读取线程写入，直接
+        `json.dump` 会在遍历中途抛 `RuntimeError`（见 `_meta_snapshot` 的说明）。
+        """
         if not self._dirty:
             return
         with self._lock:
             if not self._dirty:
                 return
-            if not write_json(self._paths.meta_file, self._meta, indent=2):
-                log.error('[ImageViewer] 保存元数据失败: %s', self._paths.meta_file)
-                return
             self._dirty = False
+            try:
+                ok = write_json(self._paths.meta_file, self._meta_snapshot(), indent=2)
+            except BaseException:
+                self._dirty = True
+                raise
+            if not ok:
+                self._dirty = True
+                log.error('[ImageViewer] 保存元数据失败: %s', self._paths.meta_file)
 
     def save_meta(self) -> None:
-        """强制落盘一次（定向重建缩略图后用，此时确实改过缓存内容）。"""
+        """强制落盘一次（定向重建缩略图后用，此时确实改过缓存内容）。
+
+        同样交快照：这里虽然由重建任务调用，`fill_image_sizes` 的线程池仍可能同时在写。
+        """
         with self._lock:
-            if not write_json(self._paths.meta_file, self._meta, indent=2):
-                log.error('[ImageViewer] 保存元数据失败: %s', self._paths.meta_file)
-                return
             self._dirty = False
+            try:
+                ok = write_json(self._paths.meta_file, self._meta_snapshot(), indent=2)
+            except BaseException:
+                self._dirty = True
+                raise
+            if not ok:
+                self._dirty = True
+                log.error('[ImageViewer] 保存元数据失败: %s', self._paths.meta_file)
 
     def bump_rebuild_version(self) -> int:
         """领一个强制重建的单调版本号（毫秒），同一次重建的条目共用一个。

@@ -2,21 +2,21 @@
 
 为什么要有它
 ------------
-`docs/images/readme/` 下 11 张配图是 2026-10-09 一次性手工拍的，之后壳与插件的工具栏、
-设置页都改过一轮，**11 张全部过期**，而这件事没有任何机制会发现。本工具把"拍图"从
+`docs/images/readme/` 下的配图最初是 2026-10-09 一次性手工拍的（当时 11 张），之后壳与插件
+的工具栏、设置页都改过一轮，**当时全部过期**，而这件事没有任何机制会发现。本工具把"拍图"从
 手工动作变成可重跑的动作，并把"这张图应该长什么样"写进场景表（`tools/readme_scenes.json`）：
 
 - **可重跑**：`--home` 指向一份已配置好的用户数据目录（默认 `.build/shoot/home`，由
   `tools/shoot_readme_setup.py` 生成 —— 那个脚本只负责起实例让你手工配置，本脚本只负责拍）。
   每次运行把它复制到临时目录，基线不被改写，跑完即弃 —— 拍图不会污染你自己的 `.config/`。
-- **可校验**：每个场景声明**必须出现的文案**（`expect`）。`--check` 只断言、不出图，
-  界面一改立刻指出哪一张过期，而不是等人肉眼发现 11 张全过期。
+- **可校验**：每个场景声明**必须出现的文案**（`expect`）。`--check` 只断言这些文案仍在、
+  不出图；它不比对已有图片，也不校验品牌、配色或版式，这些变化需要写进 `expect` 才会被发现。
 - **一致**：视口、缩放、主题、转换参数都由工具给，不靠"这次记得调成多大"。
 
 拍摄约定（与 `docs/images/README.md` 一致）
 ------------------------------------------
 - **只抓视口**：用 CDP 固定视口（默认 1692×946，与既有配图同尺寸），图里没有浏览器
-  地址栏；也因此**没有**桌面窗口的标题栏 —— 这是本工具的有意取舍（既有配图带标题栏）。
+  地址栏；也因此**没有**桌面窗口的标题栏 —— 这是本工具的有意取舍（更早的手工配图带标题栏）。
 - **有头浏览器**：无头会跳过 GPU 合成与光栅化，与 WebView2 差距过大
   （`tests/test_image_viewer_browser_e2e.py` 的模块注释记着这条实测结论）。
 - **WebP**：优先用 ffmpeg 的 `libwebp -quality 90 -preset text`（与既有配图同一参数），
@@ -102,7 +102,7 @@ def ensure_import_path() -> None:
     """把项目根放进 sys.path。
 
     必须在**函数内**调用：ruff 对 `tools/**` 没有豁免 E402，模块级 import 之前做
-    `sys.path.insert` 会被判为"导入不在文件顶部"。`tools/bench_gallery.py` 同一手法。
+    `sys.path.insert` 会被判为"导入不在文件顶部"。
     """
     if str(PROJECT_ROOT) not in sys.path:
         sys.path.insert(0, str(PROJECT_ROOT))
@@ -162,7 +162,7 @@ class Server:
         self._proc: Optional[subprocess.Popen[bytes]] = None
 
     def start(self) -> 'Server':
-        env = {**os.environ, 'OMNIBOX_HOME': str(self.home),
+        env = {**os.environ, 'CUBBY_HOME': str(self.home),
                'PYTHONUNBUFFERED': '1', 'PYTHONIOENCODING': 'utf-8'}
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         with open(self.log_path, 'w', encoding='utf-8') as log:
@@ -364,19 +364,19 @@ class Browser:
         self.driver.get(f'{self.base_url}{path}')
 
     def navigate(self, path: str) -> None:
-        """切到某个路由，走壳暴露的 `window.__omniboxNavigate`。
+        """切到某个路由，走壳暴露的 `window.__cubbyNavigate`。
 
         **不能**直接 `goto(插件路由)`：插件路由是 `App.vue` 在 `loadPlugins()` 之后才
         `router.addRoute` 注册的，深链接会在注册之前就被 vue-router 解析掉 —— 结果是
         "没有匹配的路由"，主区空白、插件 iframe 根本不挂（实测日志：`GET /image-viewer`
-        之后浏览器再没请求过 `/plugins/.../index.html`）。`__omniboxNavigate` 在
+        之后浏览器再没请求过 `/plugins/.../index.html`）。`__cubbyNavigate` 在
         `addRoute` 之后才挂上 window，等到它就说明路由表已就绪。
         """
         ready = wait_until(lambda: bool(self.driver.execute_script(
-            "return typeof window.__omniboxNavigate === 'function'")), UI_TIMEOUT)
+            "return typeof window.__cubbyNavigate === 'function'")), UI_TIMEOUT)
         if not ready:
-            raise ShootError('壳没有暴露 __omniboxNavigate，插件路由可能没注册成功')
-        self.driver.execute_script('window.__omniboxNavigate(arguments[0]);', path)
+            raise ShootError('壳没有暴露 __cubbyNavigate，插件路由可能没注册成功')
+        self.driver.execute_script('window.__cubbyNavigate(arguments[0]);', path)
         if not wait_until(lambda: self.driver.current_url.rstrip('/').endswith(path.rstrip('/')),
                           UI_TIMEOUT):
             raise ShootError(f'路由没有切到 {path}（当前 {self.driver.current_url}）')
@@ -667,7 +667,7 @@ class Browser:
         """等壳侧「同步 / 校验」控件的**自动同步**跑完。
 
         为什么必须等：`freshness.js` 在挂载时被动跑一次增量同步，完成时回调会向内容页发
-        `omnibox:action refresh` —— 插件据此重载自己的视图（document-reader 会退回书架）。
+        `cubby:action refresh` —— 插件据此重载自己的视图（document-reader 会退回书架）。
         拍摄途中撞上这次重载，画面会在中途被换掉，现象却是"点了没反应 / 自己退回去了"，
         从场景表上完全看不出来。
 
@@ -1127,7 +1127,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         # 用 mkdtemp 而不是 TemporaryDirectory：后者的析构器在进程退出时无条件删目录，
         # `--keep` 会因此变成空操作（保留目录是为了排查失败场景，那时最需要它）。
-        temporary = tempfile.mkdtemp(prefix='omnibox-shoot-')
+        temporary = tempfile.mkdtemp(prefix='cubby-shoot-')
         home = Path(temporary) / 'home'
         if args.blank:
             write_minimal_home(home, args.library)

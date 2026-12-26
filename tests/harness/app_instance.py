@@ -1,4 +1,4 @@
-"""多实例夹具：在同一台机器上起若干个**空白** OmniBox 实例，用端口模拟不同网络。
+"""多实例夹具：在同一台机器上起若干个**空白** Cubby 实例，用端口模拟不同网络。
 
 ## 为什么需要它
 
@@ -6,7 +6,7 @@
 （没有实例隔离）—— 于是同一台机器上只能存在一个实例，真要验"两台设备互相发现 /
 取字节"就必须搬来一台 Linux 机器，代码同步与联调成本很高。
 
-这里补上缺的那一环：`OMNIBOX_HOME`（见 `shell/backend/paths.py`）把每个实例的
+这里补上缺的那一环：`CUBBY_HOME`（见 `shell/backend/paths.py`）把每个实例的
 `.config`、`data`、日志、插件设置、身份私钥、派生缓存全部落到自己的目录里。
 于是 n 个实例 = n 台设备，"不同端口"就是模拟出来的"不同网络"。实例默认全空：
 没有身份、没有名单、没有共享项、没有任何历史缓存。
@@ -69,10 +69,11 @@ CALL_TIMEOUT = 60.0
 PORT_RELEASE_TIMEOUT = 10.0
 _POLL_INTERVAL = 0.2
 
-# 真实应用启动时会 import 的模块（都在 requirements.txt 里）。缺任何一个就说明
+# 真实应用启动时会 import 的运行时模块（都在 requirements.txt 里）。缺任何一个就说明
 # 这台机器跑不动应用 —— 典型是 headless Linux 没有 pywebview 的 GUI 后端。
+# Pillow 仅属 requirements-dev.txt 的测试夹具，不属于运行时必需模块，不再列在这里。
 # 用例据此 skip，而不是把"环境不具备"报成失败。
-_REQUIRED_MODULES = ('webview', 'flask', 'requests', 'PIL', 'Crypto')
+_REQUIRED_MODULES = ('webview', 'flask', 'requests', 'Crypto')
 
 
 class AppStartFailure(RuntimeError):

@@ -4,7 +4,7 @@
 [AGENTS.md](../AGENTS.md)，本文件是提交信息的细则与判定依据。
 
 > 机器可执行的副本是 [提交规范（工具可执行版）](./commit-conventions.md)：type 白名单、subject
-> 硬上限（40 字）、措辞黑名单、第一人称（`我`）、中文主题都写成了键值规则，由 DSH 的 `git_commit`
+> 硬上限（80 显示列，约 40 个中文字）、措辞黑名单、第一人称（`我`）、中文主题都写成了键值规则，由 DSH 的 `git_commit`
 > 工具在提交前校验（见第 10 节）。**改规则时两个文件一起改**——键值决定工具拦什么，本文件解释
 > 为什么。
 
@@ -13,8 +13,8 @@
 ## 1. 为什么要有规范
 
 - **`git log` 是长期资产**：排查"这个行为当初为什么改"，首先看提交信息，而不是 diff。
-- **发布说明来源于此**：本项目按 tag 发版，Release notes 与 changelog 直接从提交
-  信息生成；含糊的 subject 会原样出现在发布页上。
+- **发布说明来源于此**：本项目的发布说明目前是手写模板，但提交信息仍是版本历史的主要行为记录；
+  含糊的 subject 会让追溯与后续生成发布说明都更难。
 - **信息要能自证**：正文中的断言（"修好了""通过了"）必须可复核，否则读者只能
   重新运行一遍验证。
 - **面向工具**：仓库根的 `AGENTS.md` 会被 agent 工具注入上下文；规范写在
@@ -36,11 +36,11 @@
 
 ## 3. `type` 取值
 
-沿用仓库既有写法（近 120 条非 merge 提交的分布见本节末）：
+沿用仓库既有写法（release/2.0 分支截至 2026-12 的最近 120 条非 merge 提交分布见本节末）：
 
 | type | 用途 | 例 |
 | --- | --- | --- |
-| `feat` | 新增用户可见能力 | `feat(media-player): 视频封面支持系统 ffmpeg 后端抽取` |
+| `feat` | 新增用户可见能力 | `feat(media-player): 视频封面支持原生平台抽帧` |
 | `fix` | 修缺陷 | `fix(file-server): /thumbs 越界访问返回 403 而非 400` |
 | `refactor` | 不改行为的重构 | `refactor: 抽取媒体插件共享基建 BackgroundTask 与 ThumbCache` |
 | `docs` | 文档 | `docs(plugin-guide): 补共享基建章节` |
@@ -49,25 +49,32 @@
 | `build` | 构建脚本、依赖打包 | `build: 构建脚本自动同步 requirements.txt` |
 | `chore` | 杂项（版本号、忽略规则、依赖清单） | `chore(deps): requirements 分层为运行时与 dev` |
 | `perf` | 性能 | `perf(media-player): 音量改用非线性指数映射` |
-| `revert` | 回滚某次提交 | `revert: 回滚 9680f87 的索引快照改动` |
+| `revert` | 回滚某次提交 | `revert: 回滚 <提交> 的索引快照改动` |
 
-分布参考：`feat` 41、`fix` 33、`refactor` 14、`docs` 11、`ci` 7、`chore` 6、
-`test` 4、`build` 3、`perf` 1。
+分布参考（最近 120 条）：`fix` 44、`feat` 23、`docs` 19、`refactor` 13、`chore` 7、`test` 5、
+`ci` 5、`build` 3、`perf` 1。
 
 ---
 
 ## 4. `scope` 取值
 
-- 模块名或插件名，**小写、连字符分隔**：`shell`、`file-server`、`media-player`、
-  `pixiv-sync`、`image-viewer`、`release`、`packaging`、`security`、`deps`、`logging`。
-- 跨模块或全局改动**省略 scope**（历史中 65/120 条省略），不必仅为满足格式补写。
+- 顶层使用平台、模块或插件名，**小写、连字符分隔**：`android`、`shell`、`native`、
+  `image-viewer`、`media-player`、`pixiv-sync`、`release`、`deps`、`logging`。
+- 平台特有的适配或用户面问题使用两级 `<平台>/<组件或插件>`，最多两级，不按源码目录
+  逐层展开。平台表达问题实际发生的运行环境，后段表达直接归属的壳组件或插件，即使改动
+  同时落在共享资源中也一样：`android/image-viewer` 表示 Android 宿主下的图片灯箱手感，
+  `android/image` 表示 Android 进程内图像能力与预算，`android/app` 表示启动、生命周期与
+  内嵌后端；`native/image`、`native/core` 表示对应的 Rust crate。单独使用 `android`、`shell`
+  或 `native` 表示确实横跨该顶层下多个组件。插件自身的跨平台行为仍用扁平的插件名；
+  不因为改动文件位于共享壳就改记成 `shell`。
+- 跨模块或全局改动**省略 scope**（最近 120 条中 7 条省略），不必仅为满足格式补写。
 - 不使用中文 scope，不自造缩写（`mp`、`iv` 之类）。
 
 ---
 
 ## 5. `subject`
 
-- 中文，**≤ 30 字**，硬上限 40 字（历史平均 31.6 字）。
+- 中文，**≤ 30 字**，硬上限 80 显示列（约 40 个中文字；历史平均约 46 显示列）。
 - 陈述**本次改动的内容**。不写现象（"装好后只剩两个插件"）、不写过程
   （"查了半天"）、不写自我评价（"完善了一下"）。
 - 结尾不加句号；不使用 `!!!`、破折号长句、书名号。
@@ -120,7 +127,7 @@ API"）沿用原词，比另造说法更清楚。
 | `fix(release): 本地打包脚本不许把开发机的用户数据打进发行包` | "不许"是情绪不是事实 | `fix(release): 本地打包脚本在压缩前拦截用户数据目录` |
 | `ci(release): 发布改为半自动——tag 触发全量构建并建草稿 Release，Publish 才公开` | 破折号长句 + 口语"才公开"，超长 | `ci(release): tag 触发构建并创建草稿 Release，公开改为人工确认` |
 | `test: 修正只在 Windows 成立的测试，让 ubuntu test job 转绿` | "转绿"是口语，未说明改了什么 | `test: 按平台修正依赖 Windows 语义的断言` |
-| `fix(release): Linux 产物校验用重命名后的 OmniBox，修复首次发布就挂的 bug` | "就挂的 bug"口语 | `fix(release): Linux 产物校验改用重命名后的可执行文件名` |
+| `fix(release): Linux 产物校验用重命名后的可执行文件，修复首次发布就挂的 bug` | "就挂的 bug"口语 | `fix(release): Linux 产物校验改用重命名后的可执行文件名` |
 
 正文对照：
 
