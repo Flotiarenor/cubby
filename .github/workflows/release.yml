@@ -275,6 +275,22 @@ jobs:
           --log-level WARN
           ${{ matrix.spec }}
 
+      # 官方发布的 Windows 产物用项目自签名证书签名：PFX 与口令只存在仓库 Secrets
+      # （CUBBY_SIGN_PFX_BASE64 / CUBBY_SIGN_PFX_PASSWORD），fork 发起的 PR 读不到。
+      # required=true：正式发布缺 Secret 时直接失败，不产出未签名的发布包。
+      # 自签名只在信任该证书的机器上显示有效，不改变其它机器上的 SmartScreen 判断。
+      - name: 签名 Windows 产物（自签名，凭据来自 Secrets）
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/windows-sign
+        with:
+          pfx-base64: ${{ secrets.CUBBY_SIGN_PFX_BASE64 }}
+          pfx-password: ${{ secrets.CUBBY_SIGN_PFX_PASSWORD }}
+          required: 'true'
+          files: |
+            .build-dist/Cubby/Cubby.exe
+            .build-dist/Cubby/native/bin/windows-x86_64/cubby-kernel.exe
+            .build-dist/Cubby/native/bin/windows-x86_64/cubby_image_ffi.dll
+
       # Linux 产物在 python:3.15-slim-trixie 容器里构建（Debian 13 / glibc 2.41 基线）：
       # 前端在宿主机构建后经挂载点进容器，容器里不需要 node。
       #
@@ -538,6 +554,8 @@ jobs:
           source-dir: .build-dist/Cubby
           output-dir: .build-dist
           artifact-name: Cubby-Setup-windows-x64
+          sign-pfx-base64: ${{ secrets.CUBBY_SIGN_PFX_BASE64 }}
+          sign-pfx-password: ${{ secrets.CUBBY_SIGN_PFX_PASSWORD }}
 
       # zip / tar.gz 走各自的 artifact；安装器由上面那个 composite action 单独上传
       # （同一个 upload-artifact 步骤的 path 列表对所有平台生效，无法只给 Windows

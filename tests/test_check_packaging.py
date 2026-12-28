@@ -277,5 +277,50 @@ class CollectDataFilesPayloadTests(unittest.TestCase):
         self.assertEqual(Path(expected_image).parent, Path(expected).parent)
 
 
+class WindowsVersionInfoTests(unittest.TestCase):
+    """Windows 版本资源：属性页的字段齐全，版本号与 pyproject.toml 同源。"""
+
+    def test_render_has_all_details_fields_and_language(self):
+        spec = _spec_common()
+        text = spec.render_windows_version_info('2.0.0')
+        for field in ('CompanyName', 'FileDescription', 'FileVersion', 'InternalName',
+                      'LegalCopyright', 'OriginalFilename', 'ProductName', 'ProductVersion'):
+            self.assertIn(f"StringStruct('{field}'", text)
+        self.assertIn("StringStruct('FileVersion', '2.0.0.0')", text)
+        self.assertIn("StringStruct('ProductVersion', '2.0.0')", text)
+        self.assertIn("StringStruct('FileDescription', '格子铺（Cubby）桌面应用')", text)
+        self.assertIn("StringStruct('ProductName', '格子铺（Cubby）')", text)
+        # 中文（简体，中国）+ Unicode 代码页 1200：详细信息里的"语言"才有内容。
+        self.assertIn("'080404b0'", text)
+        self.assertIn("[2052, 1200]", text)
+        self.assertIn("filevers=(2, 0, 0, 0)", text)
+        self.assertIn("prodvers=(2, 0, 0, 0)", text)
+
+    def test_version_tuple_pads_and_truncates(self):
+        spec = _spec_common()
+        self.assertEqual(spec.windows_file_version('2.0.0'), (2, 0, 0, 0))
+        self.assertEqual(spec.windows_file_version('1.4'), (1, 4, 0, 0))
+        self.assertEqual(spec.windows_file_version('2.1.3.7'), (2, 1, 3, 7))
+        with self.assertRaises(SystemExit):
+            spec.windows_file_version('dev')
+
+    def test_version_info_file_uses_pyproject_version(self):
+        spec = _spec_common()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'pyproject.toml').write_text('[project]\nversion = "9.8.7"\n', encoding='utf-8')
+            out = spec.windows_version_info(root)
+            self.assertTrue(out.is_file())
+            text = out.read_text(encoding='utf-8')
+            self.assertIn("StringStruct('ProductVersion', '9.8.7')", text)
+            self.assertIn("filevers=(9, 8, 7, 0)", text)
+
+    def test_windows_spec_passes_version_resource(self):
+        """PyInstaller 的 Windows 规格必须把生成的版本资源传给 EXE(version=...)。"""
+        source = (PROJECT_ROOT / 'docs' / 'Releases' / 'cubby.spec').read_text(encoding='utf-8')
+        self.assertIn('windows_version_info(PROJECT_ROOT)', source)
+        self.assertIn('version=str(VERSION_INFO_FILE)', source)
+
+
 if __name__ == '__main__':   # pragma: no cover
     unittest.main()

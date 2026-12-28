@@ -13,11 +13,20 @@ _SPEC_DIR = Path(SPECPATH).resolve()
 if str(_SPEC_DIR) not in sys.path:
     sys.path.insert(0, str(_SPEC_DIR))
 
-from spec_common import HIDDEN_IMPORTS, collect_data_files, project_root, web_only_launchers
+from spec_common import (
+    HIDDEN_IMPORTS,
+    collect_data_files,
+    project_root,
+    web_only_launchers,
+    windows_version_info,
+)
 
 PROJECT_ROOT = project_root(SPECPATH)
 DIST_DIR = PROJECT_ROOT / 'docs' / 'Releases'
 BUILD_DIR = PROJECT_ROOT / '.build'
+# 资源管理器"属性 → 详细信息"里的文件说明、文件版本、产品名称、产品版本与语言。
+# 版本号从 pyproject.toml 读取（唯一来源），文件生成在 .build/ 下，不入库。
+VERSION_INFO_FILE = windows_version_info(PROJECT_ROOT)
 
 # 完全用不到的模块（留空：目前没有可靠证据表明能安全排除谁）
 EXCLUDES = []
@@ -50,6 +59,9 @@ exe = EXE(
     # 可执行文件的图标：不设时是 PyInstaller 的默认图标——任务栏、标题栏、Alt+Tab
     # 与资源管理器里看到的都会是它。这个文件由 tools/build_brand.py 生成。
     icon=str(PROJECT_ROOT / 'res' / 'brand' / 'cubby-blue.ico'),
+    # Windows 版本资源（VS_VERSION_INFO）：不设时属性页的"文件说明/文件版本/产品名称/
+    # 产品版本/语言"整片空白。
+    version=str(VERSION_INFO_FILE),
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

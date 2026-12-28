@@ -6,7 +6,7 @@ PyInstaller 打包、产物校验与发布脚本。根 [AGENTS.md](../../AGENTS.
 
 | 文件 | 用途 |
 | --- | --- |
-| `build-release.ps1` `build-release.sh` | 本地打包脚本（Windows / Linux）；两者都在 PyInstaller 之前安装固定 Rust 并调用 `tools/build_native.py`：Windows 需 `rustup`/`cargo`，Linux 的内核在 `python:3.15-slim-trixie` 容器内构建（Docker 是新前置，PyInstaller 仍在宿主）；之后跑 `check_build_tree.py` 与产物内 `kernel_session.py --bin` 直跑冒烟 |
+| `build-release.ps1` `build-release.sh` | 本地打包脚本（Windows / Linux）；两者都在 PyInstaller 之前安装固定 Rust 并调用 `tools/build_native.py`：Windows 需 `rustup`/`cargo`，Linux 的内核在 `python:3.15-slim-trixie` 容器内构建（Docker 是新前置，PyInstaller 仍在宿主）；之后跑 `check_build_tree.py` 与产物内 `kernel_session.py --bin` 直跑冒烟。本地构建**不签名** |
 | `cubby.spec` `cubby-linux.spec` | 两份 PyInstaller 规格 |
 | `spec_common.py` | 两份 spec 共享的唯一一份收集逻辑与 `HIDDEN_IMPORTS` |
 | `web-only/` | 发布包里"只跑 HTTP 服务"的启动器：Windows `Cubby-Web.cmd`、Linux `cubby-web.sh`，由 `spec_common.web_only_launchers()` 按平台收进产物根目录，与可执行文件同目录。两者只做「找同目录的主程序 + 透传参数 + `--web-only`」：不 cd、不探测、不复制降级逻辑（降级判定在 `main.py`），也不改变 cwd（便携模式靠 exe 旁的 portable.txt）。加逻辑会与主程序行为漂移 |
@@ -32,6 +32,7 @@ PyInstaller 打包、产物校验与发布脚本。根 [AGENTS.md](../../AGENTS.
 - **安装器只在 CI 里编译**：`cubby.iss` 由 iscc 编译，本地不需要安装 Inno Setup。编译、校验和与静默安装/卸载冒烟抽在 [`.github/actions/windows-installer`](../../.github/actions/windows-installer/action.yml) 里，`release.yml` 与 `package-smoke.yml` 共用同一份：改动 `package-smoke.yml` 列出的打包输入（`docs/Releases/**` 构建输入、`native/**`、`tools/build_native.py`、`tools/debug/kernel_session.py`、`licenses/**`、`LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md`、`shell/backend/native_platform.py` 等，含 `docs/Releases/web-only/**`）时打包冒烟就会真编一次，不必等到打 tag。升级靠固定 AppId 覆盖同一安装目录，用户数据在 `%LOCALAPPDATA%\Cubby`（不在安装目录里），因此升级不迁移数据，卸载默认保留它。
 - **安装器的中文来自仓库内的语言包**：Inno Setup 自带的 `Languages\` 没有中文，向导、卸载器与"应用和功能"里的文案全靠 `ChineseSimplified.isl`。改动安装界面文案时，同步检查 `[Languages]`、`installer-notes.txt` 与这份语言包；不要改成引用 `compiler:Languages\...` 的路径，编译机上不存在那个文件。
 - **卸载删除用户数据只发生在交互确认**：非静默卸载用默认"否"的询问框，静默卸载一律保留。任何"自动清理数据"的路径都必须显式且可审计，不能依赖消息框的默认按钮被自动按下。
+- **Windows 签名只在 CI 凭仓库 Secrets 做**：`.github/actions/windows-sign` 从仓库 Secrets 读取签名证书与口令，在 `release.yml`（缺凭据直接失败）与 `package-smoke.yml`（缺凭据跳过）的 Windows 构建里给 `Cubby.exe`、内核、图像库签名，`windows-installer` 给安装器签名。PFX、私钥不入库、不随产物分发；本地 `build-release.ps1` 不签名。自签名只在信任该证书的机器上有效，不改变其它机器上的 SmartScreen 与安全软件判断
 
 ## 何时必须追加一次真实构建
 

@@ -31,10 +31,12 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import os
 import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from types import ModuleType
 
@@ -79,6 +81,19 @@ def _resolve_target() -> tuple[str, str, str] | None:
     return key, relative, image_relative
 
 
+def app_version() -> str:
+    """应用版本号（pyproject.toml 的 [project].version）——原生二进制的版本资源用它。"""
+    pyproject = PROJECT_ROOT / 'pyproject.toml'
+    try:
+        data = tomllib.loads(pyproject.read_text(encoding='utf-8'))
+        version = data['project']['version']
+    except (OSError, tomllib.TOMLDecodeError, KeyError, TypeError) as exc:
+        raise SystemExit(f'build_native: 无法读取 {pyproject} 的 [project].version: {exc}') from exc
+    if not isinstance(version, str) or not version.strip():
+        raise SystemExit(f'build_native: {pyproject} 的 [project].version 不是非空字符串')
+    return version.strip()
+
+
 def _cargo_build() -> int:
     cargo = shutil.which('cargo')
     if cargo is None:
@@ -89,8 +104,12 @@ def _cargo_build() -> int:
         )
         return 1
     print(f'build_native: {cargo} build --release --locked --workspace（cwd={NATIVE_DIR.as_posix()}）')
+    # Windows 的 cubby-kernel.exe / cubby_image_ffi.dll 的版本资源需要应用版本号；
+    # 它只有一个来源（pyproject.toml），经环境变量交给各 crate 的 build.rs。
+    env = os.environ.copy()
+    env['CUBBY_APP_VERSION'] = app_version()
     completed = subprocess.run(
-        [cargo, 'build', '--release', '--locked', '--workspace'], cwd=NATIVE_DIR, check=False,
+        [cargo, 'build', '--release', '--locked', '--workspace'], cwd=NATIVE_DIR, env=env, check=False,
     )
     if completed.returncode != 0:
         print(f'build_native: cargo build 失败（退出码 {completed.returncode}）', file=sys.stderr)

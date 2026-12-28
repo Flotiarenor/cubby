@@ -14,6 +14,9 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 image_core = { package = "cubby-image", path = "../image" }
 
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true
+
 [dev-dependencies]
 image.workspace = true
 webp-animation.workspace = true

@@ -115,7 +115,7 @@ HTTP 服务的启动器——Windows 双击 `Cubby-Web.cmd`，Linux 运行 `./cu
 两个必须提前知道的事：
 
 - 程序把配置、索引与缓存写在**用户数据目录**（Windows `%LOCALAPPDATA%\Cubby`、Linux `$XDG_DATA_HOME/cubby`（未设置时为 `~/.local/share/cubby`）），不在安装目录里，所以升级或换版本不用搬数据。**别把跑过便携模式或从源码运行的目录再打包发给别人**——那里会有你的配置和数据。
-- 可执行文件与安装器均未做代码签名，Windows 首次运行可能被 SmartScreen 拦下：点「更多信息」→「仍要运行」。
+- 官方发布包（CI 构建）的 Windows 可执行文件用项目自签名证书签名；这不是公开 CA 证书，别的电脑上仍显示未知/不受信任的发布者，Windows 首次运行可能被 SmartScreen 拦下：点「更多信息」→「仍要运行」。本地或 fork 自行构建的产物不签名。
 
 ### 从 1.4.0 升级
 

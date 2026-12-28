@@ -277,6 +277,107 @@ def project_root(specpath) -> Path:
     return Path(specpath).resolve().parent.parent
 
 
+# ── Windows 可执行文件的版本资源（VS_VERSION_INFO）──────────────────────
+# PyInstaller 的 EXE(version=...) 要一个 VSVersionInfo 表达式的文本文件。版本号只有
+# 一个来源（pyproject.toml 的 [project].version），构建时读取并生成，不手工维护第二份，
+# 也不把生成物入库。资源管理器"属性 → 详细信息"里的文件说明、文件版本、产品名称、
+# 产品版本与语言都取自这份资源。
+_WINDOWS_FILE_DESCRIPTION = '格子铺（Cubby）桌面应用'
+_WINDOWS_PRODUCT_NAME = '格子铺（Cubby）'
+_WINDOWS_COMPANY_NAME = 'Flotiarenor'
+_WINDOWS_LEGAL_COPYRIGHT = 'Copyright © 2026 Flotiarenor'
+
+
+def read_project_version(root: Path) -> str:
+    """读取 pyproject.toml 的 [project].version（版本号的唯一来源）。"""
+    pyproject = root / 'pyproject.toml'
+    if not pyproject.is_file():
+        raise SystemExit(f'[spec] 缺少 {pyproject}：Windows 版本资源需要从它读取版本号')
+    import tomllib
+    try:
+        version = tomllib.loads(pyproject.read_text(encoding='utf-8'))['project']['version']
+    except (tomllib.TOMLDecodeError, KeyError, TypeError) as error:
+        raise SystemExit(f'[spec] 无法从 {pyproject} 读取 [project].version: {error}') from error
+    if not isinstance(version, str) or not version.strip():
+        raise SystemExit(f'[spec] {pyproject} 的 [project].version 不是非空字符串')
+    return version.strip()
+
+
+def windows_file_version(version: str) -> tuple[int, int, int, int]:
+    """把 pyproject 的 x.y.z 版本转成 VS_FIXEDFILEINFO 的四段数字。"""
+    numbers: list[int] = []
+    for part in version.split('.')[:4]:
+        digits = ''
+        for char in part:
+            if not char.isdigit():
+                break
+            digits += char
+        if not digits:
+            break
+        numbers.append(int(digits))
+    if not numbers:
+        raise SystemExit(f'[spec] 版本号无法转成 Windows 数字版本: {version!r}')
+    numbers.extend([0] * (4 - len(numbers)))
+    return (numbers[0], numbers[1], numbers[2], numbers[3])
+
+
+def render_windows_version_info(version: str) -> str:
+    """生成 PyInstaller 的 version 文件内容（VSVersionInfo 表达式，纯文本）。"""
+    major, minor, patch, build = windows_file_version(version)
+    numeric = f'{major}.{minor}.{patch}.{build}'
+    strings = [
+        ('CompanyName', _WINDOWS_COMPANY_NAME),
+        ('FileDescription', _WINDOWS_FILE_DESCRIPTION),
+        ('FileVersion', numeric),
+        ('InternalName', 'Cubby'),
+        ('LegalCopyright', _WINDOWS_LEGAL_COPYRIGHT),
+        ('OriginalFilename', 'Cubby.exe'),
+        ('ProductName', _WINDOWS_PRODUCT_NAME),
+        ('ProductVersion', version),
+    ]
+    lines = [
+        '# -*- coding: utf-8 -*-',
+        '# 由 docs/Releases/spec_common.py 的 render_windows_version_info() 生成，不要手改。',
+        'VSVersionInfo(',
+        '  ffi=FixedFileInfo(',
+        f'    filevers=({major}, {minor}, {patch}, {build}),',
+        f'    prodvers=({major}, {minor}, {patch}, {build}),',
+        '    mask=0x3f,',
+        '    flags=0x0,',
+        '    OS=0x40004,',
+        '    fileType=0x1,',
+        '    subtype=0x0,',
+        '    date=(0, 0)',
+        '  ),',
+        '  kids=[',
+        '    StringFileInfo([',
+        '      StringTable(',
+        "        '080404b0',",
+        '        [',
+    ]
+    for name, value in strings:
+        escaped = value.replace('\\', '\\\\').replace("'", "\\'")
+        lines.append(f"          StringStruct('{name}', '{escaped}'),")
+    lines += [
+        '        ]',
+        '      )',
+        '    ]),',
+        "    VarFileInfo([VarStruct('Translation', [2052, 1200])])",
+        '  ]',
+        ')',
+    ]
+    return '\n'.join(lines) + '\n'
+
+
+def windows_version_info(root: Path) -> Path:
+    """把版本资源写到 .build/ 下并返回文件路径（供 cubby.spec 的 EXE(version=...) 使用）。"""
+    version = read_project_version(root)
+    target = root / '.build' / 'cubby-version-info.txt'
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(render_windows_version_info(version), encoding='utf-8')
+    return target
+
+
 def _iter_files(base: Path, root: Path):
     """递归产出 base 下应当打包的文件（相对 root 的路径）。
 

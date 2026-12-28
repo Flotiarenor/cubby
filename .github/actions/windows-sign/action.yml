@@ -1,0 +1,51 @@
+name: Windows 签名（自签名，凭据来自 GitHub Secrets）
+description: >-
+  用调用方提供的 PFX 给已构建的 Windows 产物加 Authenticode 签名。PFX 与口令只来自
+  仓库 Secrets：官方仓库的 workflow 才能读到；fork 发起的 PR 读不到。缺少凭据时
+  required=true 直接失败（正式发布不允许悄悄出未签名包），required=false 打印提示并跳过。
+  这是自签名流程：签名只在信任该证书的机器上显示有效，不改变其它机器上的
+  SmartScreen / 安全软件判断。
+inputs:
+  pfx-base64:
+    description: PFX 文件内容的 Base64（放 Repository Secret，如 CUBBY_SIGN_PFX_BASE64）
+    required: false
+    default: ''
+  pfx-password:
+    description: PFX 口令（放 Repository Secret，如 CUBBY_SIGN_PFX_PASSWORD）
+    required: false
+    default: ''
+  files:
+    description: 待签名文件，每行一个，相对仓库根
+    required: true
+  required:
+    description: "'true' = 缺少凭据时必须失败（正式发布）；'false' = 跳过"
+    required: false
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: 导入临时证书并签名
+      shell: pwsh
+      env:
+        CUBBY_SIGN_PFX_BASE64: ${{ inputs.pfx-base64 }}
+        CUBBY_SIGN_PFX_PASSWORD: ${{ inputs.pfx-password }}
+        CUBBY_SIGN_REQUIRED: ${{ inputs.required }}
+        CUBBY_SIGN_FILES: ${{ inputs.files }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        if ([string]::IsNullOrWhiteSpace($env:CUBBY_SIGN_PFX_BASE64) -or [string]::IsNullOrWhiteSpace($env:CUBBY_SIGN_PFX_PASSWORD)) {
+          if ($env:CUBBY_SIGN_REQUIRED -eq 'true') {
+            throw '缺少签名凭据：请在仓库 Settings → Secrets and variables → Actions 配置 CUBBY_SIGN_PFX_BASE64 与 CUBBY_SIGN_PFX_PASSWORD。'
+          }
+          Write-Host '::notice::未提供签名凭据（CUBBY_SIGN_PFX_BASE64 / CUBBY_SIGN_PFX_PASSWORD），跳过签名，产物保持未签名。'
+          exit 0
+        }
+        $files = @($env:CUBBY_SIGN_FILES -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        if ($files.Count -eq 0) { throw 'windows-sign: files 为空，没有可签名的文件' }
+        $pfx = Join-Path $env:RUNNER_TEMP ("cubby-sign-" + [guid]::NewGuid().ToString('N') + '.pfx')
+        try {
+          [System.IO.File]::WriteAllBytes($pfx, [System.Convert]::FromBase64String($env:CUBBY_SIGN_PFX_BASE64))
+          & "$env:GITHUB_WORKSPACE/tools/sign-windows.ps1" -Path $files -PfxPath $pfx
+        } finally {
+          Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue
+        }

@@ -34,6 +34,7 @@
 | 脚本 | 用途 |
 | --- | --- |
 | `new_plugin.py` | 插件脚手架，从 `tools/examples/hello-world` 生成可运行的新插件 |
+| `sign-windows.ps1` | 给调用方指定的 Windows 产物签名：`-Path` 是待签文件，`-PfxPath` 是调用方提供的 PFX，口令来自 `-PfxPassword` 或 `CUBBY_SIGN_PFX_PASSWORD`；导入当前用户证书库、`signtool sign /fd SHA256`、校验签名者指纹后删除临时导入的证书。脚本不生成证书、不把证书装进受信任证书库、不把证书或私钥写进仓库；`.github/actions/windows-sign` 在 CI 里凭仓库 Secrets 调用它，本地构建不调用 |
 | `plugin_ui_audit.py` | 插件页面骨架的浏览器验收：起真实壳（或 `--base-url` 复用实例）逐插件检查壳 chrome、内容 iframe 无 `.view-sub-sidebar` / `.view-toolbar` 等标记、导航与标题同步、分隔条 hover、`freshness` 挂载与控制台错误；另起隔离实例检查设置弹窗保存往返、搜索回填/清空与 mini EQ（`--base-url` 时跳过这三项）。用法：`venv/Scripts/python.exe tools/plugin_ui_audit.py [--plugin <name>] [--base-url <url>] [--json <path>]`。退出码 `0` 全部**检查项** PASS、`1` 有 FAIL、`2` 环境或参数错误（缺已构建的 `shell/frontend/dist`、Chrome 或 selenium）、`3` 没有 FAIL 但存在 SKIP（未验证项单独计数，SKIP 不算通过）；需要 `requirements-e2e.txt` 的 selenium，不进 CI |
 | `fetch_lucide_icons.py` | 把 Lucide 图标冻结进仓库（构建期联网，运行时不联网） |
 | `shoot_readme.py` `shoot_readme_setup.py` | README 配图抓取（隔离实例 + 有头 Chrome，截视口后转 WebP） |

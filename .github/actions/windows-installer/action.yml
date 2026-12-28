@@ -20,6 +20,14 @@ inputs:
     description: 上传的 artifact 名；留空则不上传
     required: false
     default: ''
+  sign-pfx-base64:
+    description: 签名用 PFX 的 Base64（可选；官方发布从 Secrets 传入，fork PR 为空时跳过签名）
+    required: false
+    default: ''
+  sign-pfx-password:
+    description: 签名用 PFX 口令（与 sign-pfx-base64 成对）
+    required: false
+    default: ''
 
 runs:
   using: composite
@@ -88,6 +96,28 @@ runs:
           throw "ISCC 报告成功，但没有产出 $setup（核对 cubby.iss 的 OutputBaseFilename 与 /O 参数）"
         }
         Get-Item $setup | Select-Object Name, Length
+
+    # 安装器本身也用同一张证书签名（凭据来自调用方的 Secrets）。没配凭据时跳过
+    # （package-smoke 的 fork PR 没有 Secret）；release.yml 在调用前已强制要求 Secret 非空。
+    # 内嵌的 unins000.exe 不在这里签：Inno 要给它签名得走 SignTool 指令，当前只保证
+    # 安装包本身的 Authenticode 签名。
+    - name: 签名安装器
+      if: inputs.sign-pfx-base64 != ''
+      shell: pwsh
+      env:
+        CUBBY_SIGN_PFX_BASE64: ${{ inputs.sign-pfx-base64 }}
+        CUBBY_SIGN_PFX_PASSWORD: ${{ inputs.sign-pfx-password }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $version = $env:CUBBY_SETUP_VERSION
+        $setup = Join-Path (Join-Path (Get-Location).Path '${{ inputs.output-dir }}') "Cubby-Setup-$version.exe"
+        $pfx = Join-Path $env:RUNNER_TEMP ("cubby-setup-sign-" + [guid]::NewGuid().ToString('N') + '.pfx')
+        try {
+          [System.IO.File]::WriteAllBytes($pfx, [System.Convert]::FromBase64String($env:CUBBY_SIGN_PFX_BASE64))
+          & "$env:GITHUB_WORKSPACE/tools/sign-windows.ps1" -Path $setup -PfxPath $pfx
+        } finally {
+          Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue
+        }
 
     # 与 release.yml 里其它产物校验和同一行命令、同一格式（<hex> <文件名>）。
     - name: 生成安装器校验和

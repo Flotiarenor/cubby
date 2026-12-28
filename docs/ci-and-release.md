@@ -273,6 +273,27 @@ Linux 在 `python:3.15-slim-trixie` 容器内装固定 Rust + `tools/build_nativ
 > `workflow_dispatch` 的入口只在**默认分支**（`main`）上渲染，所以这个文件改完
 > 要让 `main` 也带上，Actions 页面才看得到 Run workflow 按钮。
 
+### Windows 自签名（CI）
+
+Windows 产物用项目自签名代码签名证书签名，证书与私钥只存在仓库的 GitHub Actions
+Secrets 里，不在仓库、构建产物或发布资产中：
+
+- **Secrets**（仓库 `Settings → Secrets and variables → Actions`）：
+  `CUBBY_SIGN_PFX_BASE64` 是 PFX 文件内容的 Base64，`CUBBY_SIGN_PFX_PASSWORD` 是 PFX 口令。
+  只有官方仓库的 workflow 能读到；fork 发起的 PR 读不到。有写权限的协作者可以改 workflow
+  读取 Secrets，因此写权限只给信任的人。
+- **流程**：`release.yml` 的 Windows build 在 PyInstaller 之后、产物校验之前调用
+  `.github/actions/windows-sign`（`required: 'true'`：缺 Secret 直接失败，不产出未签名包），
+  签 `.build-dist/Cubby/Cubby.exe`、`native/bin/windows-x86_64/cubby-kernel.exe` 与
+  `cubby_image_ffi.dll`；`windows-installer` 随后签 `Cubby-Setup-<版本>.exe`。`.sha256`
+  在签名之后生成。`package-smoke.yml` 也在 Windows 构建里调用同一 action（`required: 'false'`，
+  没有 Secret 时打印提示并跳过）。脚本是 `tools/sign-windows.ps1`：导入 PFX 到 runner 的
+  临时证书库，`signtool sign /fd SHA256`，校验签名者指纹，最后删除临时证书与 PFX。
+- **边界**：自签名只在信任这张证书的机器上显示有效；不要求用户安装证书，因此其它电脑上
+  仍显示未知/不受信任的发布者，SmartScreen 仍可能拦、安全软件判断不变。要让陌生用户看到
+  可信发布者，只能换公开 CA 的代码签名证书或云签名服务（不在 2.0 承诺）。本地
+  `build-release.ps1` 与 fork 构建不签名。
+
 ---
 
 ## 3. 版本号唯一来源
