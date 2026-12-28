@@ -1,6 +1,6 @@
 [project]
 name = "cubby"
-version = "2.0.0"
+version = "2.0.1"
 description = "格子铺（Cubby）— 轻量级、可插拔的桌面应用框架"
 readme = "readme.md"
 # 测试/支持基线：本地开发、Windows/Linux 发布与 CI 统一使用 Python 3.15。
