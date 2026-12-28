@@ -14,7 +14,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 image_core = { package = "cubby-image", path = "../image" }
 
-[target.'cfg(windows)'.build-dependencies]
+[build-dependencies]
 winresource.workspace = true
 
 [dev-dependencies]
