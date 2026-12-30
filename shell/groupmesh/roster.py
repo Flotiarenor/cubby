@@ -49,6 +49,20 @@ ROLE_MEMBER = 'member'
 DEFAULT_TTL_SECONDS = 180 * 24 * 3600
 
 
+def _str_map_field(data: Dict[str, Any], field_name: str) -> Dict[str, str]:
+    if field_name not in data:
+        return {}
+    raw = data.get(field_name)
+    if not isinstance(raw, dict):
+        raise RecordError(f'字段 {field_name} 必须是字符串到字符串的映射')
+    result: Dict[str, str] = {}
+    for key, value in raw.items():
+        if not isinstance(key, str) or not isinstance(value, str):
+            raise RecordError(f'字段 {field_name} 的键和值都必须是字符串')
+        result[key] = value
+    return result
+
+
 @dataclass
 class RosterEntry:
     """名单里的一个成员：主体 + 该主体已授权的设备公钥集合。"""
@@ -56,20 +70,32 @@ class RosterEntry:
     name: str
     principal_key: bytes
     device_keys: List[bytes] = field(default_factory=list)
+    # 设备 Ed25519 公钥 base64 -> 虚拟 IPv4 / WireGuard X25519 公钥 base64。
+    # 两个字段均为可选：旧版名单不含它们时按空映射处理，且序列化时省略以保持
+    # 规范化签名哈希字节不变。
+    device_vips: Dict[str, str] = field(default_factory=dict)
+    device_wg_keys: Dict[str, str] = field(default_factory=dict)
 
     @property
     def id(self) -> str:
         return self.principal_key[:8].hex()
 
     def to_dict(self) -> Dict[str, Any]:
-        return {'name': self.name, 'pubkey': cp.b64(self.principal_key),
-                'devices': [cp.b64(d) for d in self.device_keys]}
+        data: Dict[str, Any] = {'name': self.name, 'pubkey': cp.b64(self.principal_key),
+                                'devices': [cp.b64(d) for d in self.device_keys]}
+        if self.device_vips:
+            data['device_vips'] = dict(self.device_vips)
+        if self.device_wg_keys:
+            data['device_wg_keys'] = dict(self.device_wg_keys)
+        return data
 
     @staticmethod
     def from_dict(data: Dict[str, Any]) -> 'RosterEntry':
         return RosterEntry(name=str_field(data, 'name'),
                            principal_key=b64_field(data, 'pubkey', 32),
-                           device_keys=b64_list_field(data, 'devices', expect_len=32))
+                           device_keys=b64_list_field(data, 'devices', expect_len=32),
+                           device_vips=_str_map_field(data, 'device_vips'),
+                           device_wg_keys=_str_map_field(data, 'device_wg_keys'))
 
 
 @dataclass

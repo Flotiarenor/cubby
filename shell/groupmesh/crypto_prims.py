@@ -297,6 +297,22 @@ def sign_public_from_private(private: bytes) -> bytes:
 # 派生用的域分隔标签。换掉它等于换掉所有人的 DH 公钥，因此带版本号且不得修改。
 _DH_DERIVE_LABEL = b'group-mesh/x25519-static/v1'
 
+# 虚拟网卡（WireGuard 线协议）使用的独立域标签，与 Noise 静态 DH 域分离。
+_WG_DERIVE_LABEL = b'cubby-groupmesh-wg-x25519-v1'
+
+
+def _x25519_keypair_from_seed(seed: bytes, label: bytes) -> Tuple[bytes, bytes]:
+    if len(seed) != 32:
+        raise CryptoError(f'身份种子必须是 32 字节，收到 {len(seed)}')
+    derived = blake2s(label, seed)
+    scalar = bytearray(derived)
+    scalar[0] &= 248
+    scalar[31] &= 127
+    scalar[31] |= 64
+    private = bytes(scalar)
+    public = dh_public_from_private(private)
+    return private, public
+
 
 def dh_keypair_from_sign_seed(seed: bytes) -> Tuple[bytes, bytes]:
     """由 Ed25519 身份种子确定性地派生 X25519 静态密钥对。
@@ -325,16 +341,17 @@ def dh_keypair_from_sign_seed(seed: bytes) -> Tuple[bytes, bytes]:
     位操作与字节序无关，因此这里直接改小端字节串的第 0 / 第 31 字节，
     不需要先转成整数（转与不转的结果相同，直接改字节更不易看错端序）。
     """
-    if len(seed) != 32:
-        raise CryptoError(f'身份种子必须是 32 字节，收到 {len(seed)}')
-    derived = blake2s(_DH_DERIVE_LABEL, seed)
-    scalar = bytearray(derived)
-    scalar[0] &= 248
-    scalar[31] &= 127
-    scalar[31] |= 64
-    private = bytes(scalar)
-    public = dh_public_from_private(private)
-    return private, public
+    return _x25519_keypair_from_seed(seed, _DH_DERIVE_LABEL)
+
+
+def wg_keypair_from_sign_seed(seed: bytes) -> Tuple[bytes, bytes]:
+    """由 Ed25519 身份种子确定性地派生 WireGuard（X25519）静态密钥对。
+
+    派生算法与 `dh_keypair_from_sign_seed` 相同（BLAKE2s + RFC 7748 §5
+    clamp），但使用独立域标签 `_WG_DERIVE_LABEL`，保证虚拟网卡使用的
+    X25519 密钥与 Noise 静态 DH 密钥域分离、互不推导。
+    """
+    return _x25519_keypair_from_seed(seed, _WG_DERIVE_LABEL)
 
 
 def dh_public_from_private(private: bytes) -> bytes:

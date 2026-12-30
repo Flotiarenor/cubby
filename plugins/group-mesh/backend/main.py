@@ -56,6 +56,8 @@ _mirror = load_sibling(__file__, 'mirror', 'group_mesh')
 _fetch = load_sibling(__file__, 'fetch', 'group_mesh')
 _uploads = load_sibling(__file__, 'uploads', 'group_mesh')
 _upload = load_sibling(__file__, 'upload', 'group_mesh')
+_net_client = load_sibling(__file__, 'net_client', 'group_mesh')
+_tun = load_sibling(__file__, 'tun', 'group_mesh')
 
 
 class GroupMeshPlugin(PluginBase):
@@ -116,6 +118,8 @@ class GroupMeshPlugin(PluginBase):
         self.fetch = _fetch.Fetch(self.storage, self.materialize, self.remote, self, rules)
         self.uploads = _uploads.UploadQueue(self.storage, rules)
         self.upload = _upload.Uploader(self.storage, self.registry_store, self.uploads, rules)
+        self.tun = _tun.TunManager(self.storage, self.registry_store, self, rules,
+                                   client_factory=_net_client.NetDaemonClient)
 
     def register_api(self) -> Dict[str, Callable]:
         return {
@@ -144,6 +148,9 @@ class GroupMeshPlugin(PluginBase):
             'start_node': self.node.start,
             'stop_node': self.node.stop,
             'get_node_status': self.node.status,
+            'get_tun_status': self.tun.get_status,
+            'start_tun': self.tun.start,
+            'stop_tun': self.tun.stop,
             # 前端的「设置」按钮走壳的统一设置弹窗（`frontend/js/app.js` 的
             # openSettingsModal），它内部用 `Bridge.call('get_settings')` 取值、
             # `Bridge.call('save_settings')` 落盘，即 `POST /api/group-mesh__<方法>`；

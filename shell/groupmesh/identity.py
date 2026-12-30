@@ -83,14 +83,16 @@ class Principal:
 class Device:
     """一台设备。持有自己的密钥对，归属于某个主体。
 
-    设备有**两把由同一份种子派生的密钥**（"身份统一"）：
+    设备有**三把由同一份种子派生的密钥**（"身份统一"）：
 
         private_key / public_key   Ed25519，用于签名（名单、共享项、注册记录）
         dh_private / dh_public     X25519，用于 Noise 握手的静态密钥
+        wg_private / wg_public     X25519，用于虚拟网卡的 WireGuard 静态密钥
 
-    两者不可混用：Ed25519 的私钥不是合法的 X25519 标量，直接拿来 DH 会让双方
+    密钥用途不可混用：Ed25519 的私钥不是合法的 X25519 标量，直接拿来 DH 会让双方
     算出不同的共享密钥且**都不报错**（详见 crypto_prims.dh_keypair_from_sign_seed）。
-    DH 密钥由种子确定性派生，因此设备仍然只有一份需要持久化的身份材料。
+    两个 X25519 密钥由种子按不同域标签确定性派生，落盘文件仍只保存 Ed25519
+    身份材料，因此设备仍然只有一份需要持久化的身份材料。
     """
 
     name: str
@@ -103,6 +105,9 @@ class Device:
     # Noise 静态密钥（X25519），由 private_key 派生，见 dh_keypair_from_sign_seed
     dh_private: bytes = b''
     dh_public: bytes = b''
+    # 虚拟网卡 WireGuard 静态密钥（X25519），由 private_key 按独立域标签派生
+    wg_private: bytes = b''
+    wg_public: bytes = b''
 
     @property
     def id(self) -> str:
@@ -118,9 +123,11 @@ class Device:
         """
         private_key, public_key = cp.generate_sign_keypair()
         dh_private, dh_public = cp.dh_keypair_from_sign_seed(private_key)
+        wg_private, wg_public = cp.wg_keypair_from_sign_seed(private_key)
         device = Device(name=name, private_key=private_key, public_key=public_key,
                         principal_key=principal.public_key, credential=b'',
-                        dh_private=dh_private, dh_public=dh_public)
+                        dh_private=dh_private, dh_public=dh_public,
+                        wg_private=wg_private, wg_public=wg_public)
         device.credential = device._credential_bytes(principal)
         return device
 
@@ -167,6 +174,7 @@ class Device:
         # "插件加载正常、节点永远起不来、界面停在正在读取设备"这种极难定位的
         # 状态。真正的完整性由 Ed25519 私钥↔公钥的一致性检查负责（见上面）。
         dh_private, dh_public = cp.dh_keypair_from_sign_seed(private_key)
+        wg_private, wg_public = cp.wg_keypair_from_sign_seed(private_key)
         stored_dh = data.get('dh_public')
         if stored_dh is not None:
             stored = cp.b64d(stored_dh)
@@ -177,7 +185,8 @@ class Device:
                             f'按派生值处理（{stored.hex()[:16]}… != {dh_public.hex()[:16]}…）')
         return Device(name=name, private_key=private_key, public_key=public_key,
                       principal_key=principal_key, credential=credential,
-                      dh_private=dh_private, dh_public=dh_public)
+                      dh_private=dh_private, dh_public=dh_public,
+                      wg_private=wg_private, wg_public=wg_public)
 
 
 # ── 设备密钥绑定证明（Ed25519 身份密钥 ↔ X25519 握手密钥）─────────────────

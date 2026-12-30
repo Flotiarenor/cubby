@@ -335,6 +335,75 @@ jobs:
         working-directory: native
         run: cargo test --locked
 
+  native-net:
+    name: native-net（cubby-netd fmt / clippy / test，${{ matrix.os }}）
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: 读取固定的 Rust 工具链（native/rust-toolchain.toml）
+        id: rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - >> "$GITHUB_OUTPUT" <<'PY'
+          import tomllib
+          from pathlib import Path
+
+          toolchain = tomllib.loads(Path('native/rust-toolchain.toml').read_text(encoding='utf-8'))['toolchain']
+          print(f"channel={toolchain['channel']}")
+          print("components=" + " ".join(toolchain.get('components', [])))
+          PY
+
+      - name: 安装固定 Rust 工具链
+        run: |
+          rustup toolchain install ${{ steps.rust.outputs.channel }} --profile minimal
+          rustup component add --toolchain ${{ steps.rust.outputs.channel }} ${{ steps.rust.outputs.components }}
+
+      - name: 追加平台目标
+        run: rustup target add --toolchain ${{ steps.rust.outputs.channel }} ${{ matrix.target }}
+
+      - name: 缓存 native/net/target
+        uses: actions/cache@v4
+        with:
+          path: |
+            native/net/target
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-net-${{ runner.os }}-${{ hashFiles('native/net/Cargo.lock', 'native/rust-toolchain.toml') }}
+          restore-keys: |
+            cargo-net-${{ runner.os }}-
+
+      - name: 格式检查（cargo fmt --check）
+        working-directory: native/net
+        run: cargo fmt --check
+
+      - name: 静态检查（cargo clippy --all-targets -- -D warnings）
+        working-directory: native/net
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: 单元测试（cargo test --locked）
+        working-directory: native/net
+        run: cargo test --locked
+
+      - name: 构建守护进程（cargo build --locked --bin cubby-netd）
+        working-directory: native/net
+        run: cargo build --locked --bin cubby-netd
+
   kernel-e2e:
     name: kernel-e2e（真实平台解码，${{ matrix.label }}）
     needs: changes
