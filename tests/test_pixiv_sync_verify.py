@@ -14,6 +14,7 @@ import json
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -316,6 +317,73 @@ class PixivSyncVerifyTests(unittest.TestCase):
         self.assertIn("stale_dirs", library)
         self.assertIsInstance(library["version_stale"], bool)
         self.assertIsInstance(library["stale_dirs"], int)
+
+    # ===== 停止校验 =====
+
+    def test_cancel_verify_is_benign_when_idle(self):
+        """没有校验任务时取消按幂等成功处理：刚结束的校验不能报成无原因的失败。"""
+        result = self.plugin.maintenance.cancel_verify()
+
+        self.assertTrue(result["ok"], result)
+        self.assertFalse(result.get("cancelled"), result)
+
+    def test_cancel_verify_explains_passive_sync_phase(self):
+        """被动同步占用索引时没有可取消的校验任务，失败原因要说明当前阶段。"""
+        engine = self._engine()
+        seen = []
+        original = engine.spec.derive
+
+        def derive(items):
+            seen.append(self.plugin.maintenance.cancel_verify())
+            return original(items) if original is not None else {"count": len(items)}
+
+        engine.spec.derive = derive
+        try:
+            engine.sync("", force=True)
+        finally:
+            engine.spec.derive = original
+
+        self.assertTrue(seen, "被动同步必须走到 derive 钩子")
+        self.assertFalse(seen[0]["ok"], seen)
+        self.assertIn("同步", seen[0].get("error", ""), "没有可取消的校验时要说明当前阶段")
+        self.assertNotIn("未知错误", seen[0].get("error", ""))
+
+    def test_cancel_verify_stops_running_verify(self):
+        """校验任务在跑时取消请求要被接受，任务进入 cancelled 并释放占用。"""
+        engine = self._engine()
+        entered = threading.Event()
+        release = threading.Event()
+        original = engine.spec.derive
+
+        def derive(items):
+            entered.set()
+            release.wait(5)
+            return original(items) if original is not None else {"count": len(items)}
+
+        engine.spec.derive = derive
+        try:
+            started = engine.start_verify()
+            self.assertTrue(started.get("started"), started)
+            self.assertTrue(entered.wait(5), "校验应走到 derive 钩子")
+
+            result = self.plugin.maintenance.cancel_verify()
+            self.assertTrue(result["ok"], result)
+            self.assertTrue(result.get("cancelled"), result)
+
+            release.set()
+            deadline = time.time() + 5
+            while time.time() < deadline and engine.state()["busy"]:
+                time.sleep(0.02)
+            state = engine.state()
+            self.assertFalse(state["busy"], state)
+            self.assertEqual((state.get("task") or {}).get("state"), "cancelled", state)
+        finally:
+            release.set()
+            engine.spec.derive = original
+            task = engine._task
+            thread = getattr(task, "_thread", None)
+            if thread is not None:
+                thread.join(5)
 
 
 if __name__ == "__main__":

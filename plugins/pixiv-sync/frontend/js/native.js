@@ -1442,6 +1442,10 @@
     const entries = num(lib.entries);
     const verifiedAt = num(lib.last_verify_at);
     if (!lib.busy && !entries && !verifiedAt) return null;
+    // `library.busy` 同时覆盖被动同步与全量校验；只有后台校验任务才能真正取消。
+    // 被动同步期间不能把进度条画成「校验本地内容」并给出无效的「停止校验」。
+    const verifyTask = lib.task || null;
+    const verifying = lib.busy && taskActive(verifyTask);
 
     const parts = [];
     if (entries > 0) parts.push('已索引 ' + fmt(entries) + ' 项');
@@ -1456,8 +1460,8 @@
     }
 
     const blocks = [text('library-meta', parts.join(' · '))];
-    if (lib.busy) {
-      const task = lib.task || {};
+    if (verifying) {
+      const task = verifyTask || {};
       const total = num(task.total);
       const processed = num(task.processed);
       const detail = [
@@ -1474,6 +1478,8 @@
         detail: detail,
         cancel: { id: 'cancel-verify', label: '停止校验', variant: 'link' },
       });
+    } else if (lib.busy) {
+      blocks.push(text('library-sync', '正在同步本地索引…'));
     }
     return { type: 'section', id: 'library-section', title: '本地内容', blocks: blocks };
   }
@@ -1805,9 +1811,16 @@
   async function cancelVerify() {
     try {
       const result = await Bridge.call('cancel_verify');
-      state.notice = result && result.ok === false
-        ? { tone: 'danger', text: '停止校验失败：' + (result.error || '未知错误') }
-        : { tone: 'muted', text: '已请求停止校验' };
+      if (result && result.ok === false) {
+        state.notice = {
+          tone: 'danger',
+          text: '停止校验失败：' + (result.error || '当前没有正在执行的校验'),
+        };
+      } else if (result && result.cancelled === false) {
+        state.notice = { tone: 'muted', text: '校验已结束，无需停止' };
+      } else {
+        state.notice = { tone: 'muted', text: '已请求停止校验' };
+      }
     } catch (e) {
       state.notice = { tone: 'danger', text: '停止校验失败：' + errText(e) };
     }

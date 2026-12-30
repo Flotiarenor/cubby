@@ -75,8 +75,17 @@ class Maintenance:
         return {"ok": True, **result}
 
     def cancel_verify(self) -> Dict:
-        """停止正在跑的本地内容校验（面板进度条上的「停止校验」）。"""
+        """停止正在跑的本地内容校验（面板进度条上的「停止校验」）。
+
+        只取消后台校验任务：被动同步在 API 请求线程内同步执行，没有取消令牌，
+        不由这个入口中止。没有校验任务时按幂等成功返回（任务可能刚好结束），
+        不能让调用方拿到没有原因的失败；被动同步仍占用索引时给出可读原因。
+        """
         engine = self._engine()
         if engine is None:
             return {"ok": False, "error": "刷新基建未接入"}
-        return {"ok": bool(engine.request_cancel())}
+        if engine.request_cancel():
+            return {"ok": True, "cancelled": True}
+        if engine.state().get("busy"):
+            return {"ok": False, "error": "本地索引正在同步，校验尚未开始，无法停止"}
+        return {"ok": True, "cancelled": False}

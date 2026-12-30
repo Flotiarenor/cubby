@@ -489,6 +489,50 @@ async function run() {
     assert(/本地索引 29,534 项/.test(env.block('account-status').text), '账号区显示索引条目数');
   });
 
+  await check('本地索引被动同步阶段：显示同步说明，不冒充校验也不给停止按钮', async () => {
+    const env = setup({
+      ...IDLE_STATUS, token_configured: true,
+      library: {
+        available: true, busy: true, entries: 120, dirs: 30, last_verify_at: 1,
+        task: { state: 'done', extra: {} }, version_stale: true, stale_dirs: 30,
+      },
+    });
+    await env.init();
+    assert(!env.block('library-progress'), '被动同步阶段不能显示校验进度与停止校验');
+    const sync = env.block('library-sync');
+    assert(sync && /正在同步本地索引/.test(sync.text), '被动同步阶段要说明正在同步索引');
+    assert(env.block('main-actions').actions.every(a => a.disabled === true),
+      '被动同步进行中同步按钮仍要禁用');
+  });
+
+  await check('停止校验：已结束按中性结果提示，明确失败不再显示未知错误', async () => {
+    const running = {
+      ...IDLE_STATUS, token_configured: true,
+      library: {
+        available: true, busy: true, entries: 0, dirs: 0, last_verify_at: 0,
+        task: { state: 'running', total: 10, processed: 1, current: 'a', extra: {} },
+      },
+    };
+    const ended = setup(running);
+    ended.bridgeResult('cancel_verify', { ok: true, cancelled: false });
+    await ended.init();
+    await ended.action('cancel-verify');
+    assert(ended.lastCall('cancel_verify'), '停止校验要调 cancel_verify');
+    const toast = ended.schema().toast;
+    assert(toast && /校验已结束/.test(toast.text), '刚结束的校验按中性结果提示');
+    assert(!ended.block('notice-alert'), '刚结束的校验不产生失败横幅');
+
+    const refused = setup(running);
+    refused.bridgeResult('cancel_verify', {
+      ok: false, error: '本地索引正在同步，校验尚未开始，无法停止',
+    });
+    await refused.init();
+    await refused.action('cancel-verify');
+    const alert = refused.block('notice-alert');
+    assert(alert && /无法停止/.test(alert.text), '失败原因要来自后端');
+    assert(!/未知错误/.test(alert.text), '不能把无原因的失败显示成未知错误');
+  });
+
   await check('重校验来源：有入口、进度与取消，运行期间禁用同步', async () => {
     const env = setup({ ...IDLE_STATUS, token_configured: true });
     env.bridgeResult('recheck_sources', { ok: true, started: true, running: true });
