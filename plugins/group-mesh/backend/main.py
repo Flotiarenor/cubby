@@ -1,32 +1,8 @@
 """group-mesh 插件入口：装配、API 表与壳钩子。
 
-本文件只做三件事：把组件装配起来、声明对壳暴露的 API、把壳按名调用的钩子一行委派
-给组件。业务逻辑不在这里（分层门禁 R2 把入口限制在 250 行以内），常量与设置项 schema
-在 `const.py`，其余按职责拆成组件。
-
-装配顺序就是依赖顺序：脉冲 → 对端事实 → 存储 → 注册表 → 连接池 → 节点 → 发现 →
-对端 / 团体 / 共享项 → 状态汇总 → 远端取回链 → 上传。反向依赖一律由构造参数注入。
-
-接缝说明：`load_sibling` 返回 `ModuleType`，装配出来的组件属性在静态检查里是 `Any`。
-这是有意的取舍 —— 需要检查的东西都在组件里；为了让接缝有类型而把插件目录塞进
-`sys.path` 会换来模块名冲突，代价更大。
-
-`get_data_root` / `get_protected_paths` 直接转发给组件，不用 `super()` 之外的东西：
-即使已无 mixin，显式写 `PluginBase.x(self)` 仍是"不依赖 MRO 顺序"的保证。
-
-数据布局（全部在 `get_data_root()` 之下，与插件设置文件分离）：
-
-    <data_root>/group-mesh/
-      identity/               主体与设备私钥（受保护路径，见 get_protected_paths）
-      identity/roster.json    当前团体名单
-      identity/shares.json    本机共享项声明（协议对象，可发给对端）
-      identity/share_roots.json  共享项的本地位置（本机事实，从不发出）
-      identity/registry.json  注册表
-      downloads/              从对端取回的文件（可用 download_dir 改到别处）
-      .cache/                 可重建的派生数据（目录快照、连接待用）
-
-**尚未接通**：内容寻址分块、Android 轻客户端；涉及主体的判定仍以本机主体为准
-（访问控制只到"有效令牌"这一层）。
+只做组件装配、API 声明与壳钩子委派；业务逻辑在组件里（R2 限制入口行数），
+常量与 schema 在 `const.py`。数据布局位于 `get_data_root()` 下的插件目录：
+`identity/`（密钥与名单/注册表，受保护）、`downloads/`、`.cache/`。
 """
 
 import threading
@@ -101,7 +77,8 @@ class GroupMeshPlugin(PluginBase):
             self.facts, self.node)
         self.peers = _peers.Peers(self.storage, self.registry_store, self.discovery,
                                   self.node, self.facts, self.pulse, rules)
-        self.identity = _group.Group(self.storage, self, rules)
+        self.identity = _group.Group(self.storage, self, rules,
+                                     on_leave=self._on_leave)
         self.shares = _shares.Shares(
             self.storage, self.node, self, shared_lock, rules,
             global_data_root, lambda: engine_for(self),
@@ -128,6 +105,7 @@ class GroupMeshPlugin(PluginBase):
             'get_device_keys': self.identity.get_device_keys,
             'create_group': self.identity.create_group,
             'join_group': self.identity.join_group,
+            'leave_group': self.identity.leave_group,
             'get_invite': self.identity.get_invite,
             'add_member': self.identity.add_member,
             'add_share': self.shares.add_share,
@@ -163,6 +141,14 @@ class GroupMeshPlugin(PluginBase):
             'get_settings': self.get_settings,
             'save_settings': self.save_settings,
         }
+
+    def _on_leave(self) -> None:
+        for action in (self.tun.stop, self.connections.close_all,
+                       self.registry_store.reload):
+            try:
+                action()
+            except Exception:
+                pass
 
     # ===== 壳按名调用的钩子：名字与签名与迁移前完全一致 =====
 

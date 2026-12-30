@@ -247,6 +247,9 @@
           否则你会停在旧名单上，看不到新成员、也连不上他们）。
         </p>
         <textarea id="join-text" rows="6" placeholder="gm1:..."></textarea>
+        <label class="gm-check">
+          <input type="checkbox" id="join-replace"> 若当前已在其他团体，退出原团体并加入新团体
+        </label>
       </div>
       <div class="modal-footer">
         <button type="button" id="btn-close-join" class="btn">关闭</button>
@@ -259,10 +262,16 @@
     <div class="modal-box obx-anim-scale" style="width:520px;">
       <h3>添加成员</h3>
       <div class="modal-body">
-        <p class="gm-hint">让对方在它的"本机身份"里点"显示公钥"，把主体与设备公钥贴到这里。</p>
-        <input type="text" id="member-principal" placeholder="主体公钥（base64）">
-        <input type="text" id="member-device" placeholder="设备公钥（base64）">
+        <p class="gm-hint">让对方在它的「本机身份」里点「复制设备名片」，把名片粘贴到这里即可。</p>
+        <textarea id="member-card" rows="3" placeholder="粘贴成员发来的设备名片（gmcard1:...）"></textarea>
         <input type="text" id="member-name" placeholder="显示名（可选）">
+        <details class="gm-details">
+          <summary>高级：手动填写公钥</summary>
+          <div class="gm-details-body">
+            <input type="text" id="member-principal" placeholder="主体公钥（base64）">
+            <input type="text" id="member-device" placeholder="设备公钥（base64）">
+          </div>
+        </details>
       </div>
       <div class="modal-footer">
         <button type="button" id="btn-close-member" class="btn">关闭</button>

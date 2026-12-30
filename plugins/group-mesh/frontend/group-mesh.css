@@ -506,6 +506,18 @@ body {
   padding: 0 0 10px 18px;
 }
 
+.modal-body .gm-details {
+  margin: 8px 0 2px;
+}
+
+.gm-details-body {
+  padding: 0 0 4px;
+}
+
+.modal-body textarea#member-card {
+  margin-bottom: 8px;
+}
+
 /* ---------- 危险动作 ---------- */
 
 .gm-table .btn-danger {

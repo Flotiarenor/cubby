@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import importlib.util
 import json
 import os
@@ -28,6 +29,7 @@ from shell.groupmesh.tun_config import (
 PLUGIN_DIR = Path(__file__).resolve().parents[1] / 'plugins' / 'group-mesh'
 NET_CLIENT_PATH = PLUGIN_DIR / 'backend' / 'net_client.py'
 TUN_PATH = PLUGIN_DIR / 'backend' / 'tun.py'
+GROUP_PATH = PLUGIN_DIR / 'backend' / 'group.py'
 
 
 def _load_module(name: str, path: Path):
@@ -41,10 +43,13 @@ def _load_module(name: str, path: Path):
 
 net_client_mod = _load_module('groupmesh_net_client_test', NET_CLIENT_PATH)
 tun_mod = _load_module('groupmesh_tun_test', TUN_PATH)
+group_mod = _load_module('groupmesh_group_test', GROUP_PATH)
 NetDaemonClient = net_client_mod.NetDaemonClient
 NetDaemonError = net_client_mod.NetDaemonError
 NetDaemonUnavailableError = net_client_mod.NetDaemonUnavailableError
 TunManager = tun_mod.TunManager
+encode_device_card = group_mod.encode_device_card
+decode_device_card = group_mod.decode_device_card
 
 
 class WgKeyDerivationTest(unittest.TestCase):
@@ -166,6 +171,77 @@ class RegistrationCompatTest(unittest.TestCase):
         with self.assertRaises(RecordError):
             new_registration(self.public, self.private, 2,
                              [('::1', 19443)], [], ts=1000, tun_hub='yes')
+
+
+class DeviceCardTest(unittest.TestCase):
+    def _identity(self) -> Identity:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return Identity.init(Path(tmp.name), 'alice', 'laptop')
+
+    @staticmethod
+    def _raw_card(payload: Any) -> str:
+        raw = json.dumps(payload, ensure_ascii=False,
+                         separators=(',', ':')).encode('utf-8')
+        return 'gmcard1:' + base64.urlsafe_b64encode(raw).decode('ascii')
+
+    def test_encode_decode_round_trip_and_optional_wg_public(self):
+        identity = self._identity()
+        card = encode_device_card(identity)
+        self.assertTrue(card.startswith('gmcard1:'))
+        self.assertEqual(decode_device_card(card), {
+            'name': identity.principal.name,
+            'principal': cp.b64(identity.principal.public_key),
+            'device': cp.b64(identity.device.public_key),
+            'wg_public': cp.b64(identity.device.wg_public),
+        })
+        legacy = self._raw_card({
+            'v': 1,
+            'name': 'bob',
+            'principal': cp.b64(identity.principal.public_key),
+            'device': cp.b64(identity.device.public_key),
+        })
+        decoded = decode_device_card(legacy)
+        self.assertEqual(decoded['name'], 'bob')
+        self.assertEqual(decoded['wg_public'], '')
+
+    def test_invalid_cards_are_rejected(self):
+        identity = self._identity()
+        principal = cp.b64(identity.principal.public_key)
+        device = cp.b64(identity.device.public_key)
+        wg_public = cp.b64(identity.device.wg_public)
+        cases = [
+            'gm1:not-a-card',
+            'gmcard1:!!!not-base64!!!',
+            'gmcard1:' + base64.urlsafe_b64encode(
+                b'not-json').decode('ascii'),
+            self._raw_card([1, 2, 3]),
+            self._raw_card({'principal': principal, 'device': device}),
+            self._raw_card({'principal': principal}),
+            self._raw_card({
+                'principal': cp.b64(b'short'),
+                'device': device,
+            }),
+            self._raw_card({
+                'principal': principal,
+                'device': cp.b64(b'\x01' * 32),
+                'wg_public': cp.b64(b'short'),
+            }),
+            self._raw_card({
+                'principal': principal,
+                'device': device,
+                'wg_public': 123,
+            }),
+            self._raw_card({
+                'name': 123,
+                'principal': principal,
+                'device': device,
+                'wg_public': wg_public,
+            }),
+        ]
+        for card in cases:
+            with self.subTest(card=card), self.assertRaises(RecordError):
+                decode_device_card(card)
 
 
 class RosterCompatibilityTest(unittest.TestCase):
@@ -1028,7 +1104,8 @@ class PluginTunIntegrationTest(unittest.TestCase):
     def test_plugin_exposes_tun_api_and_delegates_to_manager(self):
         initial_api = self.plugin.register_api()
         for name in ('get_tun_status', 'start_tun', 'stop_tun',
-                     'install_tun_service', 'uninstall_tun_service'):
+                     'install_tun_service', 'uninstall_tun_service',
+                     'leave_group'):
             self.assertIn(name, initial_api)
             self.assertTrue(callable(initial_api[name]))
         self.assertTrue(callable(getattr(self.plugin.tun, 'get_status', None)))
@@ -1227,6 +1304,9 @@ class PluginGroupTunnelFieldsTest(unittest.TestCase):
         self.assertEqual(keys['device'], cp.b64(identity.device.public_key))
         self.assertEqual(keys['wg_public'],
                          cp.b64(identity.device.wg_public))
+        self.assertEqual(keys['card'], encode_device_card(identity))
+        self.assertEqual(decode_device_card(keys['card'])['device'],
+                         keys['device'])
         self.assertEqual(keys['name'], 'owner')
 
         created = plugin.identity.create_group({'group': 'demo'})
@@ -1421,6 +1501,121 @@ class PluginGroupTunnelFieldsTest(unittest.TestCase):
         self.assertIn('团体名单尚未给本机分配虚拟 IP', result['error'])
         self.assertIn('请群主开启一次虚拟局域网', result['error'])
         self.assertEqual(client.applied, [])
+
+    def test_add_member_with_device_card_assigns_vip_and_wg(self):
+        owner = self._plugin('owner')
+        first = self._plugin('first')
+        second = self._plugin('second')
+        self.assertTrue(owner.identity.init_identity({'name': 'owner'})['success'])
+        self.assertTrue(first.identity.init_identity({'name': 'first'})['success'])
+        self.assertTrue(second.identity.init_identity({'name': 'second'})['success'])
+        self.assertTrue(
+            owner.identity.create_group({'group': 'demo'})['success'])
+
+        first_card = first.identity.get_device_keys()['card']
+        first_added = owner.identity.add_member({'card': first_card})
+        self.assertTrue(first_added['success'], first_added)
+        self.assertEqual(first_added['virtual_ip'], '10.144.200.2')
+        self.assertIn('invite', first_added)
+        roster = owner.storage.load_roster()
+        first_entry = next(m for m in roster.members if m.name == 'first')
+        first_identity = first.storage.load_identity()
+        first_dev_b64 = cp.b64(first_identity.device.public_key)
+        self.assertEqual(first_entry.device_vips[first_dev_b64],
+                         '10.144.200.2')
+        self.assertEqual(first_entry.device_wg_keys[first_dev_b64],
+                         cp.b64(first_identity.device.wg_public))
+
+        second_card = second.identity.get_device_keys()['card']
+        second_added = owner.identity.add_member({
+            'card': second_card,
+            'name': 'card-override',
+        })
+        self.assertTrue(second_added['success'], second_added)
+        self.assertEqual(second_added['virtual_ip'], '10.144.200.3')
+        roster2 = owner.storage.load_roster()
+        second_entry = next(
+            m for m in roster2.members if m.name == 'card-override')
+        second_identity = second.storage.load_identity()
+        second_dev_b64 = cp.b64(second_identity.device.public_key)
+        self.assertEqual(second_entry.device_vips[second_dev_b64],
+                         '10.144.200.3')
+        self.assertEqual(second_entry.device_wg_keys[second_dev_b64],
+                         cp.b64(second_identity.device.wg_public))
+        self.assertTrue(roster2.verify_signature())
+
+    def test_leave_group_cleans_group_files_and_preserves_identity(self):
+        owner = self._plugin('owner')
+        self.assertTrue(owner.identity.init_identity({'name': 'owner'})['success'])
+        self.assertTrue(
+            owner.identity.create_group({'group': 'demo'})['success'])
+        identity = owner.storage.load_identity()
+        identity_dir = owner.storage.identity_dir
+        owner.registry_store.ensure()
+        owner.registry_store.add_and_save(new_registration(
+            identity.device.public_key, identity.device.private_key, 1,
+            [('192.168.1.2', 19443)], [], ts=1000))
+        self.assertEqual(owner.registry_store.size(), 1)
+        self.assertTrue((identity_dir / 'roster.json').is_file())
+        self.assertTrue((identity_dir / 'roster-history.json').is_file())
+        self.assertTrue((identity_dir / 'registry.json').is_file())
+        principal_file = identity_dir / 'principal.json'
+        device_files = sorted((identity_dir / 'devices').glob('*.json'))
+
+        left = owner.identity.leave_group()
+        self.assertEqual(left, {'success': True, 'left': True})
+        self.assertFalse((identity_dir / 'roster.json').exists())
+        self.assertFalse((identity_dir / 'roster-history.json').exists())
+        self.assertFalse((identity_dir / 'registry.json').exists())
+        self.assertTrue(principal_file.is_file())
+        self.assertTrue(device_files)
+        for path in device_files:
+            self.assertTrue(path.is_file())
+        self.assertIsNone(owner.storage.load_roster())
+        self.assertIsNotNone(owner.storage.load_identity())
+        self.assertEqual(owner.storage.load_identity().device.id,
+                         identity.device.id)
+        self.assertEqual(owner.registry_store.size(), 0)
+
+    def test_join_group_cross_group_requires_replace_and_switches(self):
+        owner_a = self._plugin('owner-a')
+        owner_b = self._plugin('owner-b')
+        member = self._plugin('member')
+        self.assertTrue(owner_a.identity.init_identity({'name': 'owner-a'})['success'])
+        self.assertTrue(owner_b.identity.init_identity({'name': 'owner-b'})['success'])
+        self.assertTrue(member.identity.init_identity({'name': 'member'})['success'])
+        created_a = owner_a.identity.create_group({'group': 'alpha'})
+        created_b = owner_b.identity.create_group({'group': 'beta'})
+        self.assertTrue(created_a['success'], created_a)
+        self.assertTrue(created_b['success'], created_b)
+        joined_a = member.identity.join_group({'invite': created_a['invite']})
+        self.assertTrue(joined_a['success'], joined_a)
+
+        blocked = member.identity.join_group({'invite': created_b['invite']})
+        self.assertFalse(blocked['success'])
+        self.assertEqual(blocked['code'], 'already_in_group')
+        self.assertEqual(blocked['current_group'], 'alpha')
+        self.assertEqual(blocked['target_group'], 'beta')
+        self.assertEqual(
+            blocked['error'],
+            '本机当前已在团体「alpha」中，请先退出当前团体，'
+            '或勾选“退出原团体并加入新团体”')
+        self.assertEqual(member.storage.load_roster().group, 'alpha')
+
+        member_identity = member.storage.load_identity()
+        switched = member.identity.join_group({
+            'invite': created_b['invite'],
+            'replace': True,
+        })
+        self.assertTrue(switched['success'], switched)
+        self.assertEqual(switched['group'], 'beta')
+        self.assertFalse(switched['updated'])
+        roster = member.storage.load_roster()
+        self.assertEqual(roster.group, 'beta')
+        self.assertEqual(roster.owner_key,
+                         owner_b.storage.load_identity().principal.public_key)
+        self.assertEqual(member.storage.load_identity().device.id,
+                         member_identity.device.id)
 
 
 if __name__ == '__main__':

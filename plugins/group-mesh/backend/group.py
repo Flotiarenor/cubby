@@ -22,11 +22,70 @@ from shell.groupmesh.tun_config import assign_next_vip
 log = logging.getLogger(__name__)
 
 
+def encode_device_card(identity: Identity) -> str:
+    payload = {
+        'v': 1,
+        'name': identity.principal.name,
+        'principal': cp.b64(identity.principal.public_key),
+        'device': cp.b64(identity.device.public_key),
+        'wg_public': cp.b64(identity.device.wg_public),
+    }
+    raw = json.dumps(payload, ensure_ascii=False,
+                     separators=(',', ':')).encode('utf-8')
+    return 'gmcard1:' + base64.urlsafe_b64encode(raw).decode('ascii')
+
+
+def decode_device_card(text: str) -> Dict[str, str]:
+    raw_text = str(text or '').strip()
+    if not raw_text.startswith('gmcard1:'):
+        raise RecordError('设备名片必须以 gmcard1: 开头')
+    try:
+        token = raw_text[len('gmcard1:'):].strip()
+        raw = base64.b64decode(token.encode('ascii'), altchars=b'-_',
+                               validate=True)
+        payload = json.loads(raw.decode('utf-8'))
+    except Exception as e:
+        raise RecordError(f'设备名片解析失败: {e}') from e
+    if not isinstance(payload, dict):
+        raise RecordError('设备名片内容必须是 JSON 对象')
+    version = payload.get('v')
+    if isinstance(version, bool) or version != 1:
+        raise RecordError('不支持的设备名片版本')
+
+    def field(name: str, required: bool = False) -> str:
+        value = payload.get(name)
+        if value is None or value == '':
+            if required:
+                raise RecordError(f'设备名片缺少字段 {name}')
+            return ''
+        if not isinstance(value, str):
+            raise RecordError(f'设备名片字段 {name} 必须是 base64 字符串')
+        try:
+            decoded = cp.b64d(value)
+        except cp.CryptoError as e:
+            raise RecordError(f'设备名片字段 {name} 的 base64 非法: {e}') from e
+        if len(decoded) != 32:
+            raise RecordError(f'设备名片字段 {name} 长度应为 32，实际 {len(decoded)}')
+        return cp.b64(decoded)
+
+    name = payload.get('name', '')
+    if not isinstance(name, str):
+        raise RecordError('设备名片字段 name 必须是字符串')
+    return {
+        'name': name,
+        'principal': field('principal', required=True),
+        'device': field('device', required=True),
+        'wg_public': field('wg_public'),
+    }
+
+
 class Group:
-    def __init__(self, storage: Any, settings: SettingsPort, rules: Any) -> None:
+    def __init__(self, storage: Any, settings: SettingsPort, rules: Any,
+                 on_leave: Any = None) -> None:
         self._storage = storage
         self._settings = settings
         self._rules = rules
+        self._on_leave = on_leave
 
     # ── 身份与团体 ────────────────────────────────────────────────────────
     #
@@ -77,7 +136,8 @@ class Group:
         return {'success': True, 'group': roster.group, 'version': roster.version,
                 'invite': self.invite_string(roster)}
 
-    def join_group(self, opts: Any = None, invite: str = '') -> Dict[str, Any]:
+    def join_group(self, opts: Any = None, invite: str = '',
+                   replace: bool = False) -> Dict[str, Any]:
         """用带外收到的邀请串加入团体，**或把本机名单更新到更高版本**。
 
         两种情形走同一条路径，因为验证规则是同一套：
@@ -103,6 +163,25 @@ class Group:
             return {'success': False, 'error': f'邀请串解析失败: {e}'}
 
         current = self._storage.load_roster()
+        raw_replace = options.get('replace', replace)
+        if isinstance(raw_replace, str):
+            replace_flag = raw_replace.strip().lower() in ('1', 'true', 'yes', 'on')
+        else:
+            replace_flag = bool(raw_replace)
+        if (current is not None
+                and (roster.group != current.group
+                     or roster.owner_key != current.owner_key)):
+            if not replace_flag:
+                return {
+                    'success': False,
+                    'code': 'already_in_group',
+                    'current_group': current.group,
+                    'target_group': roster.group,
+                    'error': (f'本机当前已在团体「{current.group}」中，'
+                              '请先退出当前团体，或勾选“退出原团体并加入新团体”'),
+                }
+            self.leave_group()
+            current = None
         try:
             roster.accepts(current)
         except RecordError as e:
@@ -141,6 +220,37 @@ class Group:
         return {'success': True, 'invite': self.invite_string(roster),
                 'group': roster.group, 'version': roster.version}
 
+    def leave_group(self) -> Dict[str, Any]:
+        """退出当前团体：保留本机身份，清理名单/历史/注册表与运行态。"""
+        if callable(self._on_leave):
+            try:
+                self._on_leave()
+            except Exception as e:
+                log.warning(f'[group-mesh] 退出团体回调失败（继续清理）: {e}')
+        identity_dir = self._storage.identity_dir
+        for name in ('roster.json', 'roster-history.json', 'registry.json'):
+            try:
+                (identity_dir / name).unlink()
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                log.warning(f'[group-mesh] 删除 {name} 失败: {e}')
+        if hasattr(self._storage, '_roster_history_store'):
+            try:
+                self._storage._roster_history_store = None
+            except Exception:
+                pass
+        registry_store = getattr(self._settings, 'registry_store', None)
+        if registry_store is not None:
+            try:
+                if hasattr(registry_store, 'registry'):
+                    registry_store.registry = None
+                if hasattr(registry_store, 'published_seq'):
+                    registry_store.published_seq = None
+            except Exception:
+                pass
+        return {'success': True, 'left': True}
+
     def get_device_keys(self) -> Dict[str, Any]:
         """给群主登记用的本机公钥（主体 + 设备）。"""
         identity = self._storage.load_identity()
@@ -150,10 +260,11 @@ class Group:
                 'principal': base64.b64encode(identity.principal.public_key).decode('ascii'),
                 'device': base64.b64encode(identity.device.public_key).decode('ascii'),
                 'wg_public': cp.b64(identity.device.wg_public),
+                'card': encode_device_card(identity),
                 'name': identity.principal.name}
 
     def add_member(self, opts: Any = None, principal: str = '', device: str = '',
-                   name: str = '', wg_public: str = '') -> Dict[str, Any]:
+                   name: str = '', wg_public: str = '', card: str = '') -> Dict[str, Any]:
         """群主/管理员把一名主体（及其设备）加入名单。
 
         权限由内核的 `Roster.accepts()` 在签名后复核：管理员改群主或改管理员
@@ -164,10 +275,21 @@ class Group:
         device = str(options.get('device') or device or '')
         name = str(options.get('name') or name or '')
         wg_public = str(options.get('wg_public') or wg_public or '').strip()
+        card_text = str(options.get('card') or card or '').strip()
         identity = self._storage.load_identity()
         roster = self._storage.load_roster()
         if identity is None or roster is None:
             return {'success': False, 'error': '需要先创建身份与团体'}
+        if card_text:
+            try:
+                card_data = decode_device_card(card_text)
+            except RecordError as e:
+                return {'success': False, 'error': f'设备名片解析失败: {e}'}
+            principal = principal or card_data['principal']
+            device = device or card_data['device']
+            wg_public = wg_public or card_data['wg_public']
+            if not name:
+                name = card_data['name']
 
         def decode(value: str, field: str) -> bytes:
             raw = base64.b64decode((value or '').strip(), validate=True)
@@ -216,12 +338,14 @@ class Group:
             new_devices = device_keys
             action = '新增成员'
 
+        assigned_vip = None
         for dev_key in new_devices:
             dev_b64 = cp.b64(dev_key)
             if dev_b64 not in target.device_vips:
                 target.device_vips[dev_b64] = assign_next_vip(create_snapshot())
             if wg_key_b64:
                 target.device_wg_keys[dev_b64] = wg_key_b64
+            assigned_vip = target.device_vips.get(dev_b64)
 
         candidate = next_roster(roster, group=roster.group, owner_key=roster.owner_key,
                                 members=members, admin_keys=list(roster.admin_keys),
@@ -236,4 +360,5 @@ class Group:
         # 本机才"认得"自己签发过的每一版（落后多版的设备靠它通过准入判定）
         self._storage.save_roster(candidate)
         return {'success': True, 'action': action, 'version': candidate.version,
-                'invite': self.invite_string(candidate)}
+                'invite': self.invite_string(candidate),
+                'virtual_ip': assigned_vip}

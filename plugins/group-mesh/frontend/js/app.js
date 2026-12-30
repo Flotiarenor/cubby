@@ -314,6 +314,57 @@
     return '<span class="gm-badge gm-badge-warn">未加密 · ' + escapeHtml(name) + '</span>';
   }
 
+  function copyIdentityCard() {
+    call('get_device_keys').then(function (res) {
+      if (!res || !res.success) {
+        toast((res && res.error) || '读取失败', true);
+        return;
+      }
+      var card = String(res.card || '').trim();
+      if (!card) {
+        toast('设备名片不可用，请确认协议内核已更新', true);
+        return;
+      }
+      if (typeof navigator !== 'undefined' && navigator.clipboard &&
+          typeof navigator.clipboard.writeText === 'function') {
+        navigator.clipboard.writeText(card).then(function () {
+          toast('已复制设备名片，发给群主即可加入团体');
+        }, function () {
+          showInvite('设备名片（请复制发给群主）', card);
+          toast('复制失败，已打开设备名片文本', true);
+        });
+      } else {
+        showInvite('设备名片（请复制发给群主）', card);
+        toast('当前环境不支持自动复制，已打开设备名片文本', true);
+      }
+    }).catch(showError);
+  }
+
+  function leaveGroup() {
+    function proceed() {
+      return call('leave_group').then(function (res) {
+        if (!res || res.success === false) {
+          toast((res && res.error) || '退出团体失败', true);
+          return res;
+        }
+        toast('已退出团体');
+        refresh();
+        return res;
+      }).catch(showError);
+    }
+    if (typeof window.confirmDialog === 'function') {
+      return Promise.resolve(window.confirmDialog(
+        '退出当前团体将清除本机名单与连接缓存（保留本机身份），确认退出？'
+      )).then(function (ok) {
+        if (!ok) { return null; }
+        return proceed();
+      }).catch(function () {
+        return null;
+      });
+    }
+    return proceed();
+  }
+
   function renderIdentity(status) {
     var body = el('identity-body');
     var actions = el('identity-actions');
@@ -342,6 +393,7 @@
       '<dt>私钥保护</dt><dd>' + protectionBadge(identity.secret_protection) + '</dd>' +
       '</dl>';
     fillActions(actions, [
+      button('复制设备名片', copyIdentityCard),
       button('显示公钥（发给群主登记）', function () {
         call('get_device_keys').then(function (res) {
           if (!res || !res.success) { toast((res && res.error) || '读取失败', true); return; }
@@ -417,6 +469,9 @@
     if (roster.role === 'owner' || roster.role === 'admin') {
       buttons.push(button('添加成员', function () { openModal('member-box'); }, true));
     }
+    var leaveButton = button('退出团体', leaveGroup, true);
+    leaveButton.classList.add('btn-danger');
+    buttons.push(leaveButton);
     fillActions(actions, buttons);
   }
 
@@ -747,10 +802,18 @@
     el('btn-do-join').addEventListener('click', function () {
       var invite = el('join-text').value.trim();
       if (!invite) { toast('请粘贴邀请串', true); return; }
-      call('join_group', { invite: invite }).then(function (res) {
+      var replaceBox = el('join-replace');
+      var replace = !!(replaceBox && replaceBox.checked);
+      call('join_group', { invite: invite, replace: replace }).then(function (res) {
+        if (res && res.code === 'already_in_group') {
+          var reason = (res.error && String(res.error)) || '当前已在其他团体';
+          toast(reason + '：请勾选上方“退出原团体并加入新团体”，或先点「退出团体」', true);
+          return;
+        }
         if (!res || !res.success) { toast((res && res.error) || '加入失败', true); return; }
         closeModal('join-box');
         el('join-text').value = '';
+        if (replaceBox) { replaceBox.checked = false; }
         if (res.updated) {
           toast('名单已从 v' + res.previous_version + ' 更新到 v' + res.version);
         } else {
@@ -763,18 +826,33 @@
 
     el('btn-close-member').addEventListener('click', function () { closeModal('member-box'); });
     el('btn-do-add-member').addEventListener('click', function () {
-      var principal = el('member-principal').value.trim();
-      var device = el('member-device').value.trim();
-      var name = el('member-name').value.trim();
-      if (!principal) { toast('请填写主体公钥', true); return; }
-      call('add_member', { principal: principal, device: device, name: name }).then(function (res) {
+      var cardInput = el('member-card');
+      var card = (cardInput && cardInput.value ? cardInput.value : '').trim();
+      var principal = (el('member-principal').value || '').trim();
+      var device = (el('member-device').value || '').trim();
+      var name = (el('member-name').value || '').trim();
+      var payload;
+      if (card) {
+        payload = { card: card, name: name };
+      } else {
+        if (!principal) { toast('请粘贴设备名片，或展开高级填写主体公钥', true); return; }
+        payload = { principal: principal, device: device, name: name };
+      }
+      call('add_member', payload).then(function (res) {
         if (!res || !res.success) { toast((res && res.error) || '添加失败', true); return; }
         closeModal('member-box');
+        if (cardInput) { cardInput.value = ''; }
         el('member-principal').value = '';
         el('member-device').value = '';
         el('member-name').value = '';
-        toast(res.action + '，名单已更新到 v' + res.version);
+        var actionLabel = res.action || '已添加成员';
+        toast(actionLabel + (res.version !== undefined && res.version !== null
+          ? '，名单已更新到 v' + res.version : ''));
         refresh();
+        if (res.invite) {
+          showInvite('邀请串' + (res.version !== undefined && res.version !== null
+            ? '（名单 v' + res.version + '）' : ''), res.invite);
+        }
       }).catch(showError);
     });
   }
