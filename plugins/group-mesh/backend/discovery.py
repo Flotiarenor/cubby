@@ -1,12 +1,4 @@
-"""后台同步：定时轮询、变更时 push、候选端点与注册快照探测。
-
-状态自持：同步线程、以及"同一时刻只允许一轮在跑"的那把 `sync_lock`。脏标志、唤醒
-事件与上次同步结果在 `SyncPulse`；对端事实在 `PeerFacts`；连接在 `ConnectionPool`；
-注册表在 `MeshRegistry` —— 本组件只负责"什么时候、按什么顺序去问谁"。
-
-没有环：节点（`Node`）需要"唤醒同步"时只往脉冲里打一针，不认识本组件；本组件反过来
-要"按当前端点重发本机注册记录"，因此依赖 `Node`。
-"""
+"""后台同步：定时轮询、变更推送、候选探测与注册表合并。"""
 
 from __future__ import annotations
 
@@ -37,16 +29,25 @@ Candidate = Tuple[Endpoint, str]
 
 class Discovery:
     def __init__(self, storage: Any, registry: Any, connections: Any, pulse: Any,
-                 facts: Any, node: Any) -> None:
+                 facts: Any, node: Any, on_topology_changed: Any = None) -> None:
         self._storage = storage
         self._registry_store = registry
         self._connections = connections
         self._pulse = pulse
         self._facts = facts
         self._node = node
+        self._on_topology_changed = on_topology_changed
         #: 保证"后台同步"与显式 `list_peers(refresh=True)` 不会同时探测/合并。
         self._sync_lock = threading.Lock()
         self._thread: Optional[threading.Thread] = None
+
+    def _notify_topology(self) -> None:
+        callback = self._on_topology_changed
+        if callable(callback):
+            try:
+                callback()
+            except Exception as e:
+                log.warning('[group-mesh] 拓扑变更回调失败: %s', e)
 
     # ── 状态与生命周期 ────────────────────────────────────────────────────
 
@@ -125,7 +126,7 @@ class Discovery:
         返回 True 表示本组件真的探测了一轮 —— 调用方据此决定要不要回报连不上的
         手动地址：拿不到锁时那些结论可能还在更新中。
         """
-        if not self._sync_lock.acquire(blocking=False):
+        if not self._sync_lock.acquire(timeout=PROBE_OVERALL_SECONDS):
             return False
         try:
             # 先确保本机的注册记录是最新的（地址/共享变化时递增 seq 重发）。
@@ -134,13 +135,16 @@ class Discovery:
             # 候选端点：手动登记的（**引导**）、本机自己发布的（**自举**）、
             # 以及注册表里已经学到的。后台同步用的是同一个 `sync_candidates`。
             candidates = self.sync_candidates(identity, roster)
+            own_endpoints = {endpoint for endpoint, _label
+                             in self._registry_store.bootstrap_endpoints(identity)}
             # **并行**探测。为什么必须并行：设备常同时发布 IPv6 与 IPv4 端点
             # （v4 是可达性兜底），而 IPv6 在本机常常没有路由 —— 串行
             # 等超时的话，几个端点就能把一次刷新拖到一分钟以上（实测 80 秒）。
             # 界面路径只等第一个成功，后台路径等全部。
             self.fetch_registries_parallel(candidates, identity, roster,
                                            overall_timeout=PROBE_OVERALL_SECONDS,
-                                           first_only=True)
+                                           first_only=True,
+                                           first_only_exclude=own_endpoints)
         finally:
             self._sync_lock.release()
         return True
@@ -275,7 +279,8 @@ class Discovery:
     def fetch_registries_parallel(self, candidates: List[Candidate], identity: Identity,
                                   roster: Optional[Roster],
                                   overall_timeout: float = PROBE_OVERALL_SECONDS,
-                                  first_only: bool = True) -> None:
+                                  first_only: bool = True,
+                                  first_only_exclude: Optional[set] = None) -> None:
         """并行向多个候选端点拉注册快照。
 
         `first_only=True`（界面点击用）：**只等第一个成功的**。为什么不是"全部跑完再
@@ -290,12 +295,13 @@ class Discovery:
         self._facts.reset_unreachable()
         if not candidates:
             return
+        ignore = first_only_exclude or set()
 
         def probe(item: Candidate) -> bool:
             endpoint, _label = item
             try:
                 self.fetch_registry_from(endpoint, identity, roster)
-                return True
+                return endpoint not in ignore
             except (RemoteError, TransportError, OSError) as e:
                 self._facts.mark_unreachable(endpoint, f'{endpoint[0]}:{endpoint[1]} 连不上: {e}')
             except Exception as e:   # 兜底：一个端点出意外不该拖垮整次刷新
@@ -321,26 +327,21 @@ class Discovery:
 
     def fetch_registry_from(self, endpoint: Endpoint, identity: Identity,
                             roster: Optional[Roster]) -> int:
-        """连过去拉一次注册快照并合并，返回采纳条数。
-
-        **顺带做一次名单分发**：同一条连接上再问一次 `op=roster`，
-        因此"成员升级名单"不需要额外的探测预算（这条路径本来就要连对端）。
-        名单验证与采纳见 `adopt_remote_roster` —— 通道不必可信，签名才是判据。
-
-        **用专用连接**：这一条会被后台同步线程调用，不能借界面侧的复用连接池 ——
-        一条 Noise 连接上的请求是严格串行的，两个线程同时 send 会把帧拼坏。
-        """
+        """先同步名单，再拉注册快照并合并，返回采纳条数。"""
         if self._pulse.stop_event.is_set():
             return 0
         connection = self._connections.open_dedicated(endpoint, identity, roster)
         try:
-            remote = mesh_client.fetch_registry(connection)
             self.adopt_remote_roster(connection, endpoint)
+            remote = mesh_client.fetch_registry(connection)
         finally:
             connection.close()
         if self._pulse.stop_event.is_set():
             return 0  # 卸载中：不要再 merge/写盘，避免和新实例抢数据根
-        return self._registry_store.merge_and_save(remote)
+        accepted = self._registry_store.merge_and_save(remote)
+        if accepted > 0:
+            self._notify_topology()
+        return accepted
 
     def adopt_remote_roster(self, connection: Any, endpoint: Endpoint) -> None:
         """从对端拉一次名单，按规则 1–6 验证后采纳。
@@ -392,3 +393,4 @@ class Discovery:
             'version': remote.version,
             'group': remote.group,
         })
+        self._notify_topology()

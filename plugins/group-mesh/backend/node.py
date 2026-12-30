@@ -1,11 +1,4 @@
-"""共享节点的启停、注册记录发布与自动启动。
-
-状态自持：节点线程、监听套接字与地址、最近一次监听错误、自动启动的冷却结论、发布
-串行化锁。发布出来的 seq 记在注册表组件上（那是它的读取方，见 `MeshRegistry`）。
-
-本组件不向上依赖：需要"唤醒后台同步"的地方只往脉冲里打一针，因此
-Discovery / Peers / Shares 都可以把它当底座调用。
-"""
+"""共享节点的启停、注册记录发布与自动启动。"""
 
 from __future__ import annotations
 
@@ -31,7 +24,8 @@ AUTO_START_RETRY_SECONDS = 30
 
 class Node:
     def __init__(self, storage: Any, registry: Any, connections: Any, pulse: Any,
-                 settings: SettingsPort, default_port: int) -> None:
+                 settings: SettingsPort, default_port: int,
+                 on_topology_changed: Any = None) -> None:
         self._storage = storage
         self._registry_store = registry
         self._connections = connections
@@ -52,15 +46,30 @@ class Node:
         self._auto_start_attempted = False
         self._auto_start_error: Optional[str] = None
         self._auto_start_retry_at = 0.0
+        self._on_topology_changed = on_topology_changed
+
+    def _notify_topology_changed(self) -> None:
+        callback = self._on_topology_changed
+        if callable(callback):
+            try:
+                callback()
+            except Exception as e:
+                log.warning(f'[group-mesh] 拓扑变更回调失败: {e}')
+
+    def _save_roster_and_notify(self, roster: Any) -> None:
+        self._storage.save_roster(roster)
+        self._notify_topology_changed()
+
+    def _merge_registry_and_notify(self, incoming: Any) -> int:
+        accepted = self._registry_store.merge_and_save(incoming)
+        if accepted > 0:
+            self._notify_topology_changed()
+        return accepted
 
     # ── 启停 ──────────────────────────────────────────────────────────────
 
     def start(self) -> Dict[str, Any]:
-        """在后台线程启动共享节点监听。
-
-        Windows 防火墙默认阻止入站，需要一次性添加规则；
-        这里只回报失败原因，不代替用户提权。
-        """
+        """在后台线程启动共享节点监听。"""
         if self._node_thread is not None and self._node_thread.is_alive():
             return {'success': False, 'error': '节点已在运行', 'node': self.status()}
 
@@ -105,9 +114,10 @@ class Node:
                 # 运行中的节点必须立刻认，而不是要求用户重启插件。
                 serve(bind, port, identity, roster, shares=shares, registry=registry,
                       roster_loader=self._storage.load_roster,
-                      roster_saver=self._storage.save_roster,
+                      roster_saver=self._save_roster_and_notify,
                       roster_history_loader=self._storage.load_roster_history,
-                      ready=on_ready, stop_requested=self._node_stop.is_set)
+                      ready=on_ready, stop_requested=self._node_stop.is_set,
+                      registry_merger=self._merge_registry_and_notify)
             except OSError as e:
                 self._last_error = self.listen_error(bind, port, e)
                 log.warning(f'[group-mesh] {self._last_error}')
@@ -134,15 +144,7 @@ class Node:
         return {'success': False, 'error': status.get('error') or '节点启动失败', 'node': status}
 
     def stop(self) -> Dict[str, Any]:
-        """停止监听：请求 accept 循环退出，**并确认线程真的结束了**。
-
-        为什么必须确认：原先是无条件 `_node_thread = None` + 返回 success —— 而
-        "另一个线程 close 监听套接字"在 Windows 上并不保证解开阻塞中的 `accept()`，
-        于是线程可能一直卡在那里、套接字也关不掉：界面显示"已停止"，端口却仍被占，
-        再点启动就是 EADDRINUSE（实测症状）。现在按 0.5 秒轮询（见内核 serve()），
-        最多等 `timeout` 秒；仍没停就**如实报失败**，并把线程引用留着 ——
-        谎报成功会让用户以为端口已经腾出来了。
-        """
+        """停止监听：请求退出并确认线程真的结束，否则如实回报失败。"""
         self._node_stop.set()
         listener = self._listener
         if listener is not None:
@@ -381,12 +383,7 @@ class Node:
         }
 
     def on_settings_changed(self, changed_keys: Any) -> None:
-        """设置变更后作废依赖旧设置的状态。
-
-        壳保存设置后会整页重载插件（`base.js` 的 openSettingsModal），因此这里
-        不需要重建界面；但**运行期状态**不会自动跟着变 —— 连接是按
-        `(设备, 地址, 端口)` 缓存的，改了监听端口或下载目录之后必须丢弃。
-        """
+        """设置变更后作废依赖旧设置的连接与自动启动状态。"""
         if {'port', 'bind', 'download_dir'} & set(changed_keys or ()):
             self._connections.close_all()
         if {'port', 'bind'} & set(changed_keys or ()):

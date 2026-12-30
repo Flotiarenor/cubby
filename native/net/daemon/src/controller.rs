@@ -57,6 +57,16 @@ impl DaemonController {
     }
 }
 
+fn clear_finished_engine(state: &mut DaemonState) {
+    let finished = state
+        .engine
+        .as_ref()
+        .is_some_and(|running| running.join.is_finished());
+    if finished {
+        state.engine = None;
+    }
+}
+
 fn map_engine_error(error: EngineError) -> IpcError {
     match error {
         EngineError::Config(error) => IpcError::new(ErrorCode::BadRequest, error.to_string()),
@@ -130,7 +140,8 @@ async fn stop_running_engine(running: RunningEngine) {
 #[async_trait]
 impl TunnelController for DaemonController {
     async fn ping(&self) -> Result<Value, IpcError> {
-        let state = self.state.lock().await;
+        let mut state = self.state.lock().await;
+        clear_finished_engine(&mut state);
         Ok(cubby_net_core::ipc::ping_result(state.engine.is_some()))
     }
 
@@ -140,6 +151,7 @@ impl TunnelController for DaemonController {
         })?;
         let peer_count = config.peers.len();
         let mut state = self.state.lock().await;
+        clear_finished_engine(&mut state);
         let hot = state.engine.as_ref().map(|running| {
             (
                 running.matches_interface(&config),
@@ -167,7 +179,8 @@ impl TunnelController for DaemonController {
     }
 
     async fn get_status(&self) -> Result<Value, IpcError> {
-        let state = self.state.lock().await;
+        let mut state = self.state.lock().await;
+        clear_finished_engine(&mut state);
         if let Some(running) = state.engine.as_ref() {
             let status = running.handle.status().await.map_err(map_engine_error)?;
             serde_json::to_value(status).map_err(|error| {
@@ -187,5 +200,66 @@ impl TunnelController for DaemonController {
             stop_running_engine(running).await;
         }
         Ok(serde_json::json!({ "running": false }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+
+    use base64::prelude::*;
+
+    use super::*;
+
+    async fn engine_task_finished(controller: &DaemonController) -> bool {
+        let state = controller.state.lock().await;
+        state
+            .engine
+            .as_ref()
+            .is_some_and(|running| running.join.is_finished())
+    }
+
+    #[tokio::test]
+    async fn finished_engine_is_cleared_before_commands() {
+        let controller = DaemonController::new(true);
+        let config = TunnelConfig {
+            interface_name: "cubby0".to_owned(),
+            private_key: BASE64_STANDARD.encode([1u8; 32]),
+            virtual_ip: Ipv4Addr::new(10, 0, 0, 1),
+            prefix_len: 24,
+            mtu: 1420,
+            listen_port: 0,
+            enable_forward: false,
+            peers: Vec::new(),
+        };
+        let applied = controller
+            .apply_config(config.clone())
+            .await
+            .expect("apply config");
+        assert_eq!(applied["running"], serde_json::json!(true));
+
+        {
+            let state = controller.state.lock().await;
+            let running = state.engine.as_ref().expect("running engine");
+            running.join.abort();
+        }
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !engine_task_finished(&controller).await {
+            assert!(tokio::time::Instant::now() < deadline);
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        let ping = controller.ping().await.expect("ping after crash");
+        assert_eq!(ping["running"], serde_json::json!(false));
+        assert!(controller.state.lock().await.engine.is_none());
+
+        let restarted = controller
+            .apply_config(config)
+            .await
+            .expect("restart config");
+        assert_eq!(restarted["running"], serde_json::json!(true));
+        let ping = controller.ping().await.expect("ping restarted");
+        assert_eq!(ping["running"], serde_json::json!(true));
+        controller.stop_tunnel().await.expect("stop");
     }
 }

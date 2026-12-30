@@ -30,6 +30,7 @@ PLUGIN_DIR = Path(__file__).resolve().parents[1] / 'plugins' / 'group-mesh'
 NET_CLIENT_PATH = PLUGIN_DIR / 'backend' / 'net_client.py'
 TUN_PATH = PLUGIN_DIR / 'backend' / 'tun.py'
 GROUP_PATH = PLUGIN_DIR / 'backend' / 'group.py'
+PEERS_PATH = PLUGIN_DIR / 'backend' / 'peers.py'
 
 
 def _load_module(name: str, path: Path):
@@ -44,12 +45,14 @@ def _load_module(name: str, path: Path):
 net_client_mod = _load_module('groupmesh_net_client_test', NET_CLIENT_PATH)
 tun_mod = _load_module('groupmesh_tun_test', TUN_PATH)
 group_mod = _load_module('groupmesh_group_test', GROUP_PATH)
+peers_mod = _load_module('groupmesh_peers_test', PEERS_PATH)
 NetDaemonClient = net_client_mod.NetDaemonClient
 NetDaemonError = net_client_mod.NetDaemonError
 NetDaemonUnavailableError = net_client_mod.NetDaemonUnavailableError
 TunManager = tun_mod.TunManager
 encode_device_card = group_mod.encode_device_card
 decode_device_card = group_mod.decode_device_card
+parse_endpoint = peers_mod.Peers.parse_endpoint
 
 
 class WgKeyDerivationTest(unittest.TestCase):
@@ -587,6 +590,32 @@ class TunConfigTest(unittest.TestCase):
         self.assertEqual(peers[self.hub.device.id]['allowed_ips'],
                          ['10.144.200.1/32'])
 
+    def test_peer_endpoints_exclude_virtual_subnet_addresses(self):
+        registry = Registry()
+        self.assertTrue(registry.add(new_registration(
+            self.hub.device.public_key, self.hub.device.private_key, 1,
+            [('10.144.200.1', 19443), ('203.0.113.9', 19443)], [],
+            ts=1000, tun_hub=True,
+            wg_public=cp.b64(self.hub.device.wg_public))))
+        config = build_tun_config(
+            self.spoke, self.roster, registry,
+            mode='auto', local_role='dynamic')
+        peer = config['peers'][0]
+        self.assertEqual(peer['endpoint'], '203.0.113.9:51820')
+        hubs = discover_hubs(self.roster, registry)
+        self.assertEqual(hubs[0]['endpoint'], '203.0.113.9:51820')
+
+        virtual_only = Registry()
+        self.assertTrue(virtual_only.add(new_registration(
+            self.hub.device.public_key, self.hub.device.private_key, 1,
+            [('10.144.200.1', 19443)], [], ts=1000, tun_hub=True,
+            wg_public=cp.b64(self.hub.device.wg_public))))
+        self.assertEqual(discover_hubs(self.roster, virtual_only), [])
+        fallback = build_tun_config(
+            self.spoke, self.roster, virtual_only,
+            mode='auto', local_role='dynamic')
+        self.assertEqual(fallback['peers'], [])
+
 
 class _MockDaemon:
     def __init__(self) -> None:
@@ -785,6 +814,57 @@ class NetDaemonClientTest(unittest.TestCase):
         self.assertNotIn(psk_secret, error.message)
         self.assertNotIn(private_secret, str(error))
         self.assertNotIn(psk_secret, str(error))
+
+
+class ShellNodeRegistryMergerTest(unittest.TestCase):
+    def test_registry_push_prefers_registry_merger(self):
+        from shell.groupmesh.node import Node
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        identity = Identity.init(Path(tmp.name), 'owner', 'owner-pc')
+        host_registry = Registry()
+        incoming = Registry()
+        peer_private, peer_public = cp.generate_sign_keypair()
+        self.assertTrue(incoming.add(new_registration(
+            peer_public, peer_private, 1, [('192.168.1.9', 19443)], [],
+            ts=1000)))
+        calls: List[Registry] = []
+
+        def merger(records: Registry) -> int:
+            calls.append(records)
+            return host_registry.merge(records)
+
+        node = Node(identity=identity, roster=None, registry=host_registry,
+                    registry_merger=merger)
+        result = node._op_registry({
+            'action': 'push', 'records': incoming.snapshot_dicts(),
+        }, None)
+        self.assertEqual(result['status'], 'ok')
+        self.assertEqual(result['accepted'], 1)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(host_registry), 1)
+
+
+class PeersParseEndpointTest(unittest.TestCase):
+    def test_parse_endpoint_accepts_multiline_my_endpoint_text(self):
+        text = (
+            '设备名: alice\n'
+            '设备公钥: AAAA\n'
+            '地址:\n'
+            '  192.168.31.16:19443\n'
+            '  [2409:8a60:2abf:f5c0:94b8:7fff:fe0a:e9f0]:19443\n'
+        )
+        self.assertEqual(
+            parse_endpoint(text),
+            ('2409:8a60:2abf:f5c0:94b8:7fff:fe0a:e9f0', 19443))
+        lan_only = '设备名: bob\n地址:\n  192.168.31.16:19443\n'
+        self.assertEqual(parse_endpoint(lan_only),
+                         ('192.168.31.16', 19443))
+        self.assertEqual(parse_endpoint('  192.168.31.16:19443 '),
+                         ('192.168.31.16', 19443))
+        with self.assertRaises(ValueError):
+            parse_endpoint('设备名: nobody\n地址:\n  （无）\n')
 
 
 class _FakeStorage:
@@ -1086,6 +1166,20 @@ class TunManagerTest(unittest.TestCase):
         self.assertTrue(self.client.applied[-1]['enable_forward'])
         self.assertTrue(result['sync']['success'])
 
+    def test_start_with_changed_local_role_republishes_node(self):
+        settings = _FakeSettings({'tun_role': 'dynamic'})
+        node = _FakeNode()
+        manager = TunManager(
+            self.storage, self.registry, settings, _Rules(),
+            client_factory=lambda: self.client, node=node)
+        result = manager.start({'local_role': 'hub'})
+        self.assertTrue(result['success'], result)
+        self.assertEqual(node.republished, 1)
+        self.assertEqual(settings.saved, [{'tun_role': 'hub'}])
+        again = manager.start({'local_role': 'hub'})
+        self.assertTrue(again['success'], again)
+        self.assertEqual(node.republished, 1)
+
 
 class PluginTunIntegrationTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -1099,6 +1193,8 @@ class PluginTunIntegrationTest(unittest.TestCase):
             'data_root': str(Path(self._tmp.name) / 'data'),
         }}
         self.plugin = module.GroupMeshPlugin(manifest, config)
+        self.plugin.node.auto_start = mock.MagicMock(
+            return_value={'success': True})
         self.addCleanup(self.plugin.on_unload)
 
     def test_plugin_exposes_tun_api_and_delegates_to_manager(self):
@@ -1292,6 +1388,8 @@ class PluginGroupTunnelFieldsTest(unittest.TestCase):
             'data_root': str(Path(tmp.name) / f'data-{label}'),
         }}
         plugin = module.GroupMeshPlugin(manifest, config)
+        plugin.node.auto_start = mock.MagicMock(
+            return_value={'success': True})
         self.addCleanup(plugin.on_unload)
         return plugin
 
@@ -1552,6 +1650,8 @@ class PluginGroupTunnelFieldsTest(unittest.TestCase):
         self.assertTrue(owner.identity.init_identity({'name': 'owner'})['success'])
         self.assertTrue(
             owner.identity.create_group({'group': 'demo'})['success'])
+        self.assertEqual(owner.node.auto_start.call_args,
+                         mock.call(True, True))
         identity = owner.storage.load_identity()
         identity_dir = owner.storage.identity_dir
         owner.registry_store.ensure()
@@ -1559,6 +1659,17 @@ class PluginGroupTunnelFieldsTest(unittest.TestCase):
             identity.device.public_key, identity.device.private_key, 1,
             [('192.168.1.2', 19443)], [], ts=1000))
         self.assertEqual(owner.registry_store.size(), 1)
+        for name in ('state.json', 'shares.json', 'share_roots.json'):
+            (identity_dir / name).write_text('{}', encoding='utf-8')
+        owner.storage.save_manual_peers([
+            {'host': '192.168.1.9', 'port': 19443, 'name': 'peer'},
+        ])
+        owner.facts.mark_unreachable(('192.168.1.9', 19443), 'timeout')
+        owner.facts.set_notice({'version': 1})
+        owner.node._auto_start_attempted = True
+        owner.node.stop = mock.MagicMock(return_value={'success': True})
+        owner.pulse.request(roster_dirty=True, registry_dirty=True)
+        self.assertEqual(owner.pulse.dirty(), (True, True))
         self.assertTrue((identity_dir / 'roster.json').is_file())
         self.assertTrue((identity_dir / 'roster-history.json').is_file())
         self.assertTrue((identity_dir / 'registry.json').is_file())
@@ -1567,9 +1678,9 @@ class PluginGroupTunnelFieldsTest(unittest.TestCase):
 
         left = owner.identity.leave_group()
         self.assertEqual(left, {'success': True, 'left': True})
-        self.assertFalse((identity_dir / 'roster.json').exists())
-        self.assertFalse((identity_dir / 'roster-history.json').exists())
-        self.assertFalse((identity_dir / 'registry.json').exists())
+        for name in ('roster.json', 'roster-history.json', 'registry.json',
+                     'state.json', 'shares.json', 'share_roots.json'):
+            self.assertFalse((identity_dir / name).exists())
         self.assertTrue(principal_file.is_file())
         self.assertTrue(device_files)
         for path in device_files:
@@ -1579,6 +1690,13 @@ class PluginGroupTunnelFieldsTest(unittest.TestCase):
         self.assertEqual(owner.storage.load_identity().device.id,
                          identity.device.id)
         self.assertEqual(owner.registry_store.size(), 0)
+        self.assertIsNotNone(owner.registry_store.registry)
+        self.assertEqual(owner.storage.load_manual_peers(), [])
+        self.assertEqual(owner.facts.unreachable_list(), [])
+        self.assertIsNone(owner.facts.notice)
+        self.assertTrue(owner.node.stop.called)
+        self.assertFalse(owner.node._auto_start_attempted)
+        self.assertEqual(owner.pulse.dirty(), (False, False))
 
     def test_join_group_cross_group_requires_replace_and_switches(self):
         owner_a = self._plugin('owner-a')
@@ -1619,6 +1737,114 @@ class PluginGroupTunnelFieldsTest(unittest.TestCase):
                          owner_b.storage.load_identity().principal.public_key)
         self.assertEqual(member.storage.load_identity().device.id,
                          member_identity.device.id)
+
+    def test_topology_callbacks_fire_for_group_and_node_updates(self):
+        owner = self._plugin('owner')
+        member = self._plugin('member')
+        self.assertTrue(owner.identity.init_identity({'name': 'owner'})['success'])
+        self.assertTrue(member.identity.init_identity({'name': 'member'})['success'])
+        owner_sync = mock.MagicMock(return_value={'success': True})
+        owner.tun.sync_if_running = owner_sync
+        member_sync = mock.MagicMock(return_value={'success': True})
+        member.tun.sync_if_running = member_sync
+
+        created = owner.identity.create_group({'group': 'demo'})
+        self.assertTrue(created['success'], created)
+        self.assertEqual(owner.node.auto_start.call_args,
+                         mock.call(True, True))
+        keys = member.identity.get_device_keys()
+        added = owner.identity.add_member({
+            'principal': keys['principal'],
+            'device': keys['device'],
+            'name': 'member',
+        })
+        self.assertTrue(added['success'], added)
+        self.assertTrue(owner_sync.called)
+
+        owner_sync.reset_mock()
+        owner.node._save_roster_and_notify(owner.storage.load_roster())
+        self.assertEqual(owner_sync.call_count, 1)
+        incoming = Registry()
+        peer_private, peer_public = cp.generate_sign_keypair()
+        self.assertTrue(incoming.add(new_registration(
+            peer_public, peer_private, 1, [('192.168.1.9', 19443)], [],
+            ts=1000)))
+        owner.registry_store.ensure()
+        self.assertEqual(
+            owner.node._merge_registry_and_notify(incoming), 1)
+        self.assertEqual(owner_sync.call_count, 2)
+
+        joined = member.identity.join_group({'invite': added['invite']})
+        self.assertTrue(joined['success'], joined)
+        self.assertTrue(member_sync.called)
+        self.assertEqual(member.node.auto_start.call_args,
+                         mock.call(True, True))
+
+    def test_fetch_registry_from_fetches_roster_before_registry(self):
+        owner = self._plugin('owner')
+        self.assertTrue(owner.identity.init_identity({'name': 'owner'})['success'])
+        self.assertTrue(
+            owner.identity.create_group({'group': 'demo'})['success'])
+        identity = owner.storage.load_identity()
+        roster = owner.storage.load_roster()
+        owner.registry_store.ensure()
+        sync = mock.MagicMock(return_value={'success': True})
+        owner.tun.sync_if_running = sync
+        calls: List[str] = []
+
+        class _Conn:
+            def close(self) -> None:
+                calls.append('close')
+
+        owner.discovery._connections.open_dedicated = (
+            lambda *args, **kwargs: _Conn())
+        incoming = Registry()
+        peer_private, peer_public = cp.generate_sign_keypair()
+        self.assertTrue(incoming.add(new_registration(
+            peer_public, peer_private, 1, [('192.168.1.9', 19443)], [],
+            ts=1000)))
+        from shell.groupmesh import client as mesh_client
+
+        def fake_roster(*args, **kwargs):
+            calls.append('roster')
+            return
+
+        def fake_registry(*args, **kwargs):
+            calls.append('registry')
+            return incoming
+
+        with mock.patch.object(mesh_client, 'fetch_roster',
+                               side_effect=fake_roster), \
+             mock.patch.object(mesh_client, 'fetch_registry',
+                               side_effect=fake_registry):
+            accepted = owner.discovery.fetch_registry_from(
+                ('192.168.1.9', 19443), identity, roster)
+        self.assertEqual(accepted, 1)
+        self.assertEqual(calls[:2], ['roster', 'registry'])
+        self.assertIn('close', calls)
+        self.assertTrue(sync.called)
+
+    def test_adopt_remote_roster_notifies_topology(self):
+        owner = self._plugin('owner')
+        member = self._plugin('member')
+        self.assertTrue(owner.identity.init_identity({'name': 'owner'})['success'])
+        self.assertTrue(member.identity.init_identity({'name': 'member'})['success'])
+        self.assertTrue(
+            owner.identity.create_group({'group': 'demo'})['success'])
+        roster = owner.storage.load_roster()
+        sync = mock.MagicMock(return_value={'success': True})
+        member.tun.sync_if_running = sync
+        from shell.groupmesh import client as mesh_client
+
+        class _Conn:
+            pass
+
+        with mock.patch.object(mesh_client, 'fetch_roster',
+                               return_value=roster):
+            member.discovery.adopt_remote_roster(
+                _Conn(), ('192.168.1.9', 19443))
+        self.assertTrue(sync.called)
+        self.assertEqual(member.storage.load_roster().group, 'demo')
 
 
 if __name__ == '__main__':

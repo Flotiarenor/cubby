@@ -37,17 +37,17 @@ use windows_sys::Win32::Foundation::{
     ERROR_SERVICE_NOT_ACTIVE,
 };
 #[cfg(windows)]
-use windows_sys::Win32::Storage::FileSystem::DELETE;
+use windows_sys::Win32::Storage::FileSystem::{DELETE, MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW};
 #[cfg(windows)]
 use windows_sys::Win32::System::Services::{
     ChangeServiceConfigW, CloseServiceHandle, ControlService, CreateServiceW, DeleteService,
     OpenSCManagerW, OpenServiceW, QueryServiceStatus, RegisterServiceCtrlHandlerExW, SC_HANDLE,
     SC_MANAGER_ALL_ACCESS, SC_MANAGER_CONNECT, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP,
     SERVICE_ALL_ACCESS, SERVICE_AUTO_START, SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP,
-    SERVICE_ERROR_NORMAL, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START_PENDING,
-    SERVICE_STATUS, SERVICE_STATUS_HANDLE, SERVICE_STOP, SERVICE_STOP_PENDING, SERVICE_STOPPED,
-    SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS, SetServiceStatus, StartServiceCtrlDispatcherW,
-    StartServiceW,
+    SERVICE_ERROR_NORMAL, SERVICE_PAUSED, SERVICE_QUERY_STATUS, SERVICE_RUNNING,
+    SERVICE_START_PENDING, SERVICE_STATUS, SERVICE_STATUS_HANDLE, SERVICE_STOP,
+    SERVICE_STOP_PENDING, SERVICE_STOPPED, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
+    SetServiceStatus, StartServiceCtrlDispatcherW, StartServiceW,
 };
 
 #[cfg(windows)]
@@ -113,6 +113,29 @@ fn paths_refer_to_same_file(first: &Path, second: &Path) -> bool {
 }
 
 #[cfg(windows)]
+fn remove_file_or_schedule_reboot(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => {
+            let wide = to_wide(&path.to_string_lossy());
+            let scheduled = unsafe {
+                MoveFileExW(wide.as_ptr(), std::ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT)
+            };
+            if scheduled != 0 {
+                Ok(())
+            } else {
+                let code = last_error_code();
+                Err(format!(
+                    "failed to remove {}: {error} (MoveFileExW error {code})",
+                    path.display()
+                ))
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
 fn open_sc_manager(access: u32) -> Result<ScHandle, String> {
     let raw = unsafe { OpenSCManagerW(std::ptr::null(), std::ptr::null(), access) };
     if raw.is_null() {
@@ -152,7 +175,9 @@ fn stop_service_and_wait(service: SC_HANDLE) -> Result<(), String> {
         if status.dwCurrentState == SERVICE_STOPPED {
             return Ok(());
         }
-        if !stop_requested && status.dwCurrentState == SERVICE_RUNNING {
+        let should_stop =
+            status.dwCurrentState == SERVICE_RUNNING || status.dwCurrentState == SERVICE_PAUSED;
+        if !stop_requested && should_stop {
             let mut control_status = SERVICE_STATUS::default();
             let controlled =
                 unsafe { ControlService(service, SERVICE_CONTROL_STOP, &mut control_status) };
@@ -344,17 +369,8 @@ pub fn uninstall_service(install_dir: &Path) -> Result<(), String> {
         }
     }
 
-    let executable = install_dir.join("cubby-netd.exe");
-    match std::fs::remove_file(&executable) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(format!(
-                "failed to remove {}: {error}",
-                executable.display()
-            ));
-        }
-    }
+    remove_file_or_schedule_reboot(&install_dir.join("cubby-netd.exe"))?;
+    remove_file_or_schedule_reboot(&install_dir.join("wintun.dll"))?;
     Ok(())
 }
 

@@ -1,12 +1,14 @@
 use std::fmt;
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use boringtun::noise::handshake::parse_handshake_anon;
 use boringtun::noise::{Packet, Tunn, TunnResult};
 use boringtun::x25519::{PublicKey, StaticSecret};
+use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, oneshot};
 
@@ -192,6 +194,7 @@ impl EngineHandle {
 pub struct TunnelEngine {
     config: TunnelConfig,
     socket: UdpSocket,
+    is_dual_stack_v6: bool,
     peer_table: PeerTable,
     packet_io: Box<dyn PacketIo>,
     commands_tx: mpsc::Sender<EngineCommand>,
@@ -212,13 +215,13 @@ impl TunnelEngine {
         let static_public = PublicKey::from(&static_secret);
         let mut peer_table = PeerTable::new();
         peer_table.reconcile(&private_key, &config.peers)?;
-        let bind_addr = SocketAddr::from((Ipv4Addr::new(0, 0, 0, 0), config.listen_port));
-        let socket = UdpSocket::bind(bind_addr).await?;
+        let (socket, is_dual_stack_v6) = bind_udp_socket(config.listen_port).await?;
         let local_addr = socket.local_addr()?;
         let (commands_tx, commands_rx) = mpsc::channel(64);
         Ok(Self {
             config,
             socket,
+            is_dual_stack_v6,
             peer_table,
             packet_io,
             commands_tx,
@@ -244,6 +247,7 @@ impl TunnelEngine {
         let TunnelEngine {
             mut config,
             socket,
+            is_dual_stack_v6,
             mut peer_table,
             packet_io,
             mut commands_rx,
@@ -252,6 +256,7 @@ impl TunnelEngine {
             ..
         } = self;
         let mut udp_buf = vec![0u8; BUFFER_SIZE];
+        let send_errors = AtomicU64::new(0);
         let mut ticker = tokio::time::interval(TIMER_TICK_INTERVAL);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         'engine: loop {
@@ -271,12 +276,15 @@ impl TunnelEngine {
                         static_public: &static_public,
                         virtual_ip: config.virtual_ip,
                         enable_forward: config.enable_forward,
+                        is_dual_stack_v6,
+                        send_errors: &send_errors,
                     };
                     plane.handle_outbound(&packet).await;
                 }
                 EngineEvent::Packet(Err(_)) => break 'engine,
                 EngineEvent::Udp(Ok((len, src_addr))) => {
                     let datagram = udp_buf[..len].to_vec();
+                    let src_addr = normalize_source(src_addr);
                     let mut plane = DataPlane {
                         socket: &socket,
                         peer_table: &mut peer_table,
@@ -285,6 +293,8 @@ impl TunnelEngine {
                         static_public: &static_public,
                         virtual_ip: config.virtual_ip,
                         enable_forward: config.enable_forward,
+                        is_dual_stack_v6,
+                        send_errors: &send_errors,
                     };
                     plane.handle_udp(&datagram, src_addr).await;
                 }
@@ -298,6 +308,8 @@ impl TunnelEngine {
                         static_public: &static_public,
                         virtual_ip: config.virtual_ip,
                         enable_forward: config.enable_forward,
+                        is_dual_stack_v6,
+                        send_errors: &send_errors,
                     };
                     plane.process_timers().await;
                 }
@@ -322,6 +334,62 @@ impl TunnelEngine {
                 EngineEvent::Command(None) => break 'engine,
             }
         }
+    }
+}
+
+fn create_dual_stack_socket(listen_port: u16) -> io::Result<std::net::UdpSocket> {
+    let socket = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
+    socket.set_only_v6(false)?;
+    socket.set_nonblocking(true)?;
+    let addr = SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), listen_port);
+    socket.bind(&addr.into())?;
+    Ok(socket.into())
+}
+
+fn ipv6_unavailable(error: &io::Error) -> bool {
+    if matches!(
+        error.kind(),
+        io::ErrorKind::AddrNotAvailable | io::ErrorKind::Unsupported
+    ) {
+        return true;
+    }
+    // ErrorKind may be Uncategorized for platform-specific socket errors.
+    #[cfg(windows)]
+    {
+        matches!(error.raw_os_error(), Some(10042 | 10047 | 10049))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        matches!(error.raw_os_error(), Some(93 | 97 | 99))
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        false
+    }
+}
+
+async fn bind_udp_socket(listen_port: u16) -> io::Result<(UdpSocket, bool)> {
+    match create_dual_stack_socket(listen_port) {
+        Ok(std_socket) => {
+            let socket = UdpSocket::from_std(std_socket)?;
+            Ok((socket, true))
+        }
+        Err(error) if ipv6_unavailable(&error) => {
+            let bind_addr = SocketAddr::from((Ipv4Addr::UNSPECIFIED, listen_port));
+            let socket = UdpSocket::bind(bind_addr).await?;
+            Ok((socket, false))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn normalize_source(addr: SocketAddr) -> SocketAddr {
+    match addr {
+        SocketAddr::V6(v6) => match v6.ip().to_ipv4_mapped() {
+            Some(ip) => SocketAddr::new(IpAddr::V4(ip), v6.port()),
+            None => addr,
+        },
+        SocketAddr::V4(_) => addr,
     }
 }
 
@@ -376,9 +444,38 @@ struct DataPlane<'a> {
     static_public: &'a PublicKey,
     virtual_ip: Ipv4Addr,
     enable_forward: bool,
+    is_dual_stack_v6: bool,
+    send_errors: &'a AtomicU64,
 }
 
 impl DataPlane<'_> {
+    fn normalize_target(&self, addr: SocketAddr) -> SocketAddr {
+        if !self.is_dual_stack_v6 {
+            return addr;
+        }
+        match addr {
+            SocketAddr::V4(v4) => {
+                let mapped = v4.ip().to_ipv6_mapped();
+                SocketAddr::V6(SocketAddrV6::new(mapped, v4.port(), 0, 0))
+            }
+            SocketAddr::V6(_) => addr,
+        }
+    }
+
+    async fn send_datagram(&self, data: &[u8], endpoint: SocketAddr) -> bool {
+        let target = self.normalize_target(endpoint);
+        match self.socket.send_to(data, target).await {
+            Ok(_) => true,
+            Err(error) => {
+                let failures = self.send_errors.fetch_add(1, Ordering::Relaxed) + 1;
+                if failures <= 3 || failures.is_power_of_two() {
+                    eprintln!("cubby-netd engine: UDP send failed ({failures} total): {error}");
+                }
+                false
+            }
+        }
+    }
+
     async fn handle_outbound(&mut self, packet: &[u8]) {
         let Some(dst_ip) = ipv4_destination(packet) else {
             return;
@@ -399,7 +496,7 @@ impl DataPlane<'_> {
             (peer.endpoint, outbound)
         };
         if let (Some(endpoint), Some(data)) = (endpoint, outbound) {
-            let _ = self.socket.send_to(&data, endpoint).await;
+            let _ = self.send_datagram(&data, endpoint).await;
         }
     }
 
@@ -445,7 +542,7 @@ impl DataPlane<'_> {
                 if let Some(peer) = self.peer_table.peer_mut(&key) {
                     peer.endpoint = Some(src_addr);
                 }
-                let _ = self.socket.send_to(&reply, src_addr).await;
+                let _ = self.send_datagram(&reply, src_addr).await;
                 self.flush_queued(&key, src_addr).await;
             }
             DecapOutcome::WriteToTunnelV4(packet, source_ip) => {
@@ -515,7 +612,7 @@ impl DataPlane<'_> {
                 .peer(key)
                 .and_then(|peer| peer.endpoint)
                 .unwrap_or(fallback);
-            if self.socket.send_to(&data, endpoint).await.is_err() {
+            if !self.send_datagram(&data, endpoint).await {
                 break;
             }
         }
@@ -541,7 +638,7 @@ impl DataPlane<'_> {
             (peer.endpoint, outbound)
         };
         if let (Some(endpoint), Some(data)) = (endpoint, outbound) {
-            let _ = self.socket.send_to(&data, endpoint).await;
+            let _ = self.send_datagram(&data, endpoint).await;
         }
     }
 
@@ -562,7 +659,7 @@ impl DataPlane<'_> {
                 (endpoint, outbound)
             };
             if let (Some(endpoint), Some(data)) = (endpoint, outbound) {
-                let _ = self.socket.send_to(&data, endpoint).await;
+                let _ = self.send_datagram(&data, endpoint).await;
             }
         }
     }

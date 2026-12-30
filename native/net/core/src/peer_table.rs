@@ -185,8 +185,11 @@ impl PeerTable {
 
         for parsed_peer in parsed {
             if let Some(existing) = self.peers.get_mut(&parsed_peer.public_key) {
-                let rebuild =
-                    local_private_changed || existing.preshared_key != parsed_peer.preshared_key;
+                let keepalive_changed =
+                    existing.persistent_keepalive_secs != parsed_peer.persistent_keepalive_secs;
+                let metadata_changed =
+                    existing.preshared_key != parsed_peer.preshared_key || keepalive_changed;
+                let rebuild = local_private_changed || metadata_changed;
                 if rebuild {
                     let old_endpoint = existing.endpoint;
                     let index = existing.index;
@@ -438,7 +441,7 @@ mod tests {
             preshared_key: None,
             endpoint: Some("127.0.0.1:60000".to_owned()),
             allowed_ips: vec!["10.0.0.0/24".to_owned()],
-            persistent_keepalive_secs: Some(25),
+            persistent_keepalive_secs: None,
         }];
         let report = table.reconcile(&[2u8; 32], &updated).expect("reconcile");
         assert_eq!(
@@ -455,6 +458,24 @@ mod tests {
         assert_eq!(kept.endpoint().expect("endpoint").port(), 60000);
         assert_eq!(kept.allowed_ips().len(), 1);
         assert!(kept.allows_ip(Ipv4Addr::new(10, 0, 0, 99)));
+
+        let mut keepalive_updated = updated;
+        keepalive_updated[0].persistent_keepalive_secs = Some(25);
+        let report = table
+            .reconcile(&[2u8; 32], &keepalive_updated)
+            .expect("reconcile keepalive");
+        assert_eq!(
+            report,
+            ReconcileReport {
+                added: 0,
+                kept: 0,
+                rebuilt: 1,
+                removed: 0,
+            }
+        );
+        let rebuilt = table.find_by_public_key(&[1u8; 32]).expect("rebuilt peer");
+        assert_eq!(rebuilt.index(), original_index);
+        assert_eq!(rebuilt.stats().persistent_keepalive_secs, Some(25));
     }
 
     #[test]

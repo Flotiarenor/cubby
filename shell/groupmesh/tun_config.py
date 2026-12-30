@@ -172,16 +172,19 @@ def _device_info(roster: Roster, registry: Optional[Registry],
 
 
 def _find_auto_hub_key(roster: Roster, registry: Optional[Registry],
-                       local_key: bytes) -> Optional[bytes]:
+                       local_key: bytes,
+                       subnet: Optional[ipaddress.IPv4Network] = None) -> Optional[bytes]:
     if registry is None:
         return None
+    network = subnet if subnet is not None else _ipv4_network(DEFAULT_SUBNET_CIDR)
     for device_key in _iter_roster_devices(roster):
         if device_key == local_key:
             continue
         record = registry.get(device_key)
         if record is None or not bool(getattr(record, 'tun_hub', False)):
             continue
-        if _peer_endpoint(registry, device_key, DEFAULT_WG_PORT) is None:
+        if _peer_endpoint(registry, device_key, DEFAULT_WG_PORT,
+                          subnet=network) is None:
             continue
         if _device_info(roster, registry, device_key) is None:
             continue
@@ -194,6 +197,7 @@ def discover_hubs(roster: Roster, registry: Optional[Registry],
     """返回团内声明为 Hub 且地址/虚拟 IP/WG 公钥齐全的设备。"""
     if registry is None:
         return []
+    network = _ipv4_network(DEFAULT_SUBNET_CIDR)
     hubs: List[Dict[str, Any]] = []
     for device_key in _iter_roster_devices(roster):
         if exclude_device_key is not None and device_key == exclude_device_key:
@@ -201,7 +205,8 @@ def discover_hubs(roster: Roster, registry: Optional[Registry],
         record = registry.get(device_key)
         if record is None or not bool(getattr(record, 'tun_hub', False)):
             continue
-        endpoint = _peer_endpoint(registry, device_key, DEFAULT_WG_PORT)
+        endpoint = _peer_endpoint(registry, device_key, DEFAULT_WG_PORT,
+                                  subnet=network)
         if endpoint is None:
             continue
         info = _device_info(roster, registry, device_key)
@@ -302,7 +307,8 @@ def build_tun_config(identity: Identity, roster: Roster,
             if info is None:
                 continue
             _entry, peer_vip, _wg_key = info
-            endpoint = _peer_endpoint(registry, peer_key, wg_port)
+            endpoint = _peer_endpoint(registry, peer_key, wg_port,
+                                      subnet=network)
             peers.append(_make_peer(peer_key, info, [f'{peer_vip}/32'],
                                     endpoint, preshared_keys))
     elif mode == 'hub-relay':
@@ -320,7 +326,8 @@ def build_tun_config(identity: Identity, roster: Roster,
                 if info is None:
                     continue
                 _entry, peer_vip, _wg_key = info
-                endpoint = _peer_endpoint(registry, peer_key, wg_port)
+                endpoint = _peer_endpoint(registry, peer_key, wg_port,
+                                          subnet=network)
                 peers.append(_make_peer(peer_key, info, [f'{peer_vip}/32'],
                                         endpoint, preshared_keys))
         else:
@@ -328,7 +335,8 @@ def build_tun_config(identity: Identity, roster: Roster,
             hub_info = _device_info(roster, registry, hub_key)
             if hub_info is None:
                 raise ValueError('hub-relay 模式的 Hub 设备缺少虚拟 IP 或 WG 公钥')
-            endpoint = _peer_endpoint(registry, hub_key, wg_port)
+            endpoint = _peer_endpoint(registry, hub_key, wg_port,
+                                      subnet=network)
             peers.append(_make_peer(hub_key, hub_info, [str(network)],
                                     endpoint, preshared_keys))
     elif local_role == 'hub':
@@ -340,16 +348,18 @@ def build_tun_config(identity: Identity, roster: Roster,
             if info is None:
                 continue
             _entry, peer_vip, _wg_key = info
-            endpoint = _peer_endpoint(registry, peer_key, wg_port)
+            endpoint = _peer_endpoint(registry, peer_key, wg_port,
+                                      subnet=network)
             peers.append(_make_peer(peer_key, info, [f'{peer_vip}/32'],
                                     endpoint, preshared_keys))
     else:
         effective_forward = False
-        hub_key = _find_auto_hub_key(roster, registry, local_key)
+        hub_key = _find_auto_hub_key(roster, registry, local_key, network)
         if hub_key is not None:
             hub_info = _device_info(roster, registry, hub_key)
             if hub_info is not None:
-                endpoint = _peer_endpoint(registry, hub_key, wg_port)
+                endpoint = _peer_endpoint(registry, hub_key, wg_port,
+                                          subnet=network)
                 peers.append(_make_peer(hub_key, hub_info, [str(network)],
                                         endpoint, preshared_keys))
         else:
@@ -359,7 +369,8 @@ def build_tun_config(identity: Identity, roster: Roster,
                 info = _device_info(roster, registry, peer_key)
                 if info is None:
                     continue
-                endpoint = _peer_endpoint(registry, peer_key, wg_port)
+                endpoint = _peer_endpoint(registry, peer_key, wg_port,
+                                          subnet=network)
                 if endpoint is None:
                     continue
                 _entry, peer_vip, _wg_key = info

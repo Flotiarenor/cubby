@@ -35,6 +35,7 @@ window.GroupMeshTun = (function () {
     escapeHtml: null,
     formatSize: null,
     onStatusChange: null,
+    onAfterAction: null,
     // 后端状态与渲染阶段
     status: null,
     phase: 'loading',          // loading | ready | running | unavailable | error
@@ -788,12 +789,20 @@ window.GroupMeshTun = (function () {
         status && status.local && status.local.role === nextRole) {
       return Promise.resolve(null);
     }
+    state.busy = true;
     state.actionError = '';
     state.role = nextRole;
     if (status && status.local && typeof status.local === 'object') {
       status.local.role = nextRole;
     }
     renderForStatus();
+    function complete() {
+      state.busy = false;
+      renderForStatus();
+      if (typeof state.onAfterAction === 'function') {
+        try { state.onAfterAction(); } catch (e) { /* 回调异常不拖累主流程 */ }
+      }
+    }
     var request;
     try {
       request = state.call('set_tun_role', { role: nextRole });
@@ -807,10 +816,19 @@ window.GroupMeshTun = (function () {
           status.local.role = previous;
         }
         state.actionError = (result && result.error) || '设置网络角色失败';
-        renderForStatus();
+        complete();
         return result;
       }
-      renderForStatus();
+      if (result.status && typeof result.status === 'object') {
+        state.status = result.status;
+        state.errorMessage = '';
+      }
+      if (result.sync && result.sync.success === false) {
+        state.actionError = result.sync.error || '同步虚拟网络角色失败';
+      } else {
+        state.actionError = '';
+      }
+      complete();
       return result;
     }).catch(function (err) {
       state.role = previous;
@@ -818,7 +836,7 @@ window.GroupMeshTun = (function () {
         status.local.role = previous;
       }
       state.actionError = errorText(err);
-      renderForStatus();
+      complete();
       return null;
     });
   }
@@ -1045,7 +1063,7 @@ window.GroupMeshTun = (function () {
     bindEvents();
     bindLifecycle();
     renderLoading();
-    return refresh();
+    return Promise.resolve(null);
   }
 
   return {

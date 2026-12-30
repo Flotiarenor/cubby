@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import base64
+import ipaddress
 import logging
 import time
 from typing import Any, Dict, List, Tuple
@@ -101,38 +102,70 @@ class Peers:
 
     @staticmethod
     def parse_endpoint(text: str) -> Endpoint:
-        """解析 `host:port` 或 `[IPv6]:port`。
-
-        方括号必须显式处理：裸 IPv6 地址里有多个冒号，`rpartition(':')` 会把地址
-        尾段当成端口，得到一个"看起来合法"的错误结果（内核 CLI 里同款处理）。
-        """
+        """解析 `host:port` / `[IPv6]:port`，也接受 `my_endpoint()` 多行文本。"""
         raw = (text or '').strip()
         if not raw:
             raise ValueError('端点不能为空（形如 192.168.31.16:19443 或 [2409:…]:19443）')
-        if raw.startswith('['):
-            closing = raw.find(']')
-            if closing < 0:
-                raise ValueError(f'IPv6 端点缺少右方括号: {text!r}')
-            host = raw[1:closing]
-            rest = raw[closing + 1:]
-            if not rest.startswith(':'):
-                raise ValueError(f'IPv6 端点缺少端口: {text!r}')
-            port_text = rest[1:]
-        else:
-            if ':' not in raw:
-                raise ValueError(f'端点应写成 host:port，收到 {text!r}')
-            if raw.count(':') > 1:
-                raise ValueError(f'IPv6 端点必须写成 [地址]:端口，收到 {text!r}')
-            host, _, port_text = raw.rpartition(':')
-        if not host:
-            raise ValueError(f'端点缺少主机部分: {text!r}')
-        try:
-            port = int(port_text)
-        except ValueError as e:
-            raise ValueError(f'端口不是整数: {port_text!r}') from e
-        if not 1 <= port <= 65535:
-            raise ValueError(f'端口越界: {port}')
-        return host, port
+
+        def parse_one(value: str) -> Endpoint:
+            value = value.strip()
+            if value.startswith('地址:'):
+                value = value[3:].strip()
+            if value.startswith('['):
+                closing = value.find(']')
+                if closing < 0:
+                    raise ValueError(f'IPv6 端点缺少右方括号: {value!r}')
+                host = value[1:closing]
+                rest = value[closing + 1:]
+                if not rest.startswith(':'):
+                    raise ValueError(f'IPv6 端点缺少端口: {value!r}')
+                port_text = rest[1:]
+            else:
+                if ':' not in value:
+                    raise ValueError(f'端点应写成 host:port，收到 {value!r}')
+                if value.count(':') > 1:
+                    raise ValueError(f'IPv6 端点必须写成 [地址]:端口，收到 {value!r}')
+                host, _, port_text = value.rpartition(':')
+            if not host:
+                raise ValueError(f'端点缺少主机部分: {value!r}')
+            try:
+                port = int(port_text)
+            except ValueError as e:
+                raise ValueError(f'端口不是整数: {port_text!r}') from e
+            if not 1 <= port <= 65535:
+                raise ValueError(f'端口越界: {port}')
+            return host, port
+
+        if '\n' not in raw:
+            return parse_one(raw)
+        found: List[Endpoint] = []
+        for line in raw.splitlines():
+            if not line.strip():
+                continue
+            try:
+                found.append(parse_one(line))
+            except ValueError:
+                continue
+        if not found:
+            raise ValueError(f'未在多行文本中找到合法端点: {raw!r}')
+
+        def rank(item: Endpoint) -> int:
+            try:
+                ip = ipaddress.ip_address(item[0])
+            except ValueError:
+                return 2
+            if isinstance(ip, ipaddress.IPv6Address):
+                if (ip.is_global and not ip.is_private
+                        and not ip.is_loopback and not ip.is_link_local):
+                    return 0
+                return 2
+            if (isinstance(ip, ipaddress.IPv4Address) and ip.is_private
+                    and not ip.is_loopback and not ip.is_link_local):
+                return 1
+            return 2
+
+        found.sort(key=rank)
+        return found[0]
 
     # ── 本机地址串 ────────────────────────────────────────────────────────
 

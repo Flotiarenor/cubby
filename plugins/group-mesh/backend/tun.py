@@ -1,9 +1,4 @@
-"""虚拟网卡隧道控制面：把身份、名单与注册表翻译成 `apply_config` 负载并下发。
-
-组件之间不互相 import：本地 IPC 客户端由入口通过 `client_factory` 注入
-（测试可注入假客户端），本文件只依赖 `shell.groupmesh` 的纯函数与协议内核。
-返回给前端的结构与错误消息绝不包含设备私钥或预共享密钥。
-"""
+"""虚拟网卡隧道控制面：生成并下发 `apply_config`，不泄露私钥与 PSK。"""
 
 from __future__ import annotations
 
@@ -119,6 +114,14 @@ class TunManager:
             return
         stored = str(self._setting('tun_role', ''))
         self._role_override = None if stored == role else role
+
+    def _republish_node(self) -> None:
+        republish = getattr(self._node, 'republish', None)
+        if callable(republish):
+            try:
+                republish()
+            except Exception as e:
+                log.warning(f'[group-mesh] 重新发布注册记录失败: {type(e).__name__}')
 
     def _ensure_roster_vips(self, identity: Any,
                             roster: Roster) -> Tuple[Roster, bool]:
@@ -312,10 +315,13 @@ class TunManager:
             if role not in ('dynamic', 'hub'):
                 return {'success': False, 'code': 'bad_request',
                         'error': f'不支持的虚拟网本机角色: {role!r}'}
+            previous_role = self._current_role()
             saved = self._save_role(role)
             if not saved.get('success'):
                 return saved
             self._role_after_save(role, saved)
+            if role != previous_role:
+                self._republish_node()
         try:
             config = self._expected_state(opts)
         except ValueError as e:
@@ -343,16 +349,7 @@ class TunManager:
         if not saved.get('success'):
             return saved
         self._role_after_save(chosen, saved)
-        node = self._node
-        if node is not None:
-            republish = getattr(node, 'republish', None)
-            if callable(republish):
-                try:
-                    republish()
-                except Exception as e:
-                    log.warning(
-                        f'[group-mesh] 角色变更后重新发布注册记录失败: '
-                        f'{type(e).__name__}')
+        self._republish_node()
         sync_result = self.sync_if_running({'local_role': chosen})
         return {'success': True, 'role': chosen,
                 'status': self.get_status(), 'sync': sync_result}

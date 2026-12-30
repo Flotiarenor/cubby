@@ -59,6 +59,13 @@ window.GroupMeshRemote = (function () {
 
   // ── 渲染：设备与共享项 ──────────────────────────────────────────────────
 
+  function peerErrorsHtml() {
+    return state.peerErrors.map(function (item) {
+      return '<p class="gm-badge gm-badge-warn">' +
+        esc(item.device) + '：' + esc(item.error) + '</p>';
+    }).join('');
+  }
+
   function renderPeers() {
     var body = el('peers-body');
     if (!body) { return; }
@@ -72,17 +79,11 @@ window.GroupMeshRemote = (function () {
       var hint = '<p class="gm-empty">还没有可用的对端设备。<br>' +
         '· 团体成员启动节点后，本机会从它的注册记录里自动发现；<br>' +
         '· 第一次发现某台设备时，用上面的「添加对端」填它的地址。</p>';
-      if (state.peerErrors.length) {
-        hint += state.peerErrors.map(function (item) {
-          return '<p class="gm-badge gm-badge-warn">' +
-            esc(item.device) + '：' + esc(item.error) + '</p>';
-        }).join('');
-      }
-      body.innerHTML = hint;
+      body.innerHTML = hint + peerErrorsHtml();
       return;
     }
 
-    body.innerHTML = state.peers.map(function (peer) {
+    var peersHtml = state.peers.map(function (peer) {
       var shares = peer.shares || [];
       var current = state.current;
       var items = shares.length
@@ -116,6 +117,9 @@ window.GroupMeshRemote = (function () {
         '<span class="gm-remote-peer-ep" title="' + esc(endpoint) + '">' + endpoint + '</span>' +
         '</div>' + items + '</div>';
     }).join('');
+    // 一次性写入完整内容后再绑定事件；不能在绑定后再追加 innerHTML，
+    // 否则整个列表会被重建，已绑定的点击处理器全部丢失。
+    body.innerHTML = peersHtml + peerErrorsHtml();
 
     Array.prototype.forEach.call(body.querySelectorAll('.gm-remote-item'), function (node) {
       node.addEventListener('click', function () {
@@ -127,13 +131,6 @@ window.GroupMeshRemote = (function () {
         materialize(node.getAttribute('data-device'), node.getAttribute('data-materialize'));
       });
     });
-
-    if (state.peerErrors.length) {
-      body.innerHTML += state.peerErrors.map(function (item) {
-        return '<p class="gm-badge gm-badge-warn">' + esc(item.device) + '：' +
-          esc(item.error) + '</p>';
-      }).join('');
-    }
   }
 
   // ── 渲染：目录 ──────────────────────────────────────────────────────────
@@ -318,7 +315,7 @@ window.GroupMeshRemote = (function () {
       var body = el('peers-body');
       if (body) { body.innerHTML = '<p class="gm-empty">正在读取设备…</p>'; }
     }
-    return state.call('list_peers', { refresh: false }).then(function (result) {
+    return state.call('list_peers', { refresh: !!showLoading }).then(function (result) {
       state.peersLoaded = true;
       if (!result || !result.success) {
         state.peers = [];
@@ -739,6 +736,13 @@ window.GroupMeshRemote = (function () {
    * 壳没注入生命周期（例如直接打开本页调试）时，退回 visibilitychange。
    */
   function bindLifecycle() {
+    var lifecycle = window.PluginLifecycle;
+    if (lifecycle && typeof lifecycle.onShow === 'function') {
+      lifecycle.onShow(startViewPolling);
+      if (typeof lifecycle.onHide === 'function') { lifecycle.onHide(stopViewPolling); }
+      if (typeof lifecycle.onDispose === 'function') { lifecycle.onDispose(stopViewPolling); }
+      return;
+    }
     if (typeof window.onShow === 'function' && typeof window.onHide === 'function') {
       window.onShow(startViewPolling);
       window.onHide(stopViewPolling);
@@ -762,6 +766,7 @@ window.GroupMeshRemote = (function () {
     renderPath();
     renderEntries();
     bindLifecycle();
+    if (document && !document.hidden) { startViewPolling(); }
     // 进入即读一次；之后靠 onShow/onHide 控制的轮询
     refreshPeers(false);
   }

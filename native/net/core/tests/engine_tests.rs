@@ -1,4 +1,4 @@
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use base64::prelude::*;
@@ -106,6 +106,10 @@ impl TestNode {
 
     fn loopback_addr(&self) -> SocketAddr {
         SocketAddr::from((Ipv4Addr::new(127, 0, 0, 1), self.local_addr.port()))
+    }
+
+    fn loopback_v6_addr(&self) -> SocketAddr {
+        SocketAddr::from((Ipv6Addr::LOCALHOST, self.local_addr.port()))
     }
 
     async fn apply(&self, config: TunnelConfig) {
@@ -275,6 +279,67 @@ async fn hub_forwards_between_peers_without_direct_endpoints() {
 
     node_a.stop().await;
     node_h.stop().await;
+    node_b.stop().await;
+}
+
+#[tokio::test]
+async fn ipv6_loopback_handshake_and_ipv4_packets() {
+    let (private_a, public_a) = keypair(61);
+    let (private_b, public_b) = keypair(62);
+    let ip_a = Ipv4Addr::new(10, 0, 4, 1);
+    let ip_b = Ipv4Addr::new(10, 0, 4, 2);
+
+    let mut config_a = base_config(&private_a, ip_a);
+    config_a.peers = vec![peer_config("b", &public_b, None, &["10.0.4.2/32"], None)];
+    let mut config_b = base_config(&private_b, ip_b);
+    config_b.peers = vec![peer_config("a", &public_a, None, &["10.0.4.1/32"], None)];
+
+    let mut node_a = TestNode::start(config_a.clone()).await;
+    let mut node_b = TestNode::start(config_b.clone()).await;
+    let addr_a = node_a.loopback_v6_addr();
+    let addr_b = node_b.loopback_v6_addr();
+    assert!(addr_a.is_ipv6());
+    assert!(addr_b.is_ipv6());
+
+    config_a.peers[0].endpoint = Some(addr_b.to_string());
+    config_b.peers[0].endpoint = Some(addr_a.to_string());
+    node_a.apply(config_a).await;
+    node_b.apply(config_b).await;
+
+    let packet = ipv4_packet(ip_a, ip_b, b"hello-over-v6");
+    node_a
+        .packet_io
+        .inject(packet.clone())
+        .expect("inject packet");
+    let received = timeout(WAIT, node_b.packet_io.recv())
+        .await
+        .expect("receive timeout")
+        .expect("packet");
+    assert_eq!(received, packet);
+
+    let reply = ipv4_packet(ip_b, ip_a, b"reply-over-v6");
+    node_b
+        .packet_io
+        .inject(reply.clone())
+        .expect("inject reply");
+    let received = timeout(WAIT, node_a.packet_io.recv())
+        .await
+        .expect("receive timeout")
+        .expect("reply");
+    assert_eq!(received, reply);
+
+    let status_a = node_a.handle.status().await.expect("status a");
+    assert_eq!(
+        status_a.peers[0].endpoint.as_deref(),
+        Some(addr_b.to_string().as_str())
+    );
+    let status_b = node_b.handle.status().await.expect("status b");
+    assert_eq!(
+        status_b.peers[0].endpoint.as_deref(),
+        Some(addr_a.to_string().as_str())
+    );
+
+    node_a.stop().await;
     node_b.stop().await;
 }
 

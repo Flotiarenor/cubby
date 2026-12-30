@@ -21,7 +21,8 @@ use windows_sys::Win32::Security::{
 };
 #[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_APPEND_DATA, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, WRITE_DAC, WRITE_OWNER,
+    DELETE, FILE_APPEND_DATA, FILE_DELETE_CHILD, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA,
+    FILE_WRITE_EA, WRITE_DAC, WRITE_OWNER,
 };
 #[cfg(windows)]
 use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
@@ -38,13 +39,15 @@ const WRITE_ACCESS_MASK: u32 = FILE_WRITE_DATA
     | FILE_APPEND_DATA
     | FILE_WRITE_EA
     | FILE_WRITE_ATTRIBUTES
+    | DELETE
+    | FILE_DELETE_CHILD
     | WRITE_DAC
     | WRITE_OWNER
     | GENERIC_WRITE
     | GENERIC_ALL;
 
 #[cfg(windows)]
-const ROOT_WRITE_ACCESS_MASK: u32 = WRITE_ACCESS_MASK & !FILE_APPEND_DATA;
+const ROOT_WRITE_ACCESS_MASK: u32 = WRITE_ACCESS_MASK & !(FILE_APPEND_DATA | FILE_DELETE_CHILD);
 
 #[cfg(windows)]
 struct LocalFreeGuard(*mut c_void);

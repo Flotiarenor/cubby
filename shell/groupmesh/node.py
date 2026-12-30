@@ -128,6 +128,8 @@ class Node:
     # 外部请求停止：accept 循环每轮检查一次（见 serve() 里为什么用轮询而不是
     # "另一个线程 close 套接字"）。None 表示不检查，一直服务到套接字被关闭。
     stop_requested: Optional[Callable[[], bool]] = None
+    # 合并对端推送的注册表快照；返回被采纳的记录数。
+    registry_merger: Optional[Callable[[Registry], int]] = None
 
     @property
     def device_key(self) -> bytes:
@@ -436,7 +438,13 @@ class Node:
             return {'status': 'ok', 'records': self.registry.snapshot_dicts()}
         if action == 'push':
             incoming = Registry.from_snapshot_dicts(request.get('records'))
-            accepted = self.registry.merge(incoming)
+            if self.registry_merger is not None:
+                try:
+                    accepted = int(self.registry_merger(incoming))
+                except Exception as e:
+                    raise RemoteFailure('save_failed', f'注册表合并失败: {e}') from e
+            else:
+                accepted = self.registry.merge(incoming)
             return {'status': 'ok', 'accepted': accepted, 'total': len(self.registry)}
         raise RemoteFailure('bad_request', f'未知的 registry action: {action!r}')
 
@@ -638,7 +646,8 @@ def serve(host: str, port: int, identity: Identity, roster: Optional[Roster],
           roster_history_loader: Optional[Callable[[], List[Roster]]] = None,
           ready: Optional[Callable[[socket.socket], None]] = None,
           on_error: Optional[Callable[[socket.socket, BaseException], None]] = None,
-          stop_requested: Optional[Callable[[], bool]] = None) -> None:
+          stop_requested: Optional[Callable[[], bool]] = None,
+          registry_merger: Optional[Callable[[Registry], int]] = None) -> None:
     """在一个 TCP 端口上服务任何已加入团体的设备。
 
     单一连接失败只影响那条连接：握手或请求出错即断开，监听循环继续
@@ -659,7 +668,8 @@ def serve(host: str, port: int, identity: Identity, roster: Optional[Roster],
                 registry=registry, roster_loader=roster_loader,
                 roster_saver=roster_saver,
                 roster_history_loader=roster_history_loader,
-                stop_requested=stop_requested)
+                stop_requested=stop_requested,
+                registry_merger=registry_merger)
     family = socket.AF_INET6 if ':' in host else socket.AF_INET
     listener = socket.socket(family, socket.SOCK_STREAM)
     try:

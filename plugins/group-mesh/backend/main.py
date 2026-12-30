@@ -37,22 +37,7 @@ _tun = load_sibling(__file__, 'tun', 'group_mesh')
 
 
 class GroupMeshPlugin(PluginBase):
-    """团体组网插件。
-
-    ## 四种"位置"
-
-    | 位置 | 谁能读 | 性质 |
-    | --- | --- | --- |
-    | `identity/` | 只有本插件 | 私钥与名单，已申报受保护 |
-    | 共享根（可多个） | 团体成员（经协议） | 对外提供的内容 |
-    | `downloads/` | `/file?plugin=group-mesh` | 收下来的远端文件 |
-    | `.cache/` | 不对外 | 目录快照等可重建数据 |
-
-    **为什么共享根要有自己的文件**：`shares.json` 里的 `declaration` 是签名过的
-    协议对象（要发给对端、多一个本机字段签名就变），而路径、容量上限、目录是否
-    还在盘上都是本机事实。混在一坨里会让"位置状态"污染协议对象。因此这里把
-    位置单独存 `share_roots.json`，读回时再与声明合成 `LocalShare`。
-    """
+    """团体组网插件入口。"""
 
     #: 设置项声明是纯数据，放在 const.py（入口只做装配与委派）。
     settings_schema: ClassVar[List[Dict[str, Any]]] = _const.SETTINGS_SCHEMA
@@ -71,14 +56,18 @@ class GroupMeshPlugin(PluginBase):
         self.registry_store = _registry.MeshRegistry(self.storage, shared_lock)
         self.connections = _connections.ConnectionPool(shared_lock)
         self.node = _node.Node(self.storage, self.registry_store, self.connections,
-                               self.pulse, self, _const.DEFAULT_PORT)
+                               self.pulse, self, _const.DEFAULT_PORT,
+                               on_topology_changed=self._on_topology_changed)
         self.discovery = _discovery.Discovery(
             self.storage, self.registry_store, self.connections, self.pulse,
-            self.facts, self.node)
+            self.facts, self.node,
+            on_topology_changed=self._on_topology_changed)
         self.peers = _peers.Peers(self.storage, self.registry_store, self.discovery,
                                   self.node, self.facts, self.pulse, rules)
         self.identity = _group.Group(self.storage, self, rules,
-                                     on_leave=self._on_leave)
+                                     on_leave=self._on_leave,
+                                     on_topology_changed=self._on_topology_changed,
+                                     on_group_ready=self._on_group_ready)
         self.shares = _shares.Shares(
             self.storage, self.node, self, shared_lock, rules,
             global_data_root, lambda: engine_for(self),
@@ -142,15 +131,46 @@ class GroupMeshPlugin(PluginBase):
             'save_settings': self.save_settings,
         }
 
+    @staticmethod
+    def _safe_call(action: Any, *args: Any, **kwargs: Any) -> None:
+        try:
+            action(*args, **kwargs)
+        except Exception:
+            pass
+
+    def _on_topology_changed(self) -> None:
+        self._safe_call(self.tun.sync_if_running)
+
+    def _on_group_ready(self) -> None:
+        self._safe_call(self.node.auto_start, True, True)
+
     def _on_leave(self) -> None:
-        for action in (self.tun.stop, self.connections.close_all,
-                       self.facts.clear_all, self.pulse.clear,
-                       self.registry_store.reload):
+        lock = getattr(self.discovery, '_sync_lock', None)
+        if lock is not None:
+            with lock:
+                self._leave_cleanup()
+        else:
+            self._leave_cleanup()
+
+    def _leave_cleanup(self) -> None:
+        self._safe_call(self.tun.stop)
+        self._safe_call(self.node.stop)
+        self._safe_call(self.connections.close_all)
+        self.node._auto_start_attempted = False
+        self.node._auto_start_error = None
+        if hasattr(self.storage, '_roster_history_store'):
+            self.storage._roster_history_store = None
+        self._safe_call(self.pulse.clear, roster=True, registry=True)
+        identity_dir = self.storage.identity_dir
+        for name in ('roster.json', 'roster-history.json', 'registry.json',
+                     'state.json', 'shares.json', 'share_roots.json'):
             try:
-                action()
-            except Exception:
+                (identity_dir / name).unlink()
+            except OSError:
                 pass
-        self.pulse.last_error = None
+        self._safe_call(self.storage.save_manual_peers, [])
+        self._safe_call(self.facts.clear_all)
+        self._safe_call(self.registry_store.reload)
 
     # ===== 壳按名调用的钩子：名字与签名与迁移前完全一致 =====
 
@@ -161,21 +181,7 @@ class GroupMeshPlugin(PluginBase):
         return self.storage.protected_paths(PluginBase.get_protected_paths(self))
 
     def get_extensions(self) -> List[dict]:
-        """把自己注册成"网络位置"提供方（壳共享目录组件的「网络位置」按钮用它）。
-
-        为什么是扩展而不是依赖：共享目录组件出现在**任意插件**的设置里
-        （image-viewer 的图片文件夹、media-player 的媒体目录…），壳不可能知道
-        group-mesh 这个名字，image-viewer 也不该为"可能有个远端图库"去声明依赖。
-        扩展机制里提供方与宿主互不认识，只认这一条 placement 约定。
-
-        刻意**不写 `host`**：组件会对所有宿主展示，提供方应当对所有宿主可用。
-
-        约定（见 `shell/frontend/public/shell/folder-picker.js`）：
-        * 组件用 `system_get_plugin_extensions(null, 'network-location')` 发现提供方；
-        * 提供方页面渲染在弹窗 iframe 里，选中后 `postMessage` 回填一个**本地目录**
-          （`{type:'cubby:network-location', action:'picked', path, label}`）——
-          路径是本地的是关键：所有消费方的后端都只认本地路径。
-        """
+        """把自己注册成"网络位置"提供方。"""
         return [{
             'placement': 'network-location',
             'id': 'group-mesh',

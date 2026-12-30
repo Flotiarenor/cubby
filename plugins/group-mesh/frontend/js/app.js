@@ -354,7 +354,7 @@
     }
     if (typeof window.confirmDialog === 'function') {
       return Promise.resolve(window.confirmDialog(
-        '退出当前团体将清除本机名单与连接缓存（保留本机身份），确认退出？'
+        '退出当前团体将清除本机名单、连接缓存与本团共享挂载（保留本机身份），确认退出？'
       )).then(function (ok) {
         if (!ok) { return null; }
         return proceed();
@@ -429,6 +429,7 @@
       return;
     }
 
+    var inRoster = !!roster.role;
     var rows = roster.members.map(function (m, index) {
       return '<tr style="--obx-i:' + index + '"><td>' + escapeHtml(m.name) +
         '</td><td><code>' + escapeHtml(m.principal_id) +
@@ -443,9 +444,15 @@
         escapeHtml(stale.expired_days) + ' 天</span> 仅提示，不阻断通信</p>';
     }
 
-    // 名单过期只是提示（软件不做版本强制），因此顶边用 warn 而不是 error
-    cardOf('roster-body', stale.expired ? 'gm-card-warn' : 'gm-card-ok');
-    body.innerHTML =
+    // 名单过期只是提示（软件不做版本强制），因此顶边用 warn 而不是 error；
+    // 本机尚未被群主登记时也不能显示绿色成功态。
+    cardOf('roster-body', (!inRoster || stale.expired) ? 'gm-card-warn' : 'gm-card-ok');
+    var rosterWarn = inRoster ? '' :
+      '<div class="gm-banner gm-banner-warn" style="margin-bottom: 12px;">' +
+      '<strong>本机尚未被群主登记</strong>' +
+      '<p>已导入团体名单，但本机尚未被群主登记。请把「本机身份」里的设备名片发给群主添加，' +
+      '再点下方「导入新版邀请串」完成入团。</p></div>';
+    body.innerHTML = rosterWarn +
       '<dl class="gm-kv">' +
       '<dt>团体</dt><dd>' + escapeHtml(roster.group) + '</dd>' +
       '<dt>名单版本</dt><dd>v' + escapeHtml(roster.version) + '</dd>' +
@@ -457,16 +464,20 @@
       '<th>虚拟 IP</th></tr></thead>' +
       '<tbody>' + rows + '</tbody></table>';
 
-    var buttons = [
-      button('显示邀请串', function () {
+    var buttons = [];
+    if (inRoster) {
+      buttons.push(button('显示邀请串', function () {
         call('get_invite').then(function (res) {
           if (!res || !res.success) { toast((res && res.error) || '读取失败', true); return; }
           showInvite('邀请串（名单 v' + res.version + '）', res.invite);
         }).catch(showError);
-      }),
-      button('刷新', refresh, true)
-    ];
-    if (roster.role === 'owner' || roster.role === 'admin') {
+      }));
+      buttons.push(button('更新邀请串', function () { openModal('join-box'); }, true));
+    } else {
+      buttons.push(button('导入新版邀请串', function () { openModal('join-box'); }));
+    }
+    buttons.push(button('刷新', refresh, true));
+    if (inRoster && (roster.role === 'owner' || roster.role === 'admin')) {
       buttons.push(button('添加成员', function () { openModal('member-box'); }, true));
     }
     var leaveButton = button('退出团体', leaveGroup, true);
@@ -725,6 +736,9 @@
       if (window.GroupMeshRemote && typeof window.GroupMeshRemote.refreshPeers === 'function') {
         window.GroupMeshRemote.refreshPeers();
       }
+      if (window.GroupMeshRemote && typeof window.GroupMeshRemote.refreshMyEndpoint === 'function') {
+        window.GroupMeshRemote.refreshMyEndpoint();
+      }
       return status;
     }).catch(function (err) {
       state.statusText = '读取状态失败';
@@ -814,12 +828,16 @@
         closeModal('join-box');
         el('join-text').value = '';
         if (replaceBox) { replaceBox.checked = false; }
-        if (res.updated) {
+        if (res.in_roster === false) {
+          toast('已导入团体名单，等待群主登记本机', true);
+        } else if (res.updated) {
           toast('名单已从 v' + res.previous_version + ' 更新到 v' + res.version);
         } else {
           toast('已加入团体 ' + res.group + '（名单 v' + res.version + '）');
         }
-        if (res.warning) { toast(res.warning, true); }
+        if (res.in_roster !== false && res.warning) {
+          toast(res.warning, true);
+        }
         refresh();
       }).catch(showError);
     });

@@ -81,11 +81,30 @@ def decode_device_card(text: str) -> Dict[str, str]:
 
 class Group:
     def __init__(self, storage: Any, settings: SettingsPort, rules: Any,
-                 on_leave: Any = None) -> None:
+                 on_leave: Any = None, on_topology_changed: Any = None,
+                 on_group_ready: Any = None) -> None:
         self._storage = storage
         self._settings = settings
         self._rules = rules
         self._on_leave = on_leave
+        self._on_topology_changed = on_topology_changed
+        self._on_group_ready = on_group_ready
+
+    def _notify_group_ready(self) -> None:
+        callback = self._on_group_ready
+        if callable(callback):
+            try:
+                callback()
+            except Exception as e:
+                log.warning(f'[group-mesh] 入团后回调失败: {e}')
+
+    def _notify_topology_changed(self) -> None:
+        callback = self._on_topology_changed
+        if callable(callback):
+            try:
+                callback()
+            except Exception as e:
+                log.warning(f'[group-mesh] 拓扑变更回调失败: {e}')
 
     # ── 身份与团体 ────────────────────────────────────────────────────────
     #
@@ -133,6 +152,7 @@ class Group:
         # 少了那一步，本机就"不认得"自己签发过的旧版本，落后多版的设备会被准入
         # 判定挡住（见 roster_history.py）。
         self._storage.save_roster(roster)
+        self._notify_group_ready()
         return {'success': True, 'group': roster.group, 'version': roster.version,
                 'invite': self.invite_string(roster)}
 
@@ -196,6 +216,8 @@ class Group:
         self._storage.save_roster(roster)
         identity = self._storage.load_identity()
         entry = roster.entry_of(identity.principal.public_key)
+        self._notify_topology_changed()
+        self._notify_group_ready()
         return {'success': True,
                 'updated': previous_version is not None,
                 'previous_version': previous_version,
@@ -221,38 +243,24 @@ class Group:
                 'group': roster.group, 'version': roster.version}
 
     def leave_group(self) -> Dict[str, Any]:
-        """退出当前团体：保留本机身份，清理名单/历史/注册表、手工对端与运行态。"""
+        """退出当前团体：保留本机身份，清理名单/历史/注册表与共享声明。"""
+        if callable(self._on_leave):
+            try:
+                self._on_leave()
+            except Exception as e:
+                log.warning(f'[group-mesh] 退出团体回调失败（继续清理）: {e}')
         identity_dir = self._storage.identity_dir
-        for name in ('roster.json', 'roster-history.json', 'registry.json'):
+        for name in ('roster.json', 'roster-history.json', 'registry.json',
+                     'state.json', 'shares.json', 'share_roots.json'):
             try:
                 (identity_dir / name).unlink()
             except FileNotFoundError:
                 pass
             except OSError as e:
                 log.warning(f'[group-mesh] 删除 {name} 失败: {e}')
-        save_peers = getattr(self._storage, 'save_manual_peers', None)
-        if callable(save_peers):
-            try:
-                save_peers([])
-            except Exception as e:
-                log.warning(f'[group-mesh] 清理手工对端列表失败: {e}')
         if hasattr(self._storage, '_roster_history_store'):
             try:
                 self._storage._roster_history_store = None
-            except Exception:
-                pass
-        if callable(self._on_leave):
-            try:
-                self._on_leave()
-            except Exception as e:
-                log.warning(f'[group-mesh] 退出团体回调失败（继续清理）: {e}')
-        registry_store = getattr(self._settings, 'registry_store', None)
-        if registry_store is not None:
-            try:
-                if hasattr(registry_store, 'registry'):
-                    registry_store.registry = None
-                if hasattr(registry_store, 'published_seq'):
-                    registry_store.published_seq = None
             except Exception:
                 pass
         return {'success': True, 'left': True}
@@ -365,6 +373,7 @@ class Group:
         # 走 `Storage.save_roster` 而不是直接写文件：它同时把新名单并入历史，
         # 本机才"认得"自己签发过的每一版（落后多版的设备靠它通过准入判定）
         self._storage.save_roster(candidate)
+        self._notify_topology_changed()
         return {'success': True, 'action': action, 'version': candidate.version,
                 'invite': self.invite_string(candidate),
                 'virtual_ip': assigned_vip}
