@@ -10,15 +10,20 @@ import unittest
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from unittest import mock
 
 from shell.backend.plugin_utils import load_sibling
 from shell.groupmesh import crypto_prims as cp
 from shell.groupmesh import identity as identity_mod
 from shell.groupmesh.identity import Device, Identity, Principal
 from shell.groupmesh.records import RecordError, encode_fields
-from shell.groupmesh.registry import Registry, new_registration
+from shell.groupmesh.registry import Registration, Registry, new_registration
 from shell.groupmesh.roster import Roster, RosterEntry, next_roster
-from shell.groupmesh.tun_config import assign_next_vip, build_tun_config
+from shell.groupmesh.tun_config import (
+    assign_next_vip,
+    build_tun_config,
+    discover_hubs,
+)
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1] / 'plugins' / 'group-mesh'
 NET_CLIENT_PATH = PLUGIN_DIR / 'backend' / 'net_client.py'
@@ -96,6 +101,71 @@ class WgKeyDerivationTest(unittest.TestCase):
                              cp.wg_keypair_from_sign_seed(loaded.device.private_key)[1])
             self.assertEqual(identity_mod.short_id(loaded.device.public_key),
                              loaded.device.id)
+
+
+class RegistrationCompatTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.private, self.public = cp.generate_sign_keypair()
+
+    def test_old_registration_fields_bytes_and_signature_unchanged(self):
+        record = new_registration(
+            self.public, self.private, 1, [('::1', 19443)], ['docs'], ts=1000)
+        self.assertFalse(record.tun_hub)
+        self.assertEqual(record.wg_public, '')
+        expected = {
+            'device': cp.b64(self.public),
+            'seq': 1,
+            'endpoints': [['::1', 19443]],
+            'shares': ['docs'],
+            'ts': 1000,
+        }
+        self.assertEqual(record._to_fields(), expected)
+        self.assertEqual(record.signature,
+                         cp.sign(self.private, encode_fields(expected)))
+        self.assertTrue(record.verify_signature())
+        serialized = record.to_dict()
+        self.assertNotIn('tun_hub', serialized)
+        self.assertNotIn('wg_public', serialized)
+        loaded = Registration.from_dict(serialized)
+        self.assertFalse(loaded.tun_hub)
+        self.assertEqual(loaded.wg_public, '')
+        self.assertTrue(loaded.verify_signature())
+
+    def test_new_fields_serialize_round_trip_and_verify(self):
+        wg_public = cp.b64(b'\x22' * 32)
+        record = new_registration(
+            self.public, self.private, 1, [('192.168.1.2', 19443)], [],
+            ts=1000, tun_hub=True, wg_public=wg_public)
+        serialized = record.to_dict()
+        self.assertIs(serialized['tun_hub'], True)
+        self.assertEqual(serialized['wg_public'], wg_public)
+        self.assertTrue(record.verify_signature())
+        loaded = Registration.from_dict(serialized)
+        self.assertTrue(loaded.tun_hub)
+        self.assertEqual(loaded.wg_public, wg_public)
+        self.assertTrue(loaded.verify_signature())
+
+        only_wg = new_registration(
+            self.public, self.private, 2, [('192.168.1.2', 19443)], [],
+            ts=1000, wg_public=wg_public)
+        self.assertNotIn('tun_hub', only_wg.to_dict())
+        self.assertEqual(only_wg.to_dict()['wg_public'], wg_public)
+        self.assertTrue(only_wg.verify_signature())
+
+    def test_invalid_new_field_types_are_rejected(self):
+        record = new_registration(
+            self.public, self.private, 1, [('::1', 19443)], [], ts=1000)
+        bad_hub = record.to_dict()
+        bad_hub['tun_hub'] = 'yes'
+        with self.assertRaises(RecordError):
+            Registration.from_dict(bad_hub)
+        bad_wg = record.to_dict()
+        bad_wg['wg_public'] = 123
+        with self.assertRaises(RecordError):
+            Registration.from_dict(bad_wg)
+        with self.assertRaises(RecordError):
+            new_registration(self.public, self.private, 2,
+                             [('::1', 19443)], [], ts=1000, tun_hub='yes')
 
 
 class RosterCompatibilityTest(unittest.TestCase):
@@ -372,6 +442,75 @@ class TunConfigTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             assign_next_vip(tiny, '10.200.0.0/30')
 
+    def test_auto_hub_role_configures_all_peers_and_enables_forward(self):
+        config = build_tun_config(
+            self.hub, self.roster, self.registry,
+            mode='auto', local_role='hub')
+        self.assertTrue(config['enable_forward'])
+        peers = self._peers_by_id(config)
+        self.assertEqual(set(peers), {self.spoke.device.id, self.third.device.id})
+        self.assertEqual(peers[self.spoke.device.id]['allowed_ips'],
+                         ['10.144.200.2/32'])
+        self.assertEqual(peers[self.spoke.device.id]['endpoint'],
+                         '192.168.1.20:51820')
+        self.assertEqual(peers[self.third.device.id]['allowed_ips'],
+                         ['10.144.200.3/32'])
+
+    def test_auto_dynamic_uses_discovered_hub_and_registry_wg_fallback(self):
+        hub_key_b64 = cp.b64(self.hub.device.public_key)
+        hub_entry_no_wg = RosterEntry(
+            name='hub',
+            principal_key=self.hub.principal.public_key,
+            device_keys=[self.hub.device.public_key],
+            device_vips={hub_key_b64: '10.144.200.1'},
+        )
+        roster = self._roster(
+            [hub_entry_no_wg, self.spoke_entry, self.third_entry])
+        registry = Registry()
+        self.assertTrue(registry.add(new_registration(
+            self.hub.device.public_key, self.hub.device.private_key, 1,
+            [('2001:db8::10', 19443)], [], ts=1000,
+            tun_hub=True, wg_public=cp.b64(self.hub.device.wg_public))))
+        self.assertTrue(registry.add(new_registration(
+            self.third.device.public_key, self.third.device.private_key, 1,
+            [('192.168.1.30', 19443)], [], ts=1000)))
+
+        config = build_tun_config(
+            self.spoke, roster, registry, mode='auto',
+            local_role='dynamic', wg_port=51999)
+        self.assertFalse(config['enable_forward'])
+        self.assertEqual(len(config['peers']), 1)
+        peer = config['peers'][0]
+        self.assertEqual(peer['device_id'], self.hub.device.id)
+        self.assertEqual(peer['public_key'],
+                         cp.b64(self.hub.device.wg_public))
+        self.assertEqual(peer['allowed_ips'], ['10.144.200.0/24'])
+        self.assertEqual(peer['endpoint'], '[2001:db8::10]:51999')
+
+        hubs = discover_hubs(roster, registry)
+        self.assertEqual(len(hubs), 1)
+        self.assertEqual(hubs[0]['device_id'], self.hub.device.id)
+        self.assertEqual(hubs[0]['name'], 'hub')
+        self.assertEqual(hubs[0]['virtual_ip'], '10.144.200.1')
+        self.assertEqual(hubs[0]['endpoint'], '[2001:db8::10]:51820')
+        self.assertEqual(hubs[0]['pubkey'], cp.b64(self.hub.device.public_key))
+        self.assertEqual(discover_hubs(
+            roster, registry, exclude_device_key=self.hub.device.public_key), [])
+
+    def test_auto_dynamic_without_hub_falls_back_to_direct_endpoints(self):
+        registry = Registry()
+        self.assertTrue(registry.add(new_registration(
+            self.hub.device.public_key, self.hub.device.private_key, 1,
+            [('2001:db8::10', 19443)], [], ts=1000)))
+        config = build_tun_config(
+            self.spoke, self.roster, registry,
+            mode='auto', local_role='dynamic')
+        self.assertFalse(config['enable_forward'])
+        peers = self._peers_by_id(config)
+        self.assertEqual(set(peers), {self.hub.device.id})
+        self.assertEqual(peers[self.hub.device.id]['allowed_ips'],
+                         ['10.144.200.1/32'])
+
 
 class _MockDaemon:
     def __init__(self) -> None:
@@ -628,6 +767,28 @@ class _FakeTunClient:
         return {'running': False}
 
 
+class _FakeSettings:
+    def __init__(self, values: Optional[Dict[str, Any]] = None) -> None:
+        self.values = dict(values or {})
+        self.saved: List[Dict[str, Any]] = []
+
+    def setting(self, key: str, default: Any = None) -> Any:
+        return self.values.get(key, default)
+
+    def save_settings(self, settings: Dict[str, Any]) -> Dict[str, Any]:
+        self.saved.append(dict(settings))
+        self.values.update(settings)
+        return {'success': True}
+
+
+class _FakeNode:
+    def __init__(self) -> None:
+        self.republished = 0
+
+    def republish(self) -> None:
+        self.republished += 1
+
+
 class TunManagerTest(unittest.TestCase):
     def setUp(self) -> None:
         self.hub = self._identity('hub', 'hub-pc')
@@ -701,6 +862,7 @@ class TunManagerTest(unittest.TestCase):
         self.assertEqual(status['local'], {
             'device_id': None, 'wg_public': None,
             'virtual_ip': None, 'in_roster': False,
+            'role': 'dynamic', 'can_assign_vip': False,
         })
 
     def test_start_builds_and_applies_state_without_echoing_secrets(self):
@@ -830,6 +992,24 @@ class TunManagerTest(unittest.TestCase):
         self.assertFalse(failed['synced'])
         self.assertEqual(failed['code'], 'tun_error')
 
+    def test_set_role_persists_republishes_and_hot_syncs(self):
+        settings = _FakeSettings({'tun_role': 'dynamic'})
+        node = _FakeNode()
+        self.client.running = True
+        manager = TunManager(
+            self.storage, self.registry, settings, _Rules(),
+            client_factory=lambda: self.client, node=node)
+        result = manager.set_role({'role': 'hub'})
+        self.assertTrue(result['success'], result)
+        self.assertEqual(result['role'], 'hub')
+        self.assertEqual(settings.saved, [{'tun_role': 'hub'}])
+        self.assertEqual(node.republished, 1)
+        self.assertEqual(result['status']['local']['role'], 'hub')
+        self.assertFalse(result['status']['local']['can_assign_vip'])
+        self.assertTrue(self.client.applied)
+        self.assertTrue(self.client.applied[-1]['enable_forward'])
+        self.assertTrue(result['sync']['success'])
+
 
 class PluginTunIntegrationTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -847,7 +1027,8 @@ class PluginTunIntegrationTest(unittest.TestCase):
 
     def test_plugin_exposes_tun_api_and_delegates_to_manager(self):
         initial_api = self.plugin.register_api()
-        for name in ('get_tun_status', 'start_tun', 'stop_tun'):
+        for name in ('get_tun_status', 'start_tun', 'stop_tun',
+                     'install_tun_service', 'uninstall_tun_service'):
             self.assertIn(name, initial_api)
             self.assertTrue(callable(initial_api[name]))
         self.assertTrue(callable(getattr(self.plugin.tun, 'get_status', None)))
@@ -869,9 +1050,16 @@ class PluginTunIntegrationTest(unittest.TestCase):
         self.plugin.storage.save_roster(roster)
 
         client = _FakeTunClient()
+        service_calls: List[tuple[Path, List[str]]] = []
+
+        def service_runner(binary: Path, args: List[str]) -> int:
+            service_calls.append((binary, list(args)))
+            return 42
+
         self.plugin.tun = TunManager(
             self.plugin.storage, self.plugin.registry_store,
-            self.plugin, _Rules(), client_factory=lambda: client)
+            self.plugin, _Rules(), client_factory=lambda: client,
+            service_runner=service_runner)
         api = self.plugin.register_api()
 
         status = api['get_tun_status']()
@@ -890,6 +1078,349 @@ class PluginTunIntegrationTest(unittest.TestCase):
         self.assertEqual(stopped, {
             'success': True, 'running': False, 'available': True,
         })
+
+        fake_binary = Path(r'C:\Program Files\Cubby\net\cubby-netd.exe')
+        with mock.patch.object(tun_mod.os, 'name', 'nt'), \
+             mock.patch.object(tun_mod, 'find_netd_binary',
+                               return_value=fake_binary), \
+             mock.patch.object(tun_mod, 'find_wintun_dll',
+                               return_value=None):
+            installed = api['install_tun_service']({
+                'poll_timeout': 0.2, 'poll_interval': 0.01,
+            })
+            uninstalled = api['uninstall_tun_service']()
+        self.assertTrue(installed['success'], installed)
+        self.assertTrue(uninstalled['success'], uninstalled)
+        self.assertEqual([args for _binary, args in service_calls], [
+            ['--install-service'], ['--uninstall-service'],
+        ])
+
+
+class TunServiceTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.client = _FakeTunClient()
+        self.calls: List[tuple[Path, List[str]]] = []
+        self.fake_binary = Path(r'C:\Program Files\Cubby\net\cubby-netd.exe')
+        self.fake_dll = Path(r'C:\Program Files\Cubby\net\wintun.dll')
+
+    def _manager(self, runner):
+        return TunManager(
+            _FakeStorage(None, None), _FakeRegistry(), object(), _Rules(),
+            client_factory=lambda: self.client, service_runner=runner)
+
+    def test_get_status_reports_service_capability(self):
+        manager = self._manager(lambda binary, args: 42)
+        with mock.patch.object(tun_mod, 'find_netd_binary',
+                               return_value=self.fake_binary), \
+             mock.patch.object(tun_mod.os, 'name', 'nt'):
+            found = manager.get_status()
+        self.assertEqual(found['service'], {
+            'binary_found': True, 'can_install': True,
+        })
+        with mock.patch.object(tun_mod, 'find_netd_binary',
+                               return_value=None):
+            missing = manager.get_status()
+        self.assertEqual(missing['service'], {
+            'binary_found': False, 'can_install': False,
+        })
+
+    def test_install_service_launches_with_wintun_and_waits_for_ready(self):
+        def runner(binary: Path, args: List[str]) -> int:
+            self.calls.append((binary, list(args)))
+            self.client.available = True
+            return 42
+
+        manager = self._manager(runner)
+        with mock.patch.object(tun_mod.os, 'name', 'nt'), \
+             mock.patch.object(tun_mod, 'find_netd_binary',
+                               return_value=self.fake_binary), \
+             mock.patch.object(tun_mod, 'find_wintun_dll',
+                               return_value=self.fake_dll):
+            result = manager.install_service(
+                poll_timeout=0.5, poll_interval=0.01)
+        self.assertTrue(result['success'], result)
+        self.assertEqual(self.calls, [(
+            self.fake_binary,
+            ['--install-service', '--wintun', str(self.fake_dll)],
+        )])
+        self.assertEqual(result['status']['service'], {
+            'binary_found': True, 'can_install': True,
+        })
+
+    def test_install_service_reports_cancelled_uac(self):
+        def runner(binary: Path, args: List[str]) -> int:
+            self.calls.append((binary, list(args)))
+            return 5
+
+        manager = self._manager(runner)
+        with mock.patch.object(tun_mod.os, 'name', 'nt'), \
+             mock.patch.object(tun_mod, 'find_netd_binary',
+                               return_value=self.fake_binary), \
+             mock.patch.object(tun_mod, 'find_wintun_dll',
+                               return_value=None):
+            result = manager.install_service(
+                poll_timeout=0.2, poll_interval=0.01)
+        self.assertFalse(result['success'])
+        self.assertEqual(result['code'], 'cancelled')
+        self.assertTrue(result['error'])
+        self.assertEqual(len(self.calls), 1)
+
+    def test_install_service_not_found_when_binary_missing(self):
+        manager = self._manager(lambda binary, args: 42)
+        with mock.patch.object(tun_mod.os, 'name', 'nt'), \
+             mock.patch.object(tun_mod, 'find_netd_binary',
+                               return_value=None):
+            result = manager.install_service()
+        self.assertEqual(result, {
+            'success': False, 'code': 'not_found',
+            'error': '未找到 cubby-netd.exe，请先构建或重新安装 Cubby',
+        })
+
+    def test_install_service_times_out_and_uninstall_launches(self):
+        def runner(binary: Path, args: List[str]) -> int:
+            self.calls.append((binary, list(args)))
+            return 42
+
+        manager = self._manager(runner)
+        self.client.available = False
+        with mock.patch.object(tun_mod.os, 'name', 'nt'), \
+             mock.patch.object(tun_mod, 'find_netd_binary',
+                               return_value=self.fake_binary), \
+             mock.patch.object(tun_mod, 'find_wintun_dll',
+                               return_value=None):
+            timed_out = manager.install_service(
+                {'poll_timeout': 0.03, 'poll_interval': 0.01})
+            uninstalled = manager.uninstall_service()
+        self.assertFalse(timed_out['success'])
+        self.assertEqual(timed_out['code'], 'timeout')
+        self.assertIn('status', timed_out)
+        self.assertTrue(uninstalled['success'])
+        self.assertEqual([args for _binary, args in self.calls], [
+            ['--install-service'], ['--uninstall-service'],
+        ])
+
+
+class PluginGroupTunnelFieldsTest(unittest.TestCase):
+    def _plugin(self, label: str):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        module = load_sibling(str(PLUGIN_DIR / 'backend' / 'main.py'),
+                              'main', 'group-mesh')
+        manifest = json.loads(
+            (PLUGIN_DIR / 'manifest.json').read_text(encoding='utf-8'))
+        config = {'directories': {
+            'data_root': str(Path(tmp.name) / f'data-{label}'),
+        }}
+        plugin = module.GroupMeshPlugin(manifest, config)
+        self.addCleanup(plugin.on_unload)
+        return plugin
+
+    def test_create_group_assigns_local_vip_and_wg_public(self):
+        plugin = self._plugin('owner')
+        self.assertTrue(
+            plugin.identity.init_identity({'name': 'owner'})['success'])
+        identity = plugin.storage.load_identity()
+        keys = plugin.identity.get_device_keys()
+        self.assertTrue(keys['success'])
+        self.assertEqual(keys['principal'],
+                         cp.b64(identity.principal.public_key))
+        self.assertEqual(keys['device'], cp.b64(identity.device.public_key))
+        self.assertEqual(keys['wg_public'],
+                         cp.b64(identity.device.wg_public))
+        self.assertEqual(keys['name'], 'owner')
+
+        created = plugin.identity.create_group({'group': 'demo'})
+        self.assertTrue(created['success'], created)
+        roster = plugin.storage.load_roster()
+        dev_b64 = cp.b64(identity.device.public_key)
+        entry = roster.members[0]
+        self.assertEqual(entry.device_vips[dev_b64], '10.144.200.1')
+        self.assertEqual(entry.device_wg_keys[dev_b64],
+                         cp.b64(identity.device.wg_public))
+        self.assertTrue(roster.verify_signature())
+
+    def test_add_member_assigns_unique_vips_and_preserves_existing(self):
+        owner = self._plugin('owner')
+        first = self._plugin('first')
+        second = self._plugin('second')
+        self.assertTrue(owner.identity.init_identity({'name': 'owner'})['success'])
+        self.assertTrue(first.identity.init_identity({'name': 'first'})['success'])
+        self.assertTrue(second.identity.init_identity({'name': 'second'})['success'])
+        self.assertTrue(
+            owner.identity.create_group({'group': 'demo'})['success'])
+
+        owner_identity = owner.storage.load_identity()
+        owner_key_b64 = cp.b64(owner_identity.device.public_key)
+        first_identity = first.storage.load_identity()
+        first_keys = first.identity.get_device_keys()
+        first_added = owner.identity.add_member({
+            'principal': first_keys['principal'],
+            'device': first_keys['device'],
+            'wg_public': first_keys['wg_public'],
+            'name': 'first',
+        })
+        self.assertTrue(first_added['success'], first_added)
+        self.assertEqual(first_added['version'], 2)
+
+        second_identity = second.storage.load_identity()
+        second_keys = second.identity.get_device_keys()
+        second_added = owner.identity.add_member({
+            'principal': second_keys['principal'],
+            'device': second_keys['device'],
+            'name': 'second',
+        })
+        self.assertTrue(second_added['success'], second_added)
+        self.assertEqual(second_added['version'], 3)
+
+        roster = owner.storage.load_roster()
+        self.assertTrue(roster.verify_signature())
+        entries = {m.name: m for m in roster.members}
+        first_dev_b64 = cp.b64(first_identity.device.public_key)
+        second_dev_b64 = cp.b64(second_identity.device.public_key)
+        self.assertEqual(entries['owner'].device_vips[owner_key_b64],
+                         '10.144.200.1')
+        self.assertEqual(entries['first'].device_vips[first_dev_b64],
+                         '10.144.200.2')
+        self.assertEqual(entries['first'].device_wg_keys[first_dev_b64],
+                         first_keys['wg_public'])
+        self.assertEqual(entries['second'].device_vips[second_dev_b64],
+                         '10.144.200.3')
+        self.assertNotIn(second_dev_b64, entries['second'].device_wg_keys)
+
+        extra_device = Device.create('first-extra',
+                                     first_identity.principal)
+        extra_dev_b64 = cp.b64(extra_device.public_key)
+        extra_wg = cp.b64(extra_device.wg_public)
+        extra_added = owner.identity.add_member({
+            'principal': first_keys['principal'],
+            'device': extra_dev_b64,
+            'wg_public': extra_wg,
+            'name': 'first',
+        })
+        self.assertTrue(extra_added['success'], extra_added)
+        roster2 = owner.storage.load_roster()
+        updated_first = next(m for m in roster2.members if m.name == 'first')
+        self.assertEqual(updated_first.device_vips[first_dev_b64],
+                         '10.144.200.2')
+        self.assertEqual(updated_first.device_vips[extra_dev_b64],
+                         '10.144.200.4')
+        self.assertEqual(updated_first.device_wg_keys[extra_dev_b64],
+                         extra_wg)
+        self.assertTrue(roster2.verify_signature())
+
+    def test_get_status_exposes_devices_detail_with_virtual_ip(self):
+        owner = self._plugin('owner')
+        member = self._plugin('member')
+        self.assertTrue(owner.identity.init_identity({'name': 'owner'})['success'])
+        self.assertTrue(member.identity.init_identity({'name': 'member'})['success'])
+        self.assertTrue(
+            owner.identity.create_group({'group': 'demo'})['success'])
+        keys = member.identity.get_device_keys()
+        added = owner.identity.add_member({
+            'principal': keys['principal'],
+            'device': keys['device'],
+            'wg_public': keys['wg_public'],
+            'name': 'member',
+        })
+        self.assertTrue(added['success'], added)
+
+        status = owner.report.get_status()
+        members = {m['name']: m for m in status['roster']['members']}
+        owner_identity = owner.storage.load_identity()
+        owner_member = members['owner']
+        self.assertEqual(owner_member['principal_id'],
+                         owner_identity.principal.id)
+        self.assertEqual(owner_member['device_count'], 1)
+        self.assertEqual(owner_member['virtual_ips'], ['10.144.200.1'])
+        owner_short = owner_identity.device.public_key[:8].hex()
+        owner_pub_b64 = cp.b64(owner_identity.device.public_key)
+        self.assertEqual(owner_member['device_vips'],
+                         {owner_short: '10.144.200.1'})
+        self.assertEqual(owner_member['devices_detail'], [{
+            'id': owner_short,
+            'pubkey': owner_pub_b64,
+            'virtual_ip': '10.144.200.1',
+            'wg_public': cp.b64(owner_identity.device.wg_public),
+        }])
+
+        member_member = members['member']
+        self.assertEqual(member_member['virtual_ips'], ['10.144.200.2'])
+        member_detail = member_member['devices_detail'][0]
+        self.assertEqual(member_detail['id'],
+                         member.storage.load_identity().device.public_key[:8].hex())
+        self.assertEqual(member_detail['pubkey'], keys['device'])
+        self.assertEqual(member_detail['virtual_ip'], '10.144.200.2')
+        self.assertEqual(member_detail['wg_public'], keys['wg_public'])
+
+    def test_owner_start_repairs_legacy_roster_without_vip(self):
+        owner = self._plugin('owner')
+        self.assertTrue(owner.identity.init_identity({'name': 'owner'})['success'])
+        self.assertTrue(
+            owner.identity.create_group({'group': 'demo'})['success'])
+        identity = owner.storage.load_identity()
+        legacy = owner.storage.load_roster()
+        entry = legacy.members[0]
+        entry.device_vips.clear()
+        entry.device_wg_keys.clear()
+        legacy.sign(identity.principal.private_key)
+        owner.storage.save_roster(legacy)
+        legacy_version = legacy.version
+
+        client = _FakeTunClient()
+        manager = TunManager(
+            owner.storage, owner.registry_store, owner, _Rules(),
+            client_factory=lambda: client)
+        result = manager.start()
+        self.assertTrue(result['success'], result)
+        self.assertEqual(len(client.applied), 1)
+        updated = owner.storage.load_roster()
+        self.assertEqual(updated.version, legacy_version + 1)
+        dev_b64 = cp.b64(identity.device.public_key)
+        updated_entry = updated.members[0]
+        self.assertEqual(updated_entry.device_vips[dev_b64], '10.144.200.1')
+        self.assertEqual(updated_entry.device_wg_keys[dev_b64],
+                         cp.b64(identity.device.wg_public))
+        self.assertTrue(updated.verify_signature())
+
+    def test_member_start_without_vip_returns_friendly_error(self):
+        owner = self._plugin('owner')
+        member = self._plugin('member')
+        self.assertTrue(owner.identity.init_identity({'name': 'owner'})['success'])
+        self.assertTrue(member.identity.init_identity({'name': 'member'})['success'])
+        self.assertTrue(
+            owner.identity.create_group({'group': 'demo'})['success'])
+        keys = member.identity.get_device_keys()
+        added = owner.identity.add_member({
+            'principal': keys['principal'],
+            'device': keys['device'],
+            'wg_public': keys['wg_public'],
+            'name': 'member',
+        })
+        self.assertTrue(added['success'], added)
+
+        owner_identity = owner.storage.load_identity()
+        roster = owner.storage.load_roster()
+        member_entry = next(m for m in roster.members if m.name == 'member')
+        member_b64 = cp.b64(member.storage.load_identity().device.public_key)
+        member_entry.device_vips.pop(member_b64, None)
+        member_entry.device_wg_keys.pop(member_b64, None)
+        roster.sign(owner_identity.principal.private_key)
+        owner.storage.save_roster(roster)
+        invite = owner.identity.get_invite()['invite']
+        joined = member.identity.join_group({'invite': invite})
+        self.assertTrue(joined['success'], joined)
+        self.assertTrue(joined['in_roster'])
+
+        client = _FakeTunClient()
+        manager = TunManager(
+            member.storage, member.registry_store, member, _Rules(),
+            client_factory=lambda: client)
+        result = manager.start()
+        self.assertFalse(result['success'])
+        self.assertEqual(result['code'], 'bad_request')
+        self.assertIn('团体名单尚未给本机分配虚拟 IP', result['error'])
+        self.assertIn('请群主开启一次虚拟局域网', result['error'])
+        self.assertEqual(client.applied, [])
 
 
 if __name__ == '__main__':

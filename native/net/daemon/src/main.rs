@@ -1,203 +1,23 @@
-use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use async_trait::async_trait;
-use cubby_net_core::config::TunnelConfig;
-use cubby_net_core::engine::{EngineError, EngineHandle, NullPacketIo, PacketIo, TunnelEngine};
-use cubby_net_core::ipc::{ErrorCode, IpcError, TunnelController};
+use cubby_net_core::ipc::TunnelController;
 use cubby_netd::acl_win;
+use cubby_netd::controller::DaemonController;
 use cubby_netd::ipc_server;
-use cubby_netd::tun_io::TunPacketIo;
-use serde_json::Value;
-use tokio::sync::Mutex;
-use tokio::task::JoinHandle;
+use cubby_netd::service_win;
 
 struct Cli {
     version: bool,
     no_tun: bool,
     ipc_path: PathBuf,
     check_acl: Option<PathBuf>,
-}
-
-struct InterfaceParams {
-    interface_name: String,
-    virtual_ip: Ipv4Addr,
-    prefix_len: u8,
-    mtu: u16,
-    listen_port: u16,
-}
-
-struct RunningEngine {
-    handle: EngineHandle,
-    join: JoinHandle<()>,
-    configured_listen_port: u16,
-    params: InterfaceParams,
-}
-
-impl RunningEngine {
-    fn matches_interface(&self, config: &TunnelConfig) -> bool {
-        self.params.interface_name == config.interface_name
-            && self.params.virtual_ip == config.virtual_ip
-            && self.params.prefix_len == config.prefix_len
-            && self.params.mtu == config.mtu
-            && listen_port_matches(
-                config.listen_port,
-                self.configured_listen_port,
-                self.params.listen_port,
-            )
-    }
-}
-
-struct DaemonState {
-    engine: Option<RunningEngine>,
-}
-
-struct DaemonController {
-    state: Mutex<DaemonState>,
-    no_tun: bool,
-}
-
-impl DaemonController {
-    fn new(no_tun: bool) -> Self {
-        Self {
-            state: Mutex::new(DaemonState { engine: None }),
-            no_tun,
-        }
-    }
-}
-
-fn map_engine_error(error: EngineError) -> IpcError {
-    match error {
-        EngineError::Config(error) => IpcError::new(ErrorCode::BadRequest, error.to_string()),
-        EngineError::Io(error) => {
-            IpcError::new(ErrorCode::Internal, format!("network error: {error}"))
-        }
-        EngineError::Stopped => {
-            IpcError::new(ErrorCode::NotRunning, "tunnel engine is not running")
-        }
-    }
-}
-
-fn listen_port_matches(requested: u16, previous_requested: u16, actual: u16) -> bool {
-    if requested == 0 {
-        previous_requested == 0
-    } else {
-        requested == actual
-    }
-}
-
-fn apply_result(listen_port: u16, peer_count: usize) -> Value {
-    serde_json::json!({
-        "running": true,
-        "listen_port": listen_port,
-        "peer_count": peer_count,
-    })
-}
-
-async fn start_engine(config: TunnelConfig, no_tun: bool) -> Result<RunningEngine, IpcError> {
-    let configured_listen_port = config.listen_port;
-    let interface_name = config.interface_name.clone();
-    let virtual_ip = config.virtual_ip;
-    let prefix_len = config.prefix_len;
-    let mtu = config.mtu;
-    let packet_io: Box<dyn PacketIo> = if no_tun {
-        Box::new(NullPacketIo)
-    } else {
-        Box::new(TunPacketIo::create(&config).map_err(|error| {
-            IpcError::new(
-                ErrorCode::TunError,
-                format!("failed to create TUN interface: {error}"),
-            )
-        })?)
-    };
-    let engine = TunnelEngine::bind(config, packet_io)
-        .await
-        .map_err(map_engine_error)?;
-    let listen_port = engine.local_addr().port();
-    let handle = engine.handle();
-    let join = tokio::spawn(engine.run());
-    Ok(RunningEngine {
-        handle,
-        join,
-        configured_listen_port,
-        params: InterfaceParams {
-            interface_name,
-            virtual_ip,
-            prefix_len,
-            mtu,
-            listen_port,
-        },
-    })
-}
-
-async fn stop_running_engine(running: RunningEngine) {
-    let RunningEngine { handle, join, .. } = running;
-    let _ = handle.stop().await;
-    let _ = join.await;
-}
-
-#[async_trait]
-impl TunnelController for DaemonController {
-    async fn ping(&self) -> Result<Value, IpcError> {
-        let state = self.state.lock().await;
-        Ok(cubby_net_core::ipc::ping_result(state.engine.is_some()))
-    }
-
-    async fn apply_config(&self, config: TunnelConfig) -> Result<Value, IpcError> {
-        config.validate().map_err(|error| {
-            IpcError::new(ErrorCode::BadRequest, format!("invalid config: {error}"))
-        })?;
-        let peer_count = config.peers.len();
-        let mut state = self.state.lock().await;
-        let hot = state.engine.as_ref().map(|running| {
-            (
-                running.matches_interface(&config),
-                running.params.listen_port,
-                running.handle.clone(),
-            )
-        });
-        if let Some((true, listen_port, handle)) = hot {
-            handle
-                .reconcile(config.clone())
-                .await
-                .map_err(map_engine_error)?;
-            if let Some(running) = state.engine.as_mut() {
-                running.configured_listen_port = config.listen_port;
-            }
-            return Ok(apply_result(listen_port, peer_count));
-        }
-        if let Some(running) = state.engine.take() {
-            stop_running_engine(running).await;
-        }
-        let running = start_engine(config, self.no_tun).await?;
-        let listen_port = running.params.listen_port;
-        state.engine = Some(running);
-        Ok(apply_result(listen_port, peer_count))
-    }
-
-    async fn get_status(&self) -> Result<Value, IpcError> {
-        let state = self.state.lock().await;
-        if let Some(running) = state.engine.as_ref() {
-            let status = running.handle.status().await.map_err(map_engine_error)?;
-            serde_json::to_value(status).map_err(|error| {
-                IpcError::new(
-                    ErrorCode::Internal,
-                    format!("failed to serialize status: {error}"),
-                )
-            })
-        } else {
-            Ok(serde_json::json!({ "running": false }))
-        }
-    }
-
-    async fn stop_tunnel(&self) -> Result<Value, IpcError> {
-        let mut state = self.state.lock().await;
-        if let Some(running) = state.engine.take() {
-            stop_running_engine(running).await;
-        }
-        Ok(serde_json::json!({ "running": false }))
-    }
+    service: bool,
+    install_service: bool,
+    uninstall_service: bool,
+    service_status: bool,
+    install_dir: PathBuf,
+    wintun: Option<PathBuf>,
 }
 
 fn default_ipc_path() -> PathBuf {
@@ -219,6 +39,12 @@ where
     let mut no_tun = false;
     let mut ipc_path = default_ipc_path();
     let mut check_acl = None;
+    let mut service = false;
+    let mut install_service = false;
+    let mut uninstall_service = false;
+    let mut service_status = false;
+    let mut install_dir = service_win::default_install_dir();
+    let mut wintun = None;
     let args: Vec<String> = args.into_iter().collect();
     let mut index = 0;
     while index < args.len() {
@@ -239,10 +65,30 @@ where
             index += 1;
             continue;
         }
+        if let Some(path) = arg.strip_prefix("--install-dir=") {
+            if path.is_empty() {
+                return Err("--install-dir path must not be empty".to_owned());
+            }
+            install_dir = PathBuf::from(path);
+            index += 1;
+            continue;
+        }
+        if let Some(path) = arg.strip_prefix("--wintun=") {
+            if path.is_empty() {
+                return Err("--wintun path must not be empty".to_owned());
+            }
+            wintun = Some(PathBuf::from(path));
+            index += 1;
+            continue;
+        }
         match arg {
             "--version" => version = true,
             "--foreground" => {}
             "--no-tun" => no_tun = true,
+            "--service" => service = true,
+            "--install-service" => install_service = true,
+            "--uninstall-service" => uninstall_service = true,
+            "--service-status" => service_status = true,
             "--ipc" => {
                 index += 1;
                 if index >= args.len() {
@@ -263,6 +109,26 @@ where
                 }
                 check_acl = Some(PathBuf::from(&args[index]));
             }
+            "--install-dir" => {
+                index += 1;
+                if index >= args.len() {
+                    return Err("--install-dir requires a path".to_owned());
+                }
+                if args[index].is_empty() {
+                    return Err("--install-dir path must not be empty".to_owned());
+                }
+                install_dir = PathBuf::from(&args[index]);
+            }
+            "--wintun" => {
+                index += 1;
+                if index >= args.len() {
+                    return Err("--wintun requires a path".to_owned());
+                }
+                if args[index].is_empty() {
+                    return Err("--wintun path must not be empty".to_owned());
+                }
+                wintun = Some(PathBuf::from(&args[index]));
+            }
             other => return Err(format!("unknown argument: {other}")),
         }
         index += 1;
@@ -272,6 +138,12 @@ where
         no_tun,
         ipc_path,
         check_acl,
+        service,
+        install_service,
+        uninstall_service,
+        service_status,
+        install_dir,
+        wintun,
     })
 }
 
@@ -302,6 +174,38 @@ async fn main() {
             }
         }
     }
+    if cli.service {
+        if let Err(error) = service_win::run_as_service(cli.ipc_path.clone()) {
+            eprintln!("cubby-netd: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if cli.install_service {
+        if let Err(error) = service_win::install_service(&cli.install_dir, cli.wintun.as_deref()) {
+            eprintln!("cubby-netd: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if cli.uninstall_service {
+        if let Err(error) = service_win::uninstall_service(&cli.install_dir) {
+            eprintln!("cubby-netd: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if cli.service_status {
+        let report = service_win::query_service_status(&cli.install_dir);
+        match serde_json::to_string(&report) {
+            Ok(line) => println!("{line}"),
+            Err(error) => {
+                eprintln!("cubby-netd: failed to serialize service status: {error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let controller: Arc<dyn TunnelController> = Arc::new(DaemonController::new(cli.no_tun));
     let ipc_display = cli.ipc_path.display();
     eprintln!("cubby-netd listening on {ipc_display}");
@@ -320,8 +224,12 @@ async fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::net::Ipv4Addr;
+
     use base64::prelude::*;
+    use cubby_net_core::config::{PeerConfig, TunnelConfig};
+
+    use super::*;
 
     #[test]
     fn version_line_matches_cli_contract() {
@@ -344,6 +252,12 @@ mod tests {
         assert!(cli.no_tun);
         assert_eq!(cli.ipc_path, PathBuf::from("pipe-path"));
         assert!(cli.check_acl.is_none());
+        assert!(!cli.service);
+        assert!(!cli.install_service);
+        assert!(!cli.uninstall_service);
+        assert!(!cli.service_status);
+        assert_eq!(cli.install_dir, service_win::default_install_dir());
+        assert!(cli.wintun.is_none());
 
         let cli = parse_args(["--version".to_owned()]).expect("version args");
         assert!(cli.version);
@@ -363,6 +277,50 @@ mod tests {
         assert!(parse_args(["--check-acl".to_owned()]).is_err());
         assert!(parse_args(["--check-acl=".to_owned()]).is_err());
         assert!(parse_args(["--unknown".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn parses_service_cli_flags() {
+        let cli = parse_args(["--service".to_owned()]).expect("service args");
+        assert!(cli.service);
+        assert!(!cli.install_service);
+        assert!(!cli.uninstall_service);
+        assert!(!cli.service_status);
+
+        let cli = parse_args([
+            "--install-service".to_owned(),
+            "--install-dir".to_owned(),
+            r"C:\Custom\net".to_owned(),
+            "--wintun".to_owned(),
+            r"C:\wintun\wintun.dll".to_owned(),
+        ])
+        .expect("install service args");
+        assert!(cli.install_service);
+        assert_eq!(cli.install_dir, PathBuf::from(r"C:\Custom\net"));
+        assert_eq!(cli.wintun, Some(PathBuf::from(r"C:\wintun\wintun.dll")));
+
+        let cli = parse_args([
+            "--install-service".to_owned(),
+            r"--install-dir=C:\Custom\net".to_owned(),
+            r"--wintun=C:\wintun\wintun.dll".to_owned(),
+        ])
+        .expect("install service equals args");
+        assert_eq!(cli.install_dir, PathBuf::from(r"C:\Custom\net"));
+        assert_eq!(cli.wintun, Some(PathBuf::from(r"C:\wintun\wintun.dll")));
+
+        let cli = parse_args(["--uninstall-service".to_owned()]).expect("uninstall service args");
+        assert!(cli.uninstall_service);
+
+        let cli = parse_args(["--service-status".to_owned()]).expect("service status args");
+        assert!(cli.service_status);
+        assert_eq!(cli.install_dir, service_win::default_install_dir());
+
+        assert!(parse_args(["--install-dir".to_owned()]).is_err());
+        assert!(parse_args(["--install-dir=".to_owned()]).is_err());
+        assert!(parse_args(["--install-dir".to_owned(), String::new()]).is_err());
+        assert!(parse_args(["--wintun".to_owned()]).is_err());
+        assert!(parse_args(["--wintun=".to_owned()]).is_err());
+        assert!(parse_args(["--wintun".to_owned(), String::new()]).is_err());
     }
 
     #[tokio::test]
@@ -391,7 +349,7 @@ mod tests {
             mtu: 1420,
             listen_port: 0,
             enable_forward: false,
-            peers: vec![cubby_net_core::config::PeerConfig {
+            peers: vec![PeerConfig {
                 device_id: "peer-a".to_owned(),
                 public_key: BASE64_STANDARD.encode([2u8; 32]),
                 preshared_key: None,

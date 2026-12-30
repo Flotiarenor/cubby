@@ -12,16 +12,23 @@
 
 from __future__ import annotations
 
+import ctypes
 import ipaddress
+import os
+import subprocess
+from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
 from . import crypto_prims as cp
 from .identity import Identity
 from .registry import Registry
-from .roster import Roster, RosterEntry
+from .roster import Roster, RosterEntry, next_roster
 
 # WireGuard 对端的持久保活间隔（秒）。
 KEEPALIVE_SECONDS = 25
+
+# WireGuard 默认监听端口。
+DEFAULT_WG_PORT = 51820
 
 # 默认虚拟网卡子网。
 DEFAULT_SUBNET_CIDR = '10.144.200.0/24'
@@ -121,18 +128,71 @@ def _iter_roster_devices(roster: Roster) -> Iterable[bytes]:
             yield device_key
 
 
-def _device_info(roster: Roster, device_key: bytes) -> Optional[Tuple[RosterEntry, str, str]]:
+def _device_info(roster: Roster, registry: Optional[Registry],
+                 device_key: bytes) -> Optional[Tuple[RosterEntry, str, str]]:
     entry = roster.entry_of_device(device_key)
     if entry is None:
         return None
     key_b64 = cp.b64(device_key)
     vip_raw = entry.device_vips.get(key_b64)
     wg_raw = entry.device_wg_keys.get(key_b64)
+    if not wg_raw and registry is not None:
+        record = registry.get(device_key)
+        fallback = getattr(record, 'wg_public', '') if record is not None else ''
+        if isinstance(fallback, str) and fallback:
+            wg_raw = fallback
     if not vip_raw or not wg_raw:
         return None
     vip = _parse_vip(vip_raw, f'设备 {key_b64} 的虚拟 IP')
     wg_key = _validate_wg_key(wg_raw, f'设备 {key_b64} 的 WG 公钥')
     return entry, vip, wg_key
+
+
+def _find_auto_hub_key(roster: Roster, registry: Optional[Registry],
+                       local_key: bytes) -> Optional[bytes]:
+    if registry is None:
+        return None
+    for device_key in _iter_roster_devices(roster):
+        if device_key == local_key:
+            continue
+        record = registry.get(device_key)
+        if record is None or not bool(getattr(record, 'tun_hub', False)):
+            continue
+        if _peer_endpoint(registry, device_key, DEFAULT_WG_PORT) is None:
+            continue
+        if _device_info(roster, registry, device_key) is None:
+            continue
+        return device_key
+    return None
+
+
+def discover_hubs(roster: Roster, registry: Optional[Registry],
+                  exclude_device_key: Optional[bytes] = None) -> List[Dict[str, Any]]:
+    """返回团内声明为 Hub 且地址/虚拟 IP/WG 公钥齐全的设备。"""
+    if registry is None:
+        return []
+    hubs: List[Dict[str, Any]] = []
+    for device_key in _iter_roster_devices(roster):
+        if exclude_device_key is not None and device_key == exclude_device_key:
+            continue
+        record = registry.get(device_key)
+        if record is None or not bool(getattr(record, 'tun_hub', False)):
+            continue
+        endpoint = _peer_endpoint(registry, device_key, DEFAULT_WG_PORT)
+        if endpoint is None:
+            continue
+        info = _device_info(roster, registry, device_key)
+        if info is None:
+            continue
+        entry, vip, _wg_key = info
+        hubs.append({
+            'device_id': device_key[:8].hex(),
+            'name': entry.name,
+            'virtual_ip': vip,
+            'endpoint': endpoint,
+            'pubkey': cp.b64(device_key),
+        })
+    return hubs
 
 
 def _lookup_preshared_key(preshared_keys: Optional[Dict[str, str]],
@@ -176,6 +236,7 @@ def _make_peer(device_key: bytes, info: Tuple[RosterEntry, str, str],
 def build_tun_config(identity: Identity, roster: Roster,
                      registry: Optional[Registry] = None, *,
                      mode: str = 'mesh',
+                     local_role: str = 'dynamic',
                      hub_device_pub: Optional[Union[bytes, str]] = None,
                      subnet_cidr: str = DEFAULT_SUBNET_CIDR,
                      interface_name: str = 'cubby0',
@@ -185,8 +246,10 @@ def build_tun_config(identity: Identity, roster: Roster,
                      preshared_keys: Optional[Dict[str, str]] = None,
                      wg_port: int = 51820) -> Dict[str, Any]:
     """生成 `cubby-netd` 的 `apply_config` 期望态负载。"""
-    if mode not in ('mesh', 'hub-relay'):
+    if mode not in ('auto', 'mesh', 'hub-relay'):
         raise ValueError(f'不支持的隧道模式: {mode!r}')
+    if local_role not in ('dynamic', 'hub'):
+        raise ValueError(f'不支持的虚拟网本机角色: {local_role!r}')
     network = _ipv4_network(subnet_cidr)
     if preshared_keys is not None and not isinstance(preshared_keys, dict):
         raise ValueError('preshared_keys 必须是字典')
@@ -212,14 +275,14 @@ def build_tun_config(identity: Identity, roster: Roster,
         for peer_key in _iter_roster_devices(roster):
             if peer_key == local_key:
                 continue
-            info = _device_info(roster, peer_key)
+            info = _device_info(roster, registry, peer_key)
             if info is None:
                 continue
             _entry, peer_vip, _wg_key = info
             endpoint = _peer_endpoint(registry, peer_key, wg_port)
             peers.append(_make_peer(peer_key, info, [f'{peer_vip}/32'],
                                     endpoint, preshared_keys))
-    else:
+    elif mode == 'hub-relay':
         if hub_device_pub is None:
             raise ValueError('hub-relay 模式必须提供 hub_device_pub')
         hub_key = _resolve_device_key(hub_device_pub)
@@ -230,7 +293,7 @@ def build_tun_config(identity: Identity, roster: Roster,
             for peer_key in _iter_roster_devices(roster):
                 if peer_key == local_key:
                     continue
-                info = _device_info(roster, peer_key)
+                info = _device_info(roster, registry, peer_key)
                 if info is None:
                     continue
                 _entry, peer_vip, _wg_key = info
@@ -239,12 +302,46 @@ def build_tun_config(identity: Identity, roster: Roster,
                                         endpoint, preshared_keys))
         else:
             effective_forward = False
-            hub_info = _device_info(roster, hub_key)
+            hub_info = _device_info(roster, registry, hub_key)
             if hub_info is None:
                 raise ValueError('hub-relay 模式的 Hub 设备缺少虚拟 IP 或 WG 公钥')
             endpoint = _peer_endpoint(registry, hub_key, wg_port)
             peers.append(_make_peer(hub_key, hub_info, [str(network)],
                                     endpoint, preshared_keys))
+    elif local_role == 'hub':
+        effective_forward = True
+        for peer_key in _iter_roster_devices(roster):
+            if peer_key == local_key:
+                continue
+            info = _device_info(roster, registry, peer_key)
+            if info is None:
+                continue
+            _entry, peer_vip, _wg_key = info
+            endpoint = _peer_endpoint(registry, peer_key, wg_port)
+            peers.append(_make_peer(peer_key, info, [f'{peer_vip}/32'],
+                                    endpoint, preshared_keys))
+    else:
+        effective_forward = False
+        hub_key = _find_auto_hub_key(roster, registry, local_key)
+        if hub_key is not None:
+            hub_info = _device_info(roster, registry, hub_key)
+            if hub_info is not None:
+                endpoint = _peer_endpoint(registry, hub_key, wg_port)
+                peers.append(_make_peer(hub_key, hub_info, [str(network)],
+                                        endpoint, preshared_keys))
+        else:
+            for peer_key in _iter_roster_devices(roster):
+                if peer_key == local_key:
+                    continue
+                info = _device_info(roster, registry, peer_key)
+                if info is None:
+                    continue
+                endpoint = _peer_endpoint(registry, peer_key, wg_port)
+                if endpoint is None:
+                    continue
+                _entry, peer_vip, _wg_key = info
+                peers.append(_make_peer(peer_key, info, [f'{peer_vip}/32'],
+                                        endpoint, preshared_keys))
 
     return {
         'interface_name': interface_name,
@@ -274,3 +371,95 @@ def assign_next_vip(roster: Roster,
         if text not in used:
             return text
     raise ValueError(f'子网 {network} 内没有可分配的虚拟 IP')
+
+
+def backfill_roster_vips(identity: Identity, roster: Roster) -> Tuple[Roster, bool]:
+    """若老名单缺少本机虚拟 IP 且本机为群主/管理员，自动补齐全部缺失设备 VIP 并签发新版名单。"""
+    local_key = identity.device.public_key
+    local_b64 = cp.b64(local_key)
+    local_entry = roster.entry_of_device(local_key)
+    if (local_entry is not None
+            and local_entry.device_vips.get(local_b64)
+            and local_entry.device_wg_keys.get(local_b64)):
+        return roster, False
+    if roster.role_of(identity.principal.public_key) not in ('owner', 'admin'):
+        return roster, False
+    members: List[RosterEntry] = [
+        RosterEntry(m.name, m.principal_key, list(m.device_keys),
+                    dict(m.device_vips), dict(m.device_wg_keys))
+        for m in roster.members
+    ]
+    target = next((m for m in members if local_key in m.device_keys), None)
+    if target is None:
+        return roster, False
+
+    def snapshot() -> Roster:
+        return Roster(group=roster.group, version=roster.version,
+                      prev=roster.prev, expires=roster.expires,
+                      owner_key=roster.owner_key,
+                      admin_keys=list(roster.admin_keys),
+                      members=members)
+
+    for member in members:
+        for dev_key in member.device_keys:
+            dev_b64 = cp.b64(dev_key)
+            if not member.device_vips.get(dev_b64):
+                member.device_vips[dev_b64] = assign_next_vip(snapshot())
+    target.device_wg_keys[local_b64] = cp.b64(identity.device.wg_public)
+    updated = next_roster(roster, group=roster.group,
+                          owner_key=roster.owner_key, members=members,
+                          admin_keys=list(roster.admin_keys))
+    updated.sign(identity.principal.private_key)
+    return updated, True
+
+
+def _find_first_file(paths: List[Path]) -> Optional[Path]:
+    for path in paths:
+        try:
+            if path.is_file():
+                return path
+        except OSError:
+            continue
+    return None
+
+
+def find_netd_binary() -> Optional[Path]:
+    """按安装目录、发布目录、开发构建目录的顺序查找 cubby-netd。"""
+    if os.name == 'nt':
+        name = 'cubby-netd.exe'
+        platform_dir = 'windows-x86_64'
+    else:
+        name = 'cubby-netd'
+        platform_dir = 'linux-x86_64'
+    root = Path(__file__).resolve().parents[2]
+    candidates: List[Path] = []
+    if os.name == 'nt':
+        candidates.append(Path(r'C:\Program Files\Cubby\net\cubby-netd.exe'))
+    candidates.extend([
+        root / 'native' / 'bin' / platform_dir / name,
+        root / 'native' / 'net' / 'target' / 'release' / name,
+        root / 'native' / 'net' / 'target' / 'debug' / name,
+    ])
+    return _find_first_file(candidates)
+
+
+def find_wintun_dll(netd_path: Optional[Path] = None) -> Optional[Path]:
+    """按 netd 同目录、安装目录、发布目录的顺序查找 wintun.dll。"""
+    candidates: List[Path] = []
+    if netd_path is not None:
+        candidates.append(Path(netd_path).parent / 'wintun.dll')
+    if os.name == 'nt':
+        candidates.append(Path(r'C:\Program Files\Cubby\net\wintun.dll'))
+    root = Path(__file__).resolve().parents[2]
+    candidates.append(root / 'native' / 'bin' / 'windows-x86_64' / 'wintun.dll')
+    return _find_first_file(candidates)
+
+
+def default_service_runner(binary: Path, args: List[str]) -> int:
+    """Windows 下经 ShellExecuteW(runas) 以管理员权限拉起服务安装/卸载命令。"""
+    windll = getattr(ctypes, 'windll', None)
+    if windll is None:
+        return 0
+    cmdline = subprocess.list2cmdline(args)
+    return int(windll.shell32.ShellExecuteW(
+        None, 'runas', str(binary), cmdline, None, 1))

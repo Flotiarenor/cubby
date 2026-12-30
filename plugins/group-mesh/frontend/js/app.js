@@ -103,6 +103,68 @@
     return (index === 0 ? String(Math.round(value)) : value.toFixed(1)) + ' ' + units[index];
   }
 
+  /** 名单成员的虚拟 IP 列表：优先 devices_detail，兜底 virtual_ips / device_vips。 */
+  function memberVirtualIps(member) {
+    var ips = [];
+    function push(value) {
+      var text = String(value === null || value === undefined ? '' : value).trim();
+      if (text && ips.indexOf(text) < 0) { ips.push(text); }
+    }
+    if (member && Array.isArray(member.devices_detail)) {
+      member.devices_detail.forEach(function (device) {
+        if (device && device.virtual_ip) { push(device.virtual_ip); }
+      });
+    }
+    if (member && Array.isArray(member.virtual_ips)) {
+      member.virtual_ips.forEach(function (ip) {
+        if (ip) { push(ip); }
+      });
+    }
+    if (member && member.device_vips && typeof member.device_vips === 'object') {
+      Object.keys(member.device_vips).forEach(function (key) {
+        if (member.device_vips[key]) { push(member.device_vips[key]); }
+      });
+    }
+    return ips;
+  }
+
+  function rosterVipChips(member) {
+    var ips = memberVirtualIps(member);
+    if (!ips.length) { return '-'; }
+    return ips.map(function (ip) {
+      return '<button type="button" class="gm-tun-ip-pill" data-copy-vip="' +
+        escapeHtml(ip) + '" title="复制虚拟 IP">' + escapeHtml(ip) + '</button>';
+    }).join(' ');
+  }
+
+  function copyVip(ip) {
+    var text = String(ip === null || ip === undefined ? '' : ip).trim();
+    if (!text) { return; }
+    if (typeof navigator !== 'undefined' && navigator.clipboard &&
+        typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(text).then(function () {
+        toast('已复制虚拟 IP：' + text);
+      }, function () {
+        toast('复制失败，请手动选择文本', true);
+      });
+      return;
+    }
+    toast('当前环境不支持自动复制，请手动选择文本', true);
+  }
+
+  function findCopyVipTarget(node, root) {
+    var current = node;
+    while (current && current !== root) {
+      if (current.getAttribute) {
+        var value = current.getAttribute('data-copy-vip');
+        if (value) { return value; }
+      }
+      if (current.dataset && current.dataset.copyVip) { return current.dataset.copyVip; }
+      current = current.parentNode || current.parentElement;
+    }
+    return '';
+  }
+
   /**
    * 报告里是否真有变化。
    *
@@ -225,6 +287,13 @@
 
     renderIdentity(status);
     renderRoster(status);
+    // 名单里带 devices_detail / virtual_ips：刷新虚拟局域网分片，Hub 下拉与对端名
+    // 都按后端真实字段对齐。
+    if (window.GroupMeshTun && typeof window.GroupMeshTun.refresh === 'function') {
+      window.GroupMeshTun.refresh(
+        (state.status && state.status.roster && state.status.roster.members) || []
+      );
+    }
     renderShares(status);
     renderNode(status);
     renderUnsupported(status);
@@ -311,7 +380,8 @@
     var rows = roster.members.map(function (m, index) {
       return '<tr style="--obx-i:' + index + '"><td>' + escapeHtml(m.name) +
         '</td><td><code>' + escapeHtml(m.principal_id) +
-        '</code></td><td>' + m.device_count + '</td></tr>';
+        '</code></td><td>' + escapeHtml(m.device_count) +
+        '</td><td>' + rosterVipChips(m) + '</td></tr>';
     }).join('');
 
     var stale = roster.stale || {};
@@ -331,7 +401,8 @@
       '<dt>成员</dt><dd>' + escapeHtml(roster.member_count) + ' 人（管理员 ' +
       escapeHtml(roster.admin_count) + '）</dd>' +
       '</dl>' + staleNote +
-      '<table class="gm-table"><thead><tr><th>成员</th><th>主体 ID</th><th>设备</th></tr></thead>' +
+      '<table class="gm-table"><thead><tr><th>成员</th><th>主体 ID</th><th>设备</th>' +
+      '<th>虚拟 IP</th></tr></thead>' +
       '<tbody>' + rows + '</tbody></table>';
 
     var buttons = [
@@ -523,6 +594,8 @@
   /** 状态栏摘要：节点在不在跑、本机在哪个团体、名单第几版。
       这几条是"我到底能不能被别人连上"的最小集合；壳渲染状态栏，这里只上报。 */
   function renderSideSummary(status) {
+    status = status || state.status;
+    if (!status) { return; }
     var node = status.node || {};
     var roster = status.roster;
     var identity = status.identity;
@@ -545,6 +618,11 @@
     if (roster) {
       parts.push(roster.group + ' · v' + roster.version);
       if ((roster.stale || {}).expired) { level = level === 'ok' ? 'warn' : level; }
+    }
+    if (window.GroupMeshTun && typeof window.GroupMeshTun.summary === 'function') {
+      var tunSummary = '';
+      try { tunSummary = window.GroupMeshTun.summary() || ''; } catch (e) { tunSummary = ''; }
+      if (tunSummary) { parts.push(String(tunSummary)); }
     }
     state.statusText = parts.join(' · ');
     state.statusState = level;
@@ -615,6 +693,14 @@
     // 脱离壳直接打开内容页时的手工调试，不存在时跳过。
     var refreshBtn = el('btn-refresh');
     if (refreshBtn) { refreshBtn.addEventListener('click', refresh); }
+
+    var rosterBody = el('roster-body');
+    if (rosterBody) {
+      rosterBody.addEventListener('click', function (event) {
+        var ip = findCopyVipTarget(event && event.target, rosterBody);
+        if (ip) { copyVip(ip); }
+      });
+    }
 
     el('btn-add-share').addEventListener('click', function () {
       var shareId = el('share-id').value.trim();
@@ -729,8 +815,31 @@
 
   /** 切回前台：按全部共享根同步一次，共享根的用量/条目数在回来时就能更新。 */
   function bindLifecycle() {
-    if (!window.PluginLifecycle || typeof window.PluginLifecycle.onShow !== 'function') { return; }
-    window.PluginLifecycle.onShow(function () { syncFreshness(true); });
+    function onShow() { syncFreshness(true); }
+    function startTunPolling() {
+      if (window.GroupMeshTun && typeof window.GroupMeshTun.startPolling === 'function') {
+        window.GroupMeshTun.startPolling();
+      }
+    }
+    function stopTunPolling() {
+      if (window.GroupMeshTun && typeof window.GroupMeshTun.stopPolling === 'function') {
+        window.GroupMeshTun.stopPolling();
+      }
+    }
+    var lifecycle = window.PluginLifecycle;
+    if (lifecycle && typeof lifecycle.onShow === 'function') {
+      lifecycle.onShow(onShow);
+      lifecycle.onShow(startTunPolling);
+      if (typeof lifecycle.onHide === 'function') { lifecycle.onHide(stopTunPolling); }
+      if (typeof lifecycle.onDispose === 'function') { lifecycle.onDispose(stopTunPolling); }
+      return;
+    }
+    if (typeof window.onShow === 'function' && typeof window.onHide === 'function') {
+      window.onShow(onShow);
+      window.onShow(startTunPolling);
+      window.onHide(stopTunPolling);
+      if (typeof window.onDispose === 'function') { window.onDispose(stopTunPolling); }
+    }
   }
 
   function init() {
@@ -739,6 +848,16 @@
     bindLifecycle();
     setPanel(state.panel);
     renderLoading();
+    // 虚拟局域网分片（js/tun.js）：与远端分片一样只注入回调，装载期不碰 DOM。
+    if (window.GroupMeshTun && typeof window.GroupMeshTun.init === 'function') {
+      window.GroupMeshTun.init({
+        call: call,
+        toast: toast,
+        escapeHtml: escapeHtml,
+        formatSize: formatSize,
+        onStatusChange: function () { renderSideSummary(); }
+      });
+    }
     // 远端分片（js/remote.js）：把本文件的能力注入进去，它自己不碰后端与提示。
     // 注入而非全局互引：装载期两者都不触碰 DOM（资源契约要求），运行时也只依赖
     // 这几个回调，因此分片可以独立测试。

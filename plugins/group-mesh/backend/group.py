@@ -13,9 +13,11 @@ import socket
 from typing import Any, Dict
 
 from shell.backend.ports import SettingsPort
+from shell.groupmesh import crypto_prims as cp
 from shell.groupmesh.identity import Identity
 from shell.groupmesh.records import RecordError
 from shell.groupmesh.roster import Roster, RosterEntry, founding_roster, next_roster
+from shell.groupmesh.tun_config import assign_next_vip
 
 log = logging.getLogger(__name__)
 
@@ -60,7 +62,12 @@ class Group:
             roster = founding_roster(group_name, identity.principal,
                                      [identity.device.public_key],
                                      ttl_seconds=int(self._settings.setting('ttl_days', 180)) * 86400)
-        except RecordError as e:
+            dev_b64 = cp.b64(identity.device.public_key)
+            entry = roster.members[0]
+            entry.device_vips[dev_b64] = assign_next_vip(roster)
+            entry.device_wg_keys[dev_b64] = cp.b64(identity.device.wg_public)
+            roster.sign(identity.principal.private_key)
+        except (RecordError, ValueError) as e:
             return {'success': False, 'error': str(e)}
 
         # 走 `Storage.save_roster` 而不是直接写文件：它同时把名单并入历史 ——
@@ -142,10 +149,11 @@ class Group:
         return {'success': True,
                 'principal': base64.b64encode(identity.principal.public_key).decode('ascii'),
                 'device': base64.b64encode(identity.device.public_key).decode('ascii'),
+                'wg_public': cp.b64(identity.device.wg_public),
                 'name': identity.principal.name}
 
     def add_member(self, opts: Any = None, principal: str = '', device: str = '',
-                   name: str = '') -> Dict[str, Any]:
+                   name: str = '', wg_public: str = '') -> Dict[str, Any]:
         """群主/管理员把一名主体（及其设备）加入名单。
 
         权限由内核的 `Roster.accepts()` 在签名后复核：管理员改群主或改管理员
@@ -155,6 +163,7 @@ class Group:
         principal = str(options.get('principal') or principal or '')
         device = str(options.get('device') or device or '')
         name = str(options.get('name') or name or '')
+        wg_public = str(options.get('wg_public') or wg_public or '').strip()
         identity = self._storage.load_identity()
         roster = self._storage.load_roster()
         if identity is None or roster is None:
@@ -172,18 +181,47 @@ class Group:
         except Exception as e:
             return {'success': False, 'error': f'公钥解析失败: {e}'}
 
-        members = [RosterEntry(m.name, m.principal_key, list(m.device_keys))
+        wg_key_b64 = ''
+        if wg_public:
+            try:
+                raw_wg = base64.b64decode(wg_public, validate=True)
+                if len(raw_wg) == 32:
+                    wg_key_b64 = cp.b64(raw_wg)
+            except Exception:
+                wg_key_b64 = ''
+
+        members = [RosterEntry(m.name, m.principal_key, list(m.device_keys),
+                               dict(m.device_vips), dict(m.device_wg_keys))
                    for m in roster.members]
+
+        def create_snapshot() -> Roster:
+            return Roster(group=roster.group, version=roster.version,
+                          prev=roster.prev, expires=roster.expires,
+                          owner_key=roster.owner_key,
+                          admin_keys=list(roster.admin_keys),
+                          members=members)
+
         existing = next((m for m in members if m.principal_key == principal_key), None)
         if existing is not None:
             added = [k for k in device_keys if k not in existing.device_keys]
             if not added:
                 return {'success': False, 'error': '该主体与其设备都已在名单里'}
             existing.device_keys.extend(added)
+            target = existing
+            new_devices = added
             action = f'补登记 {len(added)} 台设备'
         else:
-            members.append(RosterEntry(name or principal_key[:8].hex(), principal_key, device_keys))
+            target = RosterEntry(name or principal_key[:8].hex(), principal_key, device_keys)
+            members.append(target)
+            new_devices = device_keys
             action = '新增成员'
+
+        for dev_key in new_devices:
+            dev_b64 = cp.b64(dev_key)
+            if dev_b64 not in target.device_vips:
+                target.device_vips[dev_b64] = assign_next_vip(create_snapshot())
+            if wg_key_b64:
+                target.device_wg_keys[dev_b64] = wg_key_b64
 
         candidate = next_roster(roster, group=roster.group, owner_key=roster.owner_key,
                                 members=members, admin_keys=list(roster.admin_keys),

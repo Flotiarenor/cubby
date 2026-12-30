@@ -72,13 +72,22 @@ class Registration(SignedRecord):
     shares: List[str]
     ts: int
     signature: bytes = b''
+    tun_hub: bool = False
+    wg_public: str = ''
 
-    FIELDS = ('device', 'seq', 'endpoints', 'shares', 'ts')
+    FIELDS = ('device', 'seq', 'endpoints', 'shares', 'ts', 'tun_hub', 'wg_public')
 
     def _to_fields(self) -> Dict[str, Any]:
-        return {'device': cp.b64(self.device_key), 'seq': self.seq,
-                'endpoints': [[a, p] for a, p in self.endpoints],
-                'shares': list(self.shares), 'ts': self.ts}
+        fields: Dict[str, Any] = {
+            'device': cp.b64(self.device_key), 'seq': self.seq,
+            'endpoints': [[a, p] for a, p in self.endpoints],
+            'shares': list(self.shares), 'ts': self.ts,
+        }
+        if self.tun_hub:
+            fields['tun_hub'] = True
+        if self.wg_public:
+            fields['wg_public'] = self.wg_public
+        return fields
 
     def to_dict(self) -> Dict[str, Any]:
         data = self._to_fields()
@@ -92,6 +101,12 @@ class Registration(SignedRecord):
             from .shares import SHARE_ID_RE
             if not SHARE_ID_RE.match(share_id):
                 raise RecordError(f'注册记录里的 share_id 非法: {share_id!r}')
+        tun_hub = data.get('tun_hub', False)
+        if not isinstance(tun_hub, bool):
+            raise RecordError('字段 tun_hub 必须是布尔值')
+        wg_public = data.get('wg_public', '')
+        if not isinstance(wg_public, str):
+            raise RecordError('字段 wg_public 必须是字符串')
         return Registration(
             device_key=b64_field(data, 'device', 32),
             seq=int_field(data, 'seq', minimum=0),
@@ -99,6 +114,8 @@ class Registration(SignedRecord):
             shares=shares,
             ts=int_field(data, 'ts', minimum=0),
             signature=b64_field(data, 'sig', 64),
+            tun_hub=tun_hub,
+            wg_public=wg_public,
         )
 
     def verify_signature(self) -> bool:
@@ -118,13 +135,19 @@ class Registration(SignedRecord):
 
 def new_registration(device_key: bytes, device_private_key: bytes, seq: int,
                      endpoints: Iterable[Endpoint], shares: Iterable[str],
-                     ts: Optional[int] = None) -> Registration:
+                     ts: Optional[int] = None, tun_hub: bool = False,
+                     wg_public: str = '') -> Registration:
     """签发一条注册记录（设备自助，无需管理员参与）。"""
     if cp.sign_public_from_private(device_private_key) != device_key:
         raise RecordError('设备私钥与 device 公钥不匹配（拒绝用错误的密钥签发注册）')
+    if not isinstance(tun_hub, bool):
+        raise RecordError('字段 tun_hub 必须是布尔值')
+    if not isinstance(wg_public, str):
+        raise RecordError('字段 wg_public 必须是字符串')
     registration = Registration(device_key=device_key, seq=seq,
                                 endpoints=_validate_endpoints([[a, p] for a, p in endpoints]),
-                                shares=list(shares), ts=int(time.time()) if ts is None else ts)
+                                shares=list(shares), ts=int(time.time()) if ts is None else ts,
+                                tun_hub=tun_hub, wg_public=wg_public)
     registration.sign(device_private_key)
     return registration
 

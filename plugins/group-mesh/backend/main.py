@@ -151,6 +151,9 @@ class GroupMeshPlugin(PluginBase):
             'get_tun_status': self.tun.get_status,
             'start_tun': self.tun.start,
             'stop_tun': self.tun.stop,
+            'set_tun_role': self.tun.set_role,
+            'install_tun_service': self.tun.install_service,
+            'uninstall_tun_service': self.tun.uninstall_service,
             # 前端的「设置」按钮走壳的统一设置弹窗（`frontend/js/app.js` 的
             # openSettingsModal），它内部用 `Bridge.call('get_settings')` 取值、
             # `Bridge.call('save_settings')` 落盘，即 `POST /api/group-mesh__<方法>`；

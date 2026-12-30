@@ -46,16 +46,40 @@
                    data-title="本机身份与共享节点"
                    data-sub="主体 / 设备密钥、监听地址与注册发布状态">
             <div class="gm-grid">
-              <section class="gm-card obx-card-lift">
-                <h2>本机身份</h2>
-                <div id="identity-body" class="gm-body"></div>
-                <div id="identity-actions" class="gm-actions"></div>
+              <section class="gm-card gm-card-wide obx-card-lift gm-tun-hero" id="tun-card">
+                <div class="gm-card-head">
+                  <div class="gm-card-title">
+                    <h2>虚拟局域网</h2>
+                    <span id="tun-badge" class="gm-badge gm-badge-muted">检查中</span>
+                  </div>
+                  <div id="tun-actions" class="gm-head-actions"></div>
+                </div>
+                <div id="tun-banner" class="gm-banner gm-banner-warn" role="status" aria-live="polite" hidden></div>
+                <div id="tun-body" class="gm-tun-body"></div>
+                <div id="tun-peers-wrap" class="gm-tun-peers-wrap" hidden>
+                  <div class="gm-subhead">隧道对端</div>
+                  <div id="tun-peers" class="gm-tun-peers"></div>
+                </div>
               </section>
 
               <section class="gm-card obx-card-lift">
-                <h2>共享节点</h2>
+                <div class="gm-card-head">
+                  <div class="gm-card-title">
+                    <h2>本机身份</h2>
+                  </div>
+                  <div id="identity-actions" class="gm-actions gm-head-actions"></div>
+                </div>
+                <div id="identity-body" class="gm-body"></div>
+              </section>
+
+              <section class="gm-card obx-card-lift">
+                <div class="gm-card-head">
+                  <div class="gm-card-title">
+                    <h2>共享节点</h2>
+                  </div>
+                  <div id="node-actions" class="gm-actions gm-head-actions"></div>
+                </div>
                 <div id="node-body" class="gm-body"></div>
-                <div id="node-actions" class="gm-actions"></div>
               </section>
             </div>
 
@@ -68,9 +92,13 @@
                    data-title="团体与名单"
                    data-sub="成员、角色与邀请串（名单更新靠邀请串或对端分发）">
             <section class="gm-card">
-              <h2>团体与名单</h2>
+              <div class="gm-card-head">
+                <div class="gm-card-title">
+                  <h2>团体与名单</h2>
+                </div>
+                <div id="roster-actions" class="gm-actions gm-head-actions"></div>
+              </div>
               <div id="roster-body" class="gm-body"></div>
-              <div id="roster-actions" class="gm-actions"></div>
             </section>
 
             <!-- 后续留位：群主转移 / 任免管理员（目前只有 CLI）与解散通告。 -->
@@ -81,7 +109,11 @@
                    data-title="共享项"
                    data-sub="把本机目录按 ACL 提供给团体成员">
             <section class="gm-card">
-              <h2>我共享出去的目录</h2>
+              <div class="gm-card-head">
+                <div class="gm-card-title">
+                  <h2>我共享出去的目录</h2>
+                </div>
+              </div>
               <div id="shares-body" class="gm-body"></div>
               <div class="gm-form">
                 <input type="text" id="share-id" placeholder="共享标识（字母数字与 . _ -）">
@@ -102,7 +134,11 @@
                    data-title="远端共享"
                    data-sub="发现到的设备、对端共享项与地址交换">
             <section class="gm-card">
-              <h2>远端共享</h2>
+              <div class="gm-card-head">
+                <div class="gm-card-title">
+                  <h2>远端共享</h2>
+                </div>
+              </div>
               <p class="gm-hint">
                 列团体里其它设备对<strong>你</strong>开放的共享项，并把它上面的文件取回本机。
                 地址不会自动跨机传播：把<strong>你的地址复制</strong>给对方、把对方的地址
@@ -147,7 +183,11 @@
                    data-title="路线图"
                    data-sub="尚未实现的能力（与目标的差距清单）">
             <section class="gm-card">
-              <h2>尚未实现</h2>
+              <div class="gm-card-head">
+                <div class="gm-card-title">
+                  <h2>尚未实现</h2>
+                </div>
+              </div>
               <p class="gm-hint">
                 这份列表由后端 <code>get_status()['unsupported']</code> 给出，是本插件
                 与目标的差距清单；下面按模块折叠，需不需要看由你决定。
@@ -275,6 +315,7 @@
     </div>
   </div>
 
+  <script src="js/tun.js"></script>
   <script src="js/remote.js"></script>
   <script src="js/app.js"></script>
 </body>

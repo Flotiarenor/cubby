@@ -18,6 +18,7 @@ from typing import Any, Dict, Optional, Tuple
 
 from shell.backend.json_cache import write_json
 from shell.backend.ports import SettingsPort
+from shell.groupmesh import crypto_prims as cp
 from shell.groupmesh import registry as registry_mod
 from shell.groupmesh.node import serve
 
@@ -210,15 +211,20 @@ class Node:
                     addresses = [bind]
                 endpoints = [(addr, int(port)) for addr in addresses]
                 shares = sorted(self._storage.load_shares())
+                tun_hub = self._settings.setting('tun_role', 'dynamic') == 'hub'
+                wg_public = cp.b64(identity.device.wg_public)
                 registration = registry_mod.new_registration(
                     device_key=identity.device.public_key,
                     device_private_key=identity.device.private_key,
-                    seq=seq, endpoints=endpoints, shares=shares)
+                    seq=seq, endpoints=endpoints, shares=shares,
+                    tun_hub=tun_hub, wg_public=wg_public)
                 self._registry_store.add_and_save(registration)
                 state['registration_seq'] = seq
                 state['endpoints'] = [[a, p] for a, p in endpoints]
                 # 记下共享清单，`refresh_own` 才能发现"共享项变了要重发"。
                 state['shares'] = shares
+                state['tun_hub'] = tun_hub
+                state['wg_public'] = wg_public
                 if not write_json(state_file, state, indent=2, create_parent=True):
                     raise OSError(f'写入状态文件失败: {state_file}')
             log.info(f'[group-mesh] 已发布注册记录 seq={seq}，端点 {endpoints}，共享项 {shares}')
@@ -254,11 +260,14 @@ class Node:
             addresses = [bind]
         endpoints = [[addr, port] for addr in addresses]
         shares = sorted(self._storage.load_shares())
+        tun_hub = self._settings.setting('tun_role', 'dynamic') == 'hub'
         try:
             state = json.loads((self._storage.identity_dir / 'state.json').read_text(encoding='utf-8'))
         except (OSError, ValueError):
             state = {}
-        if state.get('endpoints') == endpoints and state.get('shares') == shares:
+        if (state.get('endpoints') == endpoints
+                and state.get('shares') == shares
+                and state.get('tun_hub') == tun_hub):
             return None
         published = self.publish(bind, port)
         if published is not None:

@@ -8,15 +8,41 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
 import shell.groupmesh as kernel
 from shell.backend.ports import SettingsPort
 from shell.groupmesh import __version__ as KERNEL_VERSION
+from shell.groupmesh import crypto_prims as cp
 from shell.groupmesh import secret_store
 from shell.groupmesh.roster import staleness_report
 
 log = logging.getLogger(__name__)
+
+
+def _member_tunnel_fields(member: Any) -> Dict[str, Any]:
+    device_vips: Dict[str, str] = {}
+    virtual_ips: List[Optional[str]] = []
+    devices_detail: List[Dict[str, Any]] = []
+    for device_key in member.device_keys:
+        short = device_key[:8].hex()
+        pubkey = cp.b64(device_key)
+        vip = member.device_vips.get(pubkey)
+        wg_public = member.device_wg_keys.get(pubkey)
+        if vip is not None:
+            device_vips[short] = vip
+        virtual_ips.append(vip)
+        devices_detail.append({
+            'id': short,
+            'pubkey': pubkey,
+            'virtual_ip': vip,
+            'wg_public': wg_public,
+        })
+    return {
+        'device_vips': device_vips,
+        'virtual_ips': virtual_ips,
+        'devices_detail': devices_detail,
+    }
 
 
 class StatusReport:
@@ -119,7 +145,8 @@ class StatusReport:
                     'peer_versions': self._facts.version_list(),
                     'members': [
                         {'name': m.name, 'principal_id': m.id,
-                         'device_count': len(m.device_keys)}
+                         'device_count': len(m.device_keys),
+                         **_member_tunnel_fields(m)}
                         for m in roster.members
                     ],
                 }

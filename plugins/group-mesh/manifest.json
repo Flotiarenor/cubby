@@ -23,7 +23,7 @@
       "brand": {
         "icon": "icon:network",
         "title": "团体组网",
-        "subtitle": "无中心 · IPv6",
+        "subtitle": "无中心 · 虚拟局域网",
         "accent": "#22d3ee"
       },
       "nav": [

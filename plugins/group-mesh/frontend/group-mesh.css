@@ -1,29 +1,15 @@
 /* ============================================================================
    group-mesh 插件前端样式。
 
-   依赖壳注入的 resources（plugin-guide §4.1，**不在 HTML 里手动引入**）：
-     · variables.css —— 主题 token：--bg-* / --text-* / --border / --accent /
-       --success / --danger / --warning / --radius* / --shadow* / --transition-*
-     · shared.css    —— 壳页面与插件页共用的组件：.btn 系列 / .field* / .toast* /
-       .obx-nav-item（+ --obx-nav-*）/ .obx-icon
-     · base.css      —— 插件 iframe 骨架：.view-body / .view-toolbar /
-       .toolbar-group / .view-sub-sidebar / .view-content / .modal / .obx-scroll…
-     · effects.css   —— 动效：.obx-glass / .obx-scroll / .obx-card-lift /
-       .obx-anim-* / .obx-stagger + --obx-radius / --obx-ease / --obx-shadow-*
-     · motion.js     —— window.Motion（本插件只用 Motion.stagger 编交错延迟）
-     · base.js       —— Bridge / Utils / Toast / confirmDialog / PluginLifecycle
+   壳注入的 variables / shared / base / effects 提供基础组件、主题 token 与动效；
+   本文件只写插件内容区：面板栅格、卡片与卡片头、KV 表、表单、表格、徽章、
+   虚拟局域网 Hero、远端两栏。颜色、圆角、阴影与过渡一律走壳 token，
+   插件私有尺寸/软色统一用 --gm-* 前缀。
 
-   本文件因此**只写壳没有的东西**：插件前缀 token、侧栏导航、面板栅格、
-   KV 表 / 徽章 / 空态 / 远端两栏的细节。颜色一律走 token，不再写死（旧版把
-   角色徽章写死成 #f59e0b / #8b5cf6，toast 用 --text-primary 当底色），
-   这样才能跟随壳的深浅主题与「外观设置」里的自定义颜色。
-
-   两条历史坑（务必保留，避免重犯）：
-   1. 曾经自绘 `.gm-modal{display:flex}`，
-      作者样式盖掉了浏览器给 `[hidden]` 的 `display:none`（同优先级作者样式胜出），
-      结果三个弹窗在打开页面时同时铺满整屏。现在弹窗一律用壳的
-      `.modal` + `.modal.active`，本文件不再出现任何弹窗容器样式。
-   2. `remote.js` 用 `style.display` 而不是 `hidden` 属性切上传按钮，理由同上。
+   两条历史坑（继续保留）：
+   1. 弹窗沿用壳的 .modal + .modal.active，本文件不写弹窗容器样式；
+   2. 用 `hidden` 属性切换显示时，必须保证作者样式里没有更高优先级的 display
+      （#app [hidden] 规则兜底，避免 display:flex 盖掉浏览器默认的 display:none）。
    ============================================================================ */
 
 /* ---------- 插件前缀 token（承接壳 token，集中定义尺寸/软色） ---------- */
@@ -34,17 +20,14 @@
   --gm-success-soft: color-mix(in srgb, var(--success) 15%, transparent);
   --gm-warn-soft: color-mix(in srgb, var(--warning) 18%, transparent);
   --gm-danger-soft: var(--danger-soft, color-mix(in srgb, var(--danger) 15%, transparent));
-  /* 页面骨架（侧栏宽度、分隔条、品牌块、顶栏）由壳渲染；本文件只负责内容区。 */
   --gm-peers-width: 272px;
+  --gm-control-h: 32px;
+  --gm-pill-radius: 999px;
 }
 
 /* ---------- 高度链 ----------
-   本页是壳 iframe 里的内容文档：`#app` 占满 iframe，`.view-body` 负责纵向伸缩，
-   `.view-content` 自己滚动。
-
-   这条链不能省：base.css 给 body 设了 `overflow: hidden`，而 `.view-body`
-   是 `flex: 1`，父级没有确定高度时它的 `min-height: 0` 链断掉，
-   `.view-content` 的 overflow-y 就不生效（内容直接被裁掉而不是滚动）。 */
+   本页是壳 iframe 里的内容文档：#app 占满 iframe，.view-content 自己滚动。
+   base.css 给 body 设了 overflow: hidden，缺少这条高度链会让内容被裁掉。 */
 html,
 body {
   height: 100%;
@@ -59,18 +42,38 @@ body {
   background: var(--bg-app);
 }
 
+/* hidden 属性统一生效（本文件里多处容器带 display:flex，不能让它盖掉 [hidden]） */
+#app [hidden] {
+  display: none;
+}
+
+/* ---------- 横幅（内核缺失 / 虚拟局域网就地状态与错误） ---------- */
+
 .gm-banner {
-  margin: 12px 16px 0;
+  margin: 0;
   padding: 12px 16px;
   border-radius: var(--gm-radius-sm);
   font-size: 13px;
+  line-height: 1.6;
   flex-shrink: 0;
 }
 
-.gm-banner-error {
-  border: 1px solid var(--danger);
-  background: var(--gm-danger-soft);
+.gm-banner strong {
+  display: block;
+  font-weight: 600;
   color: var(--text-primary);
+}
+
+.gm-banner p {
+  margin: 4px 0 0;
+  color: var(--text-primary);
+}
+
+.gm-banner code {
+  font-size: 12px;
+  padding: 1px 5px;
+  border-radius: var(--radius-sm, 4px);
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
 }
 
 .gm-banner pre {
@@ -82,18 +85,60 @@ body {
   overflow-x: auto;
 }
 
+.gm-banner-error {
+  border: 1px solid var(--danger);
+  background: var(--gm-danger-soft);
+  color: var(--text-primary);
+}
+
+.gm-banner-warn {
+  border: 1px solid color-mix(in srgb, var(--warning) 55%, var(--border));
+  background: color-mix(in srgb, var(--warning) 14%, var(--bg-surface));
+  color: var(--text-primary);
+}
+
+.gm-banner-info {
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border));
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-surface));
+  color: var(--text-primary);
+}
+
+.gm-banner-detail {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+
+#kernel-missing {
+  margin: 12px 16px 0;
+}
+
 /* ============================ 内容区 ============================ */
 
 .gm-content {
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
-  padding: 16px;
+  padding: 20px 24px 28px;
   background: transparent;
 }
 
-/* 面板是**纯显隐**切换：不销毁 DOM，切换只改 data-active。
-   与壳"iframe 常驻、切走只是 v-show"的策略一致，也让所有 id 恒存在。 */
+#gm-panels {
+  max-width: 1120px;
+  margin: 0 auto;
+}
+
+/* 远端共享是两栏工作区，激活时放宽到整行；其它面板保持居中限宽。 */
+#gm-panels:has(#panel-remote[data-active="true"]) {
+  max-width: 100%;
+}
+
+#panel-remote {
+  width: 100%;
+}
+
+/* 面板是纯显隐切换：不销毁 DOM，切换只改 data-active。 */
 .gm-panel {
   display: none;
 }
@@ -107,13 +152,15 @@ body {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
+  align-items: start;
 }
 
 .gm-card {
+  position: relative;
   border: 1px solid var(--border);
   border-top: 2px solid transparent;
   border-radius: var(--gm-radius);
-  padding: 16px 18px;
+  padding: 18px 20px;
   background: var(--bg-surface);
   box-shadow: var(--shadow-sm);
   min-width: 0;
@@ -124,9 +171,10 @@ body {
 
 .gm-card:hover {
   border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
+  box-shadow: var(--shadow-md);
 }
 
-/* 卡片顶边表达"这张卡的状态"：由 app.js 按后端状态加类，不再让用户逐行读文字 */
+/* 卡片顶边表达这张卡的状态 */
 .gm-card-ok { border-top-color: color-mix(in srgb, var(--success) 65%, transparent); }
 .gm-card-warn { border-top-color: color-mix(in srgb, var(--warning) 75%, transparent); }
 .gm-card-error { border-top-color: color-mix(in srgb, var(--danger) 70%, transparent); }
@@ -136,11 +184,67 @@ body {
   grid-column: 1 / -1;
 }
 
+/* ---------- 卡片头 ---------- */
+
+.gm-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.gm-card-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
 .gm-card h2 {
-  margin: 0 0 12px;
-  font-size: 14px;
+  margin: 0;
+  font-size: 15px;
   font-weight: 600;
+  line-height: 1.35;
   color: var(--text-primary);
+}
+
+.gm-card > h2 {
+  margin-bottom: 12px;
+}
+
+.gm-head-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 0;
+}
+
+.gm-card-head .gm-actions {
+  margin-top: 0;
+}
+
+.gm-subhead {
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-secondary);
+}
+
+/* 虚拟局域网 Hero：顶部轻度渐变光晕 */
+.gm-tun-hero {
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--accent) 8%, var(--bg-surface)) 0%,
+    var(--bg-surface) 72%);
+  box-shadow: var(--shadow-md);
+}
+
+.gm-tun-hero > .gm-banner {
+  margin-top: 12px;
 }
 
 /* 远端面板：卡片撑满可用高度，两栏内部各自滚动（页面只滚一次） */
@@ -187,19 +291,20 @@ body {
 .gm-form {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
   margin-top: 14px;
 }
 
-/* 表单控件：壳没有为 input / select / textarea 提供通用类
-   （.search-input 只适合搜索框，.field 那套挂在设置弹窗的 schema 渲染上），
-   因此这里按 token 自绘。**只有这一处**定义，三处旧副本已合并到这里。 */
+/* 表单控件：壳没有为 input / select / textarea 提供通用类，这里按 token 自绘；
+   三处面板与弹窗共用这一份定义。 */
 .gm-form input,
 .gm-form select,
 .gm-address input,
+.gm-address select,
 .modal-body input,
 .modal-body textarea {
-  padding: 6px 10px;
+  padding: 0 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm, 4px);
   background: var(--bg-surface);
@@ -209,13 +314,32 @@ body {
   transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
 }
 
+.gm-form input,
+.gm-form select,
+.gm-address input,
+.gm-address select,
+.modal-body input {
+  height: var(--gm-control-h);
+  box-sizing: border-box;
+}
+
+.gm-form .btn,
+.gm-address .btn {
+  height: var(--gm-control-h);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+}
+
 .gm-form input:focus,
 .gm-form select:focus,
 .gm-address input:focus,
+.gm-address select:focus,
 .modal-body input:focus,
 .modal-body textarea:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--gm-accent-soft);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent);
 }
 
 .gm-form input::placeholder,
@@ -242,6 +366,7 @@ body {
 .modal-body textarea {
   width: 100%;
   box-sizing: border-box;
+  padding: 8px 10px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
   resize: vertical;
@@ -258,7 +383,7 @@ body {
 .gm-table th,
 .gm-table td {
   text-align: left;
-  padding: 6px 8px;
+  padding: 7px 8px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -281,17 +406,19 @@ body {
   word-break: break-all;
 }
 
-/* ---------- 徽章 ----------
-   角色/状态色全部走壳 token（旧版写死的 #f59e0b / #8b5cf6 / #28a745 在暗色
-   主题与自定义外观下都不会跟随）。 */
+/* ---------- 徽章 ---------- */
 
 .gm-badge {
-  display: inline-block;
-  padding: 1px 8px;
-  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--gm-pill-radius);
   font-size: 11px;
+  font-weight: 500;
+  line-height: 1.5;
   border: 1px solid currentColor;
-  opacity: 0.92;
+  background: color-mix(in srgb, currentColor 8%, transparent);
   white-space: nowrap;
 }
 
@@ -299,7 +426,10 @@ body {
 .gm-badge-admin { color: var(--accent); }
 .gm-badge-member { color: var(--success); }
 .gm-badge-ok { color: var(--success); }
-.gm-badge-warn { color: var(--danger); }
+.gm-badge-warn { color: var(--warning); }
+.gm-badge-danger { color: var(--danger); }
+.gm-badge-muted { color: var(--text-secondary); }
+.gm-badge-psk { color: var(--accent); }
 
 /* ---------- 提示 / 空态 / 加载 ---------- */
 
@@ -334,7 +464,7 @@ body {
   display: block;
   height: 12px;
   margin: 6px 0;
-  border-radius: 6px;
+  border-radius: var(--radius-sm, 4px);
 }
 
 .gm-skeleton-line:last-child {
@@ -376,11 +506,363 @@ body {
   padding: 0 0 10px 18px;
 }
 
-/* ---------- 危险动作：复用壳的 .btn-danger（旧版另造了一个 .gm-btn-danger） ---------- */
+/* ---------- 危险动作 ---------- */
 
 .gm-table .btn-danger {
   padding: 3px 10px;
   font-size: 12px;
+}
+
+/* ================= 虚拟局域网（TUN）Hero ================= */
+
+.gm-tun-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.gm-tun-body .gm-empty {
+  padding: 2px 0;
+}
+
+/* 状态圆点：绿色=运行 / 中性=待机 / 黄色=注意 */
+.gm-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: var(--gm-pill-radius);
+  flex: 0 0 auto;
+  background: var(--text-muted);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--text-muted) 18%, transparent);
+}
+
+.gm-dot-ok {
+  background: var(--success);
+  box-shadow: 0 0 0 3px var(--gm-success-soft);
+}
+
+.gm-dot-idle {
+  background: var(--text-muted);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--text-muted) 18%, transparent);
+}
+
+.gm-dot-warn {
+  background: var(--warning);
+  box-shadow: 0 0 0 3px var(--gm-warn-soft);
+}
+
+.gm-tun-ip-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--gm-radius-sm);
+  background: color-mix(in srgb, var(--bg-app) 70%, var(--bg-surface));
+  min-width: 0;
+}
+
+.gm-tun-ip-block {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.gm-tun-ip-label {
+  font-size: 11px;
+  color: var(--text-secondary);
+  letter-spacing: 0.02em;
+}
+
+.gm-tun-ip {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1.2;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.gm-tun-ip-empty {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: var(--text-secondary);
+}
+
+.gm-tun-ip-row > .btn {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.gm-tun-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 18px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.gm-tun-meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.gm-tun-meta-label {
+  color: var(--text-muted);
+}
+
+.gm-tun-meta code,
+.gm-tun-peer-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.gm-tun-meta code {
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.gm-tun-guidance {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+/* 本机网络角色二选一 */
+.gm-tun-roles {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.gm-tun-roles-title {
+  font-size: 11px;
+  color: var(--text-secondary);
+  letter-spacing: 0.02em;
+}
+
+.gm-tun-role-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.gm-tun-role {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--gm-radius-sm);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--transition-fast), background var(--transition-fast),
+    box-shadow var(--transition-fast);
+}
+
+.gm-tun-role:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: var(--bg-hover);
+}
+
+.gm-tun-role:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.gm-tun-role-active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-surface));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+.gm-tun-role:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.gm-tun-role-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.gm-tun-role-desc {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+/* 自动发现的中继状态行 */
+.gm-tun-relay-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--gm-radius-sm);
+  background: color-mix(in srgb, var(--bg-app) 55%, var(--bg-surface));
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+.gm-tun-relay-status .gm-dot {
+  margin-top: 4px;
+}
+
+.gm-tun-relay-muted {
+  color: var(--text-secondary);
+}
+
+/* 隧道对端列表：紧凑的卡片式行 */
+.gm-tun-peers-wrap {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  min-width: 0;
+}
+
+.gm-tun-peers {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.gm-tun-peer {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px 14px;
+  align-items: center;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--gm-radius-sm);
+  background: color-mix(in srgb, var(--bg-app) 55%, var(--bg-surface));
+  min-width: 0;
+  transition: border-color var(--transition-fast), background var(--transition-fast);
+  animation: obxFadeUp 0.35s var(--obx-ease, ease) both;
+  animation-delay: calc(var(--obx-i, 0) * 24ms);
+}
+
+.gm-tun-peer:hover {
+  background: var(--bg-hover);
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
+}
+
+.gm-tun-peer-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.gm-tun-peer-ident {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.gm-tun-peer-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gm-tun-peer-id {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gm-tun-peer-ips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+.gm-tun-ip-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+  border-radius: var(--gm-pill-radius);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  cursor: pointer;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+
+.gm-tun-ip-pill:hover {
+  background: var(--gm-accent-soft);
+  border-color: var(--accent);
+}
+
+.gm-tun-ip-pill:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.gm-tun-peer-stats {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px 12px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.gm-tun-peer-stat {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.gm-tun-stat-label {
+  color: var(--text-muted);
+}
+
+.gm-tun-peers-empty {
+  padding: 8px 2px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.gm-tun-idle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--text-secondary);
 }
 
 /* ================= 地址交换（我的地址 / 更新对方地址） ================= */
@@ -388,9 +870,9 @@ body {
 .gm-address {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   margin: 12px 0;
-  padding: 10px 12px;
+  padding: 12px 14px;
   border: 1px solid var(--border);
   border-radius: var(--gm-radius-sm);
   background: var(--bg-app);
@@ -543,7 +1025,7 @@ body {
 .gm-remote-badge {
   flex-shrink: 0;
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: var(--gm-pill-radius);
   font-size: 10px;
   border: 1px solid var(--success);
   color: var(--success);
@@ -596,7 +1078,7 @@ body {
   color: var(--danger);
 }
 
-/* 上传弹窗里的进度行：与页面里的进度条同款配色，但留在弹窗里（用户正看着它） */
+/* 上传弹窗里的进度行：与页面里的进度条同款配色，但留在弹窗里 */
 .gm-upload-progress {
   margin: 10px 0 0;
   padding: 8px 10px;
@@ -622,19 +1104,65 @@ body {
 .gm-check input[type="checkbox"] {
   width: 16px;
   height: 16px;
+  padding: 0;
   margin: 0;
+  border: 0;
   accent-color: var(--accent);
 }
 
-/* 提示（Toast）不在本插件里定义样式：壳与插件页共用 /shell/shared.css 的 `.toast*`
+/* 提示（Toast）不在本插件里定义样式：壳与插件页共用 /shell/shared.css 的 .toast*
    规则，实现只有 /shell/toast.js 一份。 */
 
 /* ==================== 响应式 ==================== */
 
-/* 窄窗口：远端两栏改为上下堆叠（页面骨架由壳负责，内容页不再处理侧栏折叠） */
-@media (max-width: 720px) {
+/* 中等宽度先收成单列，避免两张卡挤成窄条。 */
+@media (max-width: 1040px) {
   .gm-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* 窄窗口：网格单列、虚拟 IP 行换行不溢出、远端两栏上下堆叠 */
+@media (max-width: 780px) {
+  .gm-content {
+    padding: 14px 12px 24px;
+  }
+
+  .gm-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .gm-card {
+    padding: 14px;
+  }
+
+  .gm-card-head {
+    align-items: flex-start;
+  }
+
+  .gm-tun-ip-row {
+    flex-wrap: wrap;
+  }
+
+  .gm-tun-ip {
+    font-size: 20px;
+    overflow-wrap: anywhere;
+  }
+
+  .gm-tun-ip-row > .btn {
+    margin-left: 0;
+  }
+
+  .gm-tun-role-options {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .gm-tun-peer {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .gm-tun-peer-stats {
+    justify-content: flex-start;
   }
 
   .gm-remote {
@@ -653,13 +1181,40 @@ body {
   .gm-remote-files {
     max-height: none;
   }
+
+  .gm-address-row {
+    align-items: stretch;
+  }
+
+  .gm-address-label {
+    flex-basis: 100%;
+  }
+
+  #peer-endpoint,
+  #peer-device {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .gm-form input,
+  .gm-form select {
+    flex: 1 1 180px;
+    min-width: 0;
+  }
 }
 
-/* 中等宽度：栅格一列，避免两张卡挤成窄条。
-   注意顺序：720 那条（窄窗口）在**后面**，它把 `.gm-grid` 写回单列（与这里同值）
-   并额外把远端两栏改成上下堆叠。两条规则同优先级时后者胜出，顺序不能对调。 */
-@media (max-width: 1040px) {
-  .gm-grid {
-    grid-template-columns: minmax(0, 1fr);
+@media (prefers-reduced-motion: reduce) {
+  .gm-card,
+  .gm-table tbody tr,
+  .gm-tun-peer {
+    animation: none;
+  }
+
+  .gm-card,
+  .gm-tun-peer,
+  .gm-remote-item,
+  .gm-tun-ip-pill,
+  .gm-tun-role {
+    transition: none;
   }
 }

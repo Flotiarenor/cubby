@@ -162,4 +162,14 @@ SETTINGS_SCHEMA: List[Dict[str, Any]] = [
      'sectionOrder': 30, 'order': 30,
      'help': '节点运行期间每隔这么久拉取一次注册表与团体名单，并把本机变更推给对端。'
              '默认 60 秒；调小更及时，但会更频繁地连接对端。'},
+    {'key': 'tun_role', 'label': '虚拟网本机角色', 'type': 'select',
+     'default': 'dynamic',
+     'options': [
+         {'value': 'dynamic', 'label': '普通节点（动态地址）'},
+         {'value': 'hub', 'label': '中继节点（Hub，有稳定/公网地址）'},
+     ],
+     'section': 'node', 'sectionTitle': '节点与网络',
+     'sectionDescription': '虚拟局域网拓扑与节点角色。',
+     'sectionOrder': 30, 'order': 40,
+     'help': '普通节点自动寻找团内中继节点；中继节点需有稳定或公网地址。'},
 ]
