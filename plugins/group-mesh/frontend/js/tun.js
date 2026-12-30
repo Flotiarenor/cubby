@@ -756,7 +756,10 @@ window.GroupMeshTun = (function () {
         return result;
       }
       if (successMessage) { toast(successMessage); }
-      return refresh();
+      return refresh().then(function (st) {
+        if (typeof state.onAfterAction === 'function') { state.onAfterAction(); }
+        return st;
+      });
     }).catch(function (err) {
       state.busy = false;
       state.actionError = errorText(err);
@@ -846,9 +849,13 @@ window.GroupMeshTun = (function () {
         state.errorMessage = '';
         state.actionError = '';
         renderForStatus();
+        if (typeof state.onAfterAction === 'function') { state.onAfterAction(); }
         return result;
       }
-      return refresh();
+      return refresh().then(function (st) {
+        if (typeof state.onAfterAction === 'function') { state.onAfterAction(); }
+        return st;
+      });
     }).catch(function (err) {
       state.busy = false;
       state.actionError = errorText(err);
@@ -1027,6 +1034,8 @@ window.GroupMeshTun = (function () {
     if (typeof deps.formatSize === 'function') { state.formatSize = deps.formatSize; }
     state.onStatusChange = typeof deps.onStatusChange === 'function'
       ? deps.onStatusChange : null;
+    state.onAfterAction = typeof deps.onAfterAction === 'function'
+      ? deps.onAfterAction : null;
     if (deps.rosterMembers !== undefined) {
       updateRoster(deps.rosterMembers);
     }

@@ -144,11 +144,13 @@ class GroupMeshPlugin(PluginBase):
 
     def _on_leave(self) -> None:
         for action in (self.tun.stop, self.connections.close_all,
+                       self.facts.clear_all, self.pulse.clear,
                        self.registry_store.reload):
             try:
                 action()
             except Exception:
                 pass
+        self.pulse.last_error = None
 
     # ===== 壳按名调用的钩子：名字与签名与迁移前完全一致 =====
 

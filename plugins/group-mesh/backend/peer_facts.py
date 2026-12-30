@@ -67,3 +67,10 @@ class PeerFacts:
 
     def set_notice(self, notice: Optional[Dict[str, Any]]) -> None:
         self.notice = notice
+
+    def clear_all(self) -> None:
+        """退出团体后清空全部运行期对端事实。"""
+        self.unreachable = {}
+        with self._lock:
+            self.roster_notes = {}
+        self.notice = None

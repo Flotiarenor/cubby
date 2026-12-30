@@ -221,12 +221,7 @@ class Group:
                 'group': roster.group, 'version': roster.version}
 
     def leave_group(self) -> Dict[str, Any]:
-        """退出当前团体：保留本机身份，清理名单/历史/注册表与运行态。"""
-        if callable(self._on_leave):
-            try:
-                self._on_leave()
-            except Exception as e:
-                log.warning(f'[group-mesh] 退出团体回调失败（继续清理）: {e}')
+        """退出当前团体：保留本机身份，清理名单/历史/注册表、手工对端与运行态。"""
         identity_dir = self._storage.identity_dir
         for name in ('roster.json', 'roster-history.json', 'registry.json'):
             try:
@@ -235,11 +230,22 @@ class Group:
                 pass
             except OSError as e:
                 log.warning(f'[group-mesh] 删除 {name} 失败: {e}')
+        save_peers = getattr(self._storage, 'save_manual_peers', None)
+        if callable(save_peers):
+            try:
+                save_peers([])
+            except Exception as e:
+                log.warning(f'[group-mesh] 清理手工对端列表失败: {e}')
         if hasattr(self._storage, '_roster_history_store'):
             try:
                 self._storage._roster_history_store = None
             except Exception:
                 pass
+        if callable(self._on_leave):
+            try:
+                self._on_leave()
+            except Exception as e:
+                log.warning(f'[group-mesh] 退出团体回调失败（继续清理）: {e}')
         registry_store = getattr(self._settings, 'registry_store', None)
         if registry_store is not None:
             try:

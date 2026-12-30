@@ -1165,7 +1165,10 @@ class PluginTunIntegrationTest(unittest.TestCase):
             installed = api['install_tun_service']({
                 'poll_timeout': 0.2, 'poll_interval': 0.01,
             })
-            uninstalled = api['uninstall_tun_service']()
+            client.available = False
+            uninstalled = api['uninstall_tun_service']({
+                'poll_timeout': 0.2, 'poll_interval': 0.01,
+            })
         self.assertTrue(installed['success'], installed)
         self.assertTrue(uninstalled['success'], uninstalled)
         self.assertEqual([args for _binary, args in service_calls], [

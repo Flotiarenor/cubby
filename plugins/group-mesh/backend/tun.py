@@ -33,20 +33,18 @@ SERVICE_POLL_INTERVAL = 0.4
 
 def _error_result(error: Exception, default_code: str) -> Dict[str, Any]:
     code = getattr(error, 'code', None)
-    if not isinstance(code, str) or not code:
-        code = default_code
     message = getattr(error, 'message', None)
-    if not isinstance(message, str) or not message:
-        message = str(error) or '虚拟网卡操作失败'
-    return {'success': False, 'error': message, 'code': code}
+    return {
+        'success': False,
+        'error': message if isinstance(message, str) and message else (str(error) or '虚拟网卡操作失败'),
+        'code': code if isinstance(code, str) and code else default_code,
+    }
 
 
 def _as_bool(value: Any) -> bool:
     if isinstance(value, bool):
         return value
-    if isinstance(value, str):
-        return value.strip().lower() in ('1', 'true', 'yes', 'on')
-    return bool(value)
+    return value.strip().lower() in ('1', 'true', 'yes', 'on') if isinstance(value, str) else bool(value)
 
 
 class TunManager:
@@ -80,13 +78,10 @@ class TunManager:
         try:
             status = client.safe_status()
         except Exception as e:
-            message = getattr(e, 'message', None)
-            if not isinstance(message, str) or not message:
-                message = str(e) or '读取虚拟网卡状态失败'
-            return {'available': False, 'running': False, 'error': message}
-        if isinstance(status, dict):
-            return status
-        return {'available': False, 'running': False, 'error': '虚拟网卡状态响应格式非法'}
+            return {'available': False, 'running': False,
+                    'error': str(getattr(e, 'message', None) or e or '读取虚拟网卡状态失败')}
+        return status if isinstance(status, dict) else {
+            'available': False, 'running': False, 'error': '虚拟网卡状态响应格式非法'}
 
     def _setting(self, key: str, default: Any) -> Any:
         getter = getattr(self._settings, 'setting', None)
@@ -185,12 +180,11 @@ class TunManager:
             log.warning(f'[group-mesh] 发现 Hub 失败: {type(e).__name__}')
             discovered_hubs = []
         binary = find_netd_binary()
-        service = {
-            'binary_found': binary is not None,
-            'can_install': os.name == 'nt' and binary is not None,
+        return {
+            'daemon': daemon, 'local': local, 'supported': True,
+            'service': {'binary_found': binary is not None, 'can_install': os.name == 'nt' and binary is not None},
+            'discovered_hubs': discovered_hubs,
         }
-        return {'daemon': daemon, 'local': local, 'supported': True,
-                'service': service, 'discovered_hubs': discovered_hubs}
 
     def _launch_service_command(self, binary: Path,
                                 args: List[str]) -> Optional[Dict[str, Any]]:
@@ -215,6 +209,19 @@ class TunManager:
                           'error': '未找到 cubby-netd.exe，请先构建或重新安装 Cubby'}
         return binary, None
 
+    def _poll_available(self, expect_available: bool, timeout: float, interval: float) -> bool:
+        deadline = time.monotonic() + max(0.0, timeout)
+        step = interval if interval > 0 else 0.01
+        while True:
+            client = self._get_client()
+            avail = bool(client is not None and self._safe_status(client).get('available'))
+            if avail == expect_available:
+                return True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(step, remaining))
+
     def install_service(self, opts: Any = None,
                         poll_timeout: float = SERVICE_POLL_TIMEOUT,
                         poll_interval: float = SERVICE_POLL_INTERVAL) -> Dict[str, Any]:
@@ -222,16 +229,8 @@ class TunManager:
         if err is not None or binary is None:
             return err or {'success': False, 'code': 'not_found', 'error': '未找到 cubby-netd.exe'}
         options = self._rules.opts(opts)
-        if options.get('poll_timeout') is not None:
-            try:
-                poll_timeout = float(options['poll_timeout'])
-            except (TypeError, ValueError):
-                pass
-        if options.get('poll_interval') is not None:
-            try:
-                poll_interval = float(options['poll_interval'])
-            except (TypeError, ValueError):
-                pass
+        poll_timeout = float(options.get('poll_timeout') or poll_timeout)
+        poll_interval = float(options.get('poll_interval') or poll_interval)
         args = ['--install-service']
         wintun = find_wintun_dll(binary)
         if wintun is not None:
@@ -239,26 +238,28 @@ class TunManager:
         launched = self._launch_service_command(binary, args)
         if launched is not None:
             return launched
-        deadline = time.monotonic() + max(0.0, poll_timeout)
-        interval = poll_interval if poll_interval > 0 else 0.01
-        while True:
-            client = self._get_client()
-            if client is not None and self._safe_status(client).get('available'):
-                return {'success': True, 'status': self.get_status()}
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            time.sleep(min(interval, remaining))
+        if self._poll_available(True, poll_timeout, poll_interval):
+            return {'success': True, 'status': self.get_status()}
         return {'success': False, 'code': 'timeout',
                 'error': '已请求安装服务，但尚未检测到服务响应，请稍后点重新检测',
                 'status': self.get_status()}
 
-    def uninstall_service(self) -> Dict[str, Any]:
+    def uninstall_service(self, opts: Any = None,
+                          poll_timeout: float = SERVICE_POLL_TIMEOUT,
+                          poll_interval: float = SERVICE_POLL_INTERVAL) -> Dict[str, Any]:
         binary, err = self._check_service_preconditions()
         if err is not None or binary is None:
             return err or {'success': False, 'code': 'not_found', 'error': '未找到 cubby-netd.exe'}
+        options = self._rules.opts(opts)
+        poll_timeout = float(options.get('poll_timeout') or poll_timeout)
+        poll_interval = float(options.get('poll_interval') or poll_interval)
         launched = self._launch_service_command(binary, ['--uninstall-service'])
-        return launched if launched is not None else {'success': True, 'status': self.get_status()}
+        if launched is not None:
+            return launched
+        if self._poll_available(False, poll_timeout, poll_interval):
+            return {'success': True, 'status': self.get_status()}
+        return {'success': False, 'code': 'timeout', 'status': self.get_status(),
+                'error': '已请求卸载服务，但服务尚未完全停止，请稍后点重新检测'}
 
     def _expected_state(self, opts: Any) -> Dict[str, Any]:
         options = self._rules.opts(opts)

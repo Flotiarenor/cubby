@@ -933,7 +933,8 @@
         toast: toast,
         escapeHtml: escapeHtml,
         formatSize: formatSize,
-        onStatusChange: function () { renderSideSummary(); }
+        onStatusChange: function () { renderSideSummary(); },
+        onAfterAction: function () { refresh(); }
       });
     }
     // 远端分片（js/remote.js）：把本文件的能力注入进去，它自己不碰后端与提示。
