@@ -97,25 +97,48 @@ def _format_endpoint(address: str, port: int) -> str:
     return f'{address}:{port}'
 
 
-def _peer_endpoint(registry: Optional[Registry], device_key: bytes, wg_port: int) -> Optional[str]:
+_IPV6_ULA = ipaddress.IPv6Network('fc00::/7')
+
+
+def _endpoint_rank(address: str, subnet: Optional[ipaddress.IPv4Network]) -> Optional[int]:
+    """为物理端点排优先级，过滤掉虚拟子网自身、链路本地、环回与 ULA（如 Radmin fdfd::）。"""
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return None
+    if ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+        return None
+    if isinstance(ip, ipaddress.IPv4Address):
+        if subnet is not None and ip in subnet:
+            return None
+        return 1 if ip.is_global else 2
+    if ip in _IPV6_ULA:
+        return None
+    return 0
+
+
+def _peer_endpoint(registry: Optional[Registry], device_key: bytes,
+                   wg_port: int,
+                   subnet: Optional[ipaddress.IPv4Network] = None) -> Optional[str]:
     if registry is None:
         return None
     record = registry.get(device_key)
     if record is None:
         return None
-    endpoints: List[Tuple[str, int]] = []
+    ranked: List[Tuple[int, str]] = []
     for item in record.endpoints:
         address, port = item
         if not isinstance(address, str) or not address.strip():
             continue
         if not 1 <= port <= 65535:
             continue
-        endpoints.append((address, port))
-    if not endpoints:
+        rank = _endpoint_rank(address.strip(), subnet)
+        if rank is not None:
+            ranked.append((rank, address.strip()))
+    if not ranked:
         return None
-    endpoints.sort(key=lambda pair: 0 if ':' in pair[0] else 1)
-    address, _published_port = endpoints[0]
-    return _format_endpoint(address, wg_port)
+    ranked.sort(key=lambda pair: pair[0])
+    return _format_endpoint(ranked[0][1], wg_port)
 
 
 def _iter_roster_devices(roster: Roster) -> Iterable[bytes]:
