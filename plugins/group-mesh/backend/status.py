@@ -48,7 +48,7 @@ def _member_tunnel_fields(member: Any) -> Dict[str, Any]:
 class StatusReport:
     def __init__(self, storage: Any, node: Any, discovery: Any, pulse: Any,
                  shares: Any, facts: Any, settings: SettingsPort,
-                 default_port: int) -> None:
+                 default_port: int, join_requests: Any = None) -> None:
         self._storage = storage
         self._node = node
         self._discovery = discovery
@@ -57,6 +57,16 @@ class StatusReport:
         self._facts = facts
         self._settings = settings
         self._default_port = default_port
+        self._join_requests = join_requests
+
+    def _pending_requests(self, role: Optional[str]) -> List[Dict[str, Any]]:
+        if role not in ('owner', 'admin') or self._join_requests is None:
+            return []
+        try:
+            return self._join_requests.list_pending()
+        except Exception as e:
+            log.warning(f'[group-mesh] 读取待审批申请失败: {e}')
+            return []
 
     def get_status(self) -> Dict[str, Any]:
         """界面首屏用：内核版本、身份/团体/共享项/节点的当前状态。"""
@@ -143,6 +153,7 @@ class StatusReport:
                     # 没有这两个字段，用户无法判断"我是不是还停在旧名单上"。
                     'adopted_notice': self._facts.notice,
                     'peer_versions': self._facts.version_list(),
+                    'pending_requests': self._pending_requests(role),
                     'members': [
                         {'name': m.name, 'principal_id': m.id,
                          'device_count': len(m.device_keys),

@@ -196,6 +196,12 @@ def push_registry(connection: Connection, registry: Registry) -> Dict[str, Any]:
                                'records': registry.snapshot_dicts()})
 
 
+def send_join_request(connection: Connection,
+                      payload: Dict[str, Any]) -> Dict[str, Any]:
+    """向群主节点发送受限入团申请。"""
+    return connection.request({'op': 'join_request', **payload})
+
+
 # ── 名单分发 ──────────────────────────────────────────────────────────────
 #
 # 两个方向都要带"我知道哪些历史名单"：`list` 用它换准入（对端据此判断我们确实

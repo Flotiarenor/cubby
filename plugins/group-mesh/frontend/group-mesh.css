@@ -518,6 +518,79 @@ body {
   margin-bottom: 8px;
 }
 
+/* ---------- 待审批入团申请 ---------- */
+
+.gm-pending-box {
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--warning) 55%, var(--border));
+  border-left: 3px solid var(--warning);
+  border-radius: var(--gm-radius-sm);
+  background: color-mix(in srgb, var(--warning) 12%, var(--bg-surface));
+}
+
+.gm-pending-title {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.gm-pending-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.gm-pending-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--gm-radius-sm);
+  background: var(--bg-surface);
+  min-width: 0;
+}
+
+.gm-pending-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.gm-pending-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  word-break: break-all;
+}
+
+.gm-pending-name code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+.gm-pending-meta {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
+.gm-pending-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 /* ---------- 危险动作 ---------- */
 
 .gm-table .btn-danger {

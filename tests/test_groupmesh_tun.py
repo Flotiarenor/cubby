@@ -1650,6 +1650,7 @@ class PluginGroupTunnelFieldsTest(unittest.TestCase):
         self.assertTrue(owner.identity.init_identity({'name': 'owner'})['success'])
         self.assertTrue(
             owner.identity.create_group({'group': 'demo'})['success'])
+        owner.report.get_status()
         self.assertEqual(owner.node.auto_start.call_args,
                          mock.call(True, True))
         identity = owner.storage.load_identity()
@@ -1750,6 +1751,7 @@ class PluginGroupTunnelFieldsTest(unittest.TestCase):
 
         created = owner.identity.create_group({'group': 'demo'})
         self.assertTrue(created['success'], created)
+        owner.report.get_status()
         self.assertEqual(owner.node.auto_start.call_args,
                          mock.call(True, True))
         keys = member.identity.get_device_keys()
@@ -1777,6 +1779,7 @@ class PluginGroupTunnelFieldsTest(unittest.TestCase):
         joined = member.identity.join_group({'invite': added['invite']})
         self.assertTrue(joined['success'], joined)
         self.assertTrue(member_sync.called)
+        member.report.get_status()
         self.assertEqual(member.node.auto_start.call_args,
                          mock.call(True, True))
 
@@ -1845,6 +1848,152 @@ class PluginGroupTunnelFieldsTest(unittest.TestCase):
                 _Conn(), ('192.168.1.9', 19443))
         self.assertTrue(sync.called)
         self.assertEqual(member.storage.load_roster().group, 'demo')
+
+    def test_gm2_invite_carries_bootstrap_and_writes_manual_peers(self):
+        owner = self._plugin('owner')
+        member = self._plugin('member')
+        self.assertTrue(owner.identity.init_identity({'name': 'owner'})['success'])
+        self.assertTrue(
+            owner.identity.create_group({'group': 'demo'})['success'])
+        roster = owner.storage.load_roster()
+        invite = owner.identity.invite_string(roster, [
+            ['10.144.200.5', 19443],
+            ['127.0.0.1', 19443],
+            ['203.0.113.7', 19443],
+        ])
+        self.assertTrue(invite.startswith('gm2:'))
+        raw = base64.urlsafe_b64decode(invite[4:].encode('ascii'))
+        payload = json.loads(raw.decode('utf-8'))
+        self.assertEqual(payload['v'], 2)
+        self.assertEqual(payload['bootstrap']['endpoints'],
+                         [['203.0.113.7', 19443]])
+        gm1 = owner.identity.invite_string(roster)
+        self.assertTrue(gm1.startswith('gm1:'))
+
+        pending = mock.MagicMock()
+        member.identity._on_join_pending = pending
+        joined = member.identity.join_group({'invite': invite})
+        self.assertTrue(joined['success'], joined)
+        self.assertEqual(joined['group'], 'demo')
+        peers = member.storage.load_manual_peers()
+        self.assertEqual(len(peers), 1)
+        self.assertEqual((peers[0]['host'], peers[0]['port']),
+                         ('203.0.113.7', 19443))
+        pending.assert_called_once()
+
+        other = self._plugin('other')
+        old_joined = other.identity.join_group({'invite': gm1})
+        self.assertTrue(old_joined['success'], old_joined)
+        self.assertEqual(other.storage.load_roster().group, 'demo')
+
+    def test_create_and_join_auto_initialize_identity(self):
+        creator = self._plugin('creator')
+        self.assertIsNone(creator.storage.load_identity())
+        created = creator.identity.create_group({'group': 'auto-create'})
+        self.assertTrue(created['success'], created)
+        self.assertIsNotNone(creator.storage.load_identity())
+        self.assertEqual(creator.storage.load_roster().group, 'auto-create')
+
+        joiner = self._plugin('joiner')
+        self.assertIsNone(joiner.storage.load_identity())
+        joined = joiner.identity.join_group({'invite': created['invite']})
+        self.assertTrue(joined['success'], joined)
+        self.assertIsNotNone(joiner.storage.load_identity())
+        self.assertEqual(joiner.storage.load_roster().group, 'auto-create')
+
+
+class JoinRequestE2ETest(unittest.TestCase):
+    def _real_plugin(self, label: str):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        from shell.backend.settings_store import SettingsStore
+        module = load_sibling(str(PLUGIN_DIR / 'backend' / 'main.py'),
+                              'main', 'group-mesh')
+        manifest = json.loads(
+            (PLUGIN_DIR / 'manifest.json').read_text(encoding='utf-8'))
+        plugin = module.GroupMeshPlugin(manifest, {
+            'directories': {
+                'data_root': str(Path(tmp.name) / f'data-{label}'),
+            },
+        })
+        plugin._settings_store = SettingsStore(
+            str(Path(tmp.name) / f'settings-{label}'))
+        plugin.update_setting('port', 0)
+        plugin.update_setting('bind', '127.0.0.1')
+        self.addCleanup(plugin.on_unload)
+        return plugin
+
+    def test_non_member_join_request_approval_grants_vip(self):
+        owner = self._real_plugin('owner')
+        member = self._real_plugin('member')
+        self.assertTrue(owner.identity.init_identity({'name': 'owner'})['success'])
+        self.assertTrue(member.identity.init_identity({'name': 'member'})['success'])
+        created = owner.identity.create_group({'group': 'e2e-group'})
+        self.assertTrue(created['success'], created)
+        owner.report.get_status()
+        self.assertTrue(owner.node.status()['running'])
+        owner_listening = owner.node.listening
+        self.assertIsNotNone(owner_listening)
+        owner_host, owner_port = owner_listening
+
+        joined = member.identity.join_group({'invite': created['invite']})
+        self.assertTrue(joined['success'], joined)
+        member.report.get_status()
+        self.assertTrue(member.node.status()['running'])
+        member_listening = member.node.listening
+        self.assertIsNotNone(member_listening)
+        b_identity = member.storage.load_identity()
+        b_roster = member.storage.load_roster()
+
+        from shell.groupmesh import client as mesh_client
+        payload = {
+            'name': 'member',
+            'principal': cp.b64(b_identity.principal.public_key),
+            'device': cp.b64(b_identity.device.public_key),
+            'wg_public': cp.b64(b_identity.device.wg_public),
+            'endpoints': [['127.0.0.1', int(member_listening[1])]],
+        }
+        connection = mesh_client.open_connection(
+            str(owner_host), int(owner_port), b_identity, b_roster, timeout=5.0)
+        try:
+            response = mesh_client.send_join_request(connection, payload)
+        finally:
+            connection.close()
+        self.assertTrue(response.get('accepted'))
+
+        status = owner.report.get_status()
+        pending = status['roster']['pending_requests']
+        self.assertEqual(len(pending), 1)
+        device_id = pending[0]['device_id']
+        self.assertEqual(device_id, b_identity.device.id)
+        api = owner.register_api()
+        approved = api['approve_join_request']({'device_id': device_id})
+        self.assertTrue(approved['success'], approved)
+        self.assertEqual(approved['virtual_ip'], '10.144.200.2')
+        owner_roster = owner.storage.load_roster()
+        self.assertEqual(owner_roster.version, 2)
+        b_entry = owner_roster.entry_of_device(b_identity.device.public_key)
+        self.assertIsNotNone(b_entry)
+        self.assertEqual(
+            b_entry.device_vips[cp.b64(b_identity.device.public_key)],
+            '10.144.200.2')
+        self.assertEqual(
+            owner.report.get_status()['roster']['pending_requests'], [])
+        manual = owner.storage.load_manual_peers()
+        self.assertTrue(any(
+            p.get('host') == '127.0.0.1'
+            and int(p.get('port') or 0) == int(member_listening[1])
+            for p in manual))
+
+        member.discovery.fetch_registry_from(
+            (str(owner_host), int(owner_port)), b_identity, b_roster)
+        b_updated = member.storage.load_roster()
+        self.assertEqual(b_updated.version, 2)
+        b_local = b_updated.entry_of_device(b_identity.device.public_key)
+        self.assertIsNotNone(b_local)
+        self.assertEqual(
+            b_local.device_vips[cp.b64(b_identity.device.public_key)],
+            '10.144.200.2')
 
 
 if __name__ == '__main__':

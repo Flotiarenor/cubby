@@ -239,7 +239,7 @@ class PluginContractTest(unittest.TestCase):
         keys = {item['key'] for item in self.plugin.settings_schema}
         self.assertEqual(keys, {'port', 'bind', 'group_name', 'principal_name',
                                 'ttl_days', 'download_dir', 'max_fetch_mb',
-                                'sync_interval_seconds'})
+                                'sync_interval_seconds', 'tun_role'})
         for item in self.plugin.settings_schema:
             self.assertIn('label', item)
             self.assertIn('type', item)
@@ -289,7 +289,7 @@ class PluginWorkflowTest(unittest.TestCase):
         created = self.plugin.identity.create_group({'group': 'unit-group'})
         self.assertTrue(created['success'], created)
         self.assertEqual(created['group'], 'unit-group')
-        self.assertTrue(created['invite'].startswith('gm1:'))
+        self.assertTrue(created['invite'].startswith(('gm1:', 'gm2:')))
 
         status = self.plugin.report.get_status()
         self.assertEqual(status['roster']['role'], 'owner')
@@ -1602,11 +1602,13 @@ class ApiTableTest(unittest.TestCase):
     #: 迁移前的键与顺序（逐字固定）：前端与壳按名字调用，改名即静默 404。
     EXPECTED_KEYS: ClassVar[List[str]] = [
         'get_status', 'init_identity', 'get_device_keys', 'create_group', 'join_group',
+        'leave_group', 'approve_join_request', 'reject_join_request',
         'get_invite', 'add_member', 'add_share', 'remove_share', 'refresh_share_roots',
         'peers', 'my_endpoint', 'list_peers', 'list_remote', 'download_remote',
         'upload_remote', 'upload_status', 'cancel_upload', 'materialize_remote',
         'mirror_share', 'remote_cache', 'clear_remote_cache', 'start_node', 'stop_node',
-        'get_node_status', 'get_settings', 'save_settings',
+        'get_node_status', 'get_tun_status', 'start_tun', 'stop_tun', 'set_tun_role',
+        'install_tun_service', 'uninstall_tun_service', 'get_settings', 'save_settings',
     ]
 
     #: 键 -> 入口上承载它的组件属性名。`get_settings` / `save_settings` 留在入口
@@ -1617,6 +1619,9 @@ class ApiTableTest(unittest.TestCase):
         'get_device_keys': 'identity',
         'create_group': 'identity',
         'join_group': 'identity',
+        'leave_group': 'identity',
+        'approve_join_request': 'join_requests',
+        'reject_join_request': 'join_requests',
         'get_invite': 'identity',
         'add_member': 'identity',
         'add_share': 'shares',
@@ -1637,6 +1642,12 @@ class ApiTableTest(unittest.TestCase):
         'start_node': 'node',
         'stop_node': 'node',
         'get_node_status': 'node',
+        'get_tun_status': 'tun',
+        'start_tun': 'tun',
+        'stop_tun': 'tun',
+        'set_tun_role': 'tun',
+        'install_tun_service': 'tun',
+        'uninstall_tun_service': 'tun',
     }
 
     #: 壳按名从实例上取、又不经 `register_api` 的成员。

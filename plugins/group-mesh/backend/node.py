@@ -25,7 +25,8 @@ AUTO_START_RETRY_SECONDS = 30
 class Node:
     def __init__(self, storage: Any, registry: Any, connections: Any, pulse: Any,
                  settings: SettingsPort, default_port: int,
-                 on_topology_changed: Any = None) -> None:
+                 on_topology_changed: Any = None,
+                 join_request_handler: Any = None) -> None:
         self._storage = storage
         self._registry_store = registry
         self._connections = connections
@@ -47,6 +48,7 @@ class Node:
         self._auto_start_error: Optional[str] = None
         self._auto_start_retry_at = 0.0
         self._on_topology_changed = on_topology_changed
+        self._join_request_handler = join_request_handler
 
     def _notify_topology_changed(self) -> None:
         callback = self._on_topology_changed
@@ -117,7 +119,8 @@ class Node:
                       roster_saver=self._save_roster_and_notify,
                       roster_history_loader=self._storage.load_roster_history,
                       ready=on_ready, stop_requested=self._node_stop.is_set,
-                      registry_merger=self._merge_registry_and_notify)
+                      registry_merger=self._merge_registry_and_notify,
+                      join_request_handler=self._join_request_handler)
             except OSError as e:
                 self._last_error = self.listen_error(bind, port, e)
                 log.warning(f'[group-mesh] {self._last_error}')

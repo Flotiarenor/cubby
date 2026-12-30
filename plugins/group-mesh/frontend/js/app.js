@@ -32,6 +32,11 @@
     peersCount: 0
   };
 
+  var STATUS_POLL_MS = 8000;
+  var statusPollTimer = null;
+  var lifecycleVisible = true;
+  var silentRefreshing = false;
+
   // ── 工具 ────────────────────────────────────────────────────────────────
 
   function el(id) { return document.getElementById(id); }
@@ -58,12 +63,20 @@
     var badges = {};
     if (state.sharesCount) { badges.shares = String(state.sharesCount); }
     if (state.peersCount) { badges.remote = String(state.peersCount); }
+    var statusText = state.statusText;
+    var pending = pendingRequestsCount();
+    if (pending > 0) {
+      var pendingHint = pending + ' 条待审批';
+      if (statusText.indexOf(pendingHint) < 0) {
+        statusText = statusText ? statusText + ' · ' + pendingHint : pendingHint;
+      }
+    }
     postHost({
       type: 'cubby:chrome',
       title: section ? (section.getAttribute('data-title') || '团体组网') : '团体组网',
       subtitle: section ? (section.getAttribute('data-sub') || '') : '',
       badges: badges,
-      status: { text: state.statusText, state: state.statusState },
+      status: { text: statusText, state: state.statusState },
       // 共享根是目录集合而不是当前位置：没有可表达的单一子目录，同步覆盖全部根。
       freshness_scope: ''
     });
@@ -163,6 +176,119 @@
       current = current.parentNode || current.parentElement;
     }
     return '';
+  }
+
+  function pendingRequestsCount() {
+    var roster = state.status && state.status.roster;
+    return roster && Array.isArray(roster.pending_requests)
+      ? roster.pending_requests.length : 0;
+  }
+
+  function formatRequestTime(value) {
+    if (value === null || value === undefined || value === '') { return ''; }
+    if (typeof value === 'number' && isFinite(value)) {
+      var ms = value < 1e12 ? value * 1000 : value;
+      var date = new Date(ms);
+      if (!isNaN(date.getTime())) { return date.toLocaleString(); }
+    }
+    return String(value);
+  }
+
+  function pendingEndpointText(endpoints) {
+    if (!Array.isArray(endpoints)) { return ''; }
+    var list = [];
+    endpoints.forEach(function (endpoint) {
+      var text = '';
+      if (Array.isArray(endpoint) && endpoint.length >= 2) {
+        text = String(endpoint[0]) + ':' + String(endpoint[1]);
+      } else if (endpoint && typeof endpoint === 'object') {
+        if (endpoint.endpoint) {
+          text = String(endpoint.endpoint);
+        } else if (endpoint.address && endpoint.port) {
+          text = String(endpoint.address) + ':' + String(endpoint.port);
+        } else if (endpoint.host && endpoint.port) {
+          text = String(endpoint.host) + ':' + String(endpoint.port);
+        }
+      } else if (endpoint) {
+        text = String(endpoint);
+      }
+      if (text && list.indexOf(text) < 0) { list.push(text); }
+    });
+    return list.join('，');
+  }
+
+  function pendingRequestsHtml(roster) {
+    var list = roster && Array.isArray(roster.pending_requests)
+      ? roster.pending_requests : [];
+    if (!list.length) { return ''; }
+    var items = list.map(function (item) {
+      item = item || {};
+      var deviceId = String(item.device_id || '');
+      var name = String(item.name || '未命名设备');
+      var metaParts = [];
+      var timeText = formatRequestTime(item.requested_at);
+      if (timeText) { metaParts.push('申请时间：' + escapeHtml(timeText)); }
+      var endpointText = pendingEndpointText(item.endpoints);
+      if (endpointText) { metaParts.push('端点：' + escapeHtml(endpointText)); }
+      var metaHtml = metaParts.length
+        ? '<div class="gm-pending-meta">' + metaParts.join(' · ') + '</div>'
+        : '';
+      return '<div class="gm-pending-item">' +
+        '<div class="gm-pending-info">' +
+        '<div class="gm-pending-name">' + escapeHtml(name) +
+        ' <code>' + escapeHtml(deviceId) + '</code></div>' +
+        metaHtml +
+        '</div>' +
+        '<div class="gm-pending-actions">' +
+        '<button type="button" class="btn btn-sm btn-primary" data-approve-device="' +
+        escapeHtml(deviceId) + '">同意</button>' +
+        '<button type="button" class="btn btn-sm" data-reject-device="' +
+        escapeHtml(deviceId) + '">拒绝</button>' +
+        '</div>' +
+        '</div>';
+    }).join('');
+    return '<div class="gm-pending-box">' +
+      '<div class="gm-pending-title">待审批入团申请（' +
+      escapeHtml(String(list.length)) + '）</div>' +
+      '<div class="gm-pending-list">' + items + '</div>' +
+      '</div>';
+  }
+
+  function findJoinRequestAction(node, root) {
+    var current = node;
+    while (current && current !== root) {
+      if (current.getAttribute) {
+        var approve = current.getAttribute('data-approve-device');
+        if (approve) { return { action: 'approve', deviceId: approve }; }
+        var reject = current.getAttribute('data-reject-device');
+        if (reject) { return { action: 'reject', deviceId: reject }; }
+      }
+      if (current.dataset) {
+        if (current.dataset.approveDevice) {
+          return { action: 'approve', deviceId: current.dataset.approveDevice };
+        }
+        if (current.dataset.rejectDevice) {
+          return { action: 'reject', deviceId: current.dataset.rejectDevice };
+        }
+      }
+      current = current.parentNode || current.parentElement;
+    }
+    return null;
+  }
+
+  function handleJoinRequest(action, deviceId) {
+    if (!deviceId) { return Promise.resolve(null); }
+    var reject = action === 'reject';
+    var method = reject ? 'reject_join_request' : 'approve_join_request';
+    return call(method, { device_id: deviceId }).then(function (res) {
+      if (!res || res.success === false) {
+        toast((res && res.error) || (reject ? '拒绝失败' : '同意失败'), true);
+        return res;
+      }
+      toast(reject ? '已拒绝该申请' : '已同意入团，正在自动同步名单');
+      refresh();
+      return res;
+    }).catch(showError);
   }
 
   /**
@@ -449,9 +575,10 @@
     cardOf('roster-body', (!inRoster || stale.expired) ? 'gm-card-warn' : 'gm-card-ok');
     var rosterWarn = inRoster ? '' :
       '<div class="gm-banner gm-banner-warn" style="margin-bottom: 12px;">' +
-      '<strong>本机尚未被群主登记</strong>' +
-      '<p>已导入团体名单，但本机尚未被群主登记。请把「本机身份」里的设备名片发给群主添加，' +
-      '再点下方「导入新版邀请串」完成入团。</p></div>';
+      '<strong>等待群主同意</strong>' +
+      '<p>已向群主发送入团申请，正在等待群主同意（同意后本页会自动刷新进入团体）。' +
+      '若群主暂不在线，也可以把本机设备名片发给对方手动添加，或点下方导入新版邀请码。</p></div>';
+    var pendingHtml = pendingRequestsHtml(roster);
     body.innerHTML = rosterWarn +
       '<dl class="gm-kv">' +
       '<dt>团体</dt><dd>' + escapeHtml(roster.group) + '</dd>' +
@@ -459,7 +586,7 @@
       '<dt>你的角色</dt><dd>' + roleBadge(roster.role) + '</dd>' +
       '<dt>成员</dt><dd>' + escapeHtml(roster.member_count) + ' 人（管理员 ' +
       escapeHtml(roster.admin_count) + '）</dd>' +
-      '</dl>' + staleNote +
+      '</dl>' + staleNote + pendingHtml +
       '<table class="gm-table"><thead><tr><th>成员</th><th>主体 ID</th><th>设备</th>' +
       '<th>虚拟 IP</th></tr></thead>' +
       '<tbody>' + rows + '</tbody></table>';
@@ -690,6 +817,8 @@
       try { tunSummary = window.GroupMeshTun.summary() || ''; } catch (e) { tunSummary = ''; }
       if (tunSummary) { parts.push(String(tunSummary)); }
     }
+    var pendingCount = pendingRequestsCount();
+    if (pendingCount > 0) { parts.push(pendingCount + ' 条待审批'); }
     state.statusText = parts.join(' · ');
     state.statusState = level;
     pushChrome();
@@ -748,6 +877,70 @@
     });
   }
 
+  function hasActiveModal() {
+    if (!document) { return false; }
+    if (typeof document.querySelector === 'function') {
+      try {
+        if (document.querySelector('.modal.active')) { return true; }
+      } catch (e) {
+        // 忽略选择器兼容性异常，继续用下面的遍历兜底
+      }
+    }
+    if (typeof document.querySelectorAll === 'function') {
+      var modals = document.querySelectorAll('.modal');
+      for (var i = 0; i < modals.length; i += 1) {
+        if (modals[i] && modals[i].classList &&
+            modals[i].classList.contains('active')) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function statusPollAllowed() {
+    return lifecycleVisible && !(document && document.hidden);
+  }
+
+  function stopStatusPolling() {
+    if (statusPollTimer) {
+      clearInterval(statusPollTimer);
+      statusPollTimer = null;
+    }
+  }
+
+  /** 静默刷新：不触发 renderLoading()，失败也不弹 Toast。 */
+  function silentRefresh() {
+    if (silentRefreshing) { return Promise.resolve(null); }
+    silentRefreshing = true;
+    return call('get_status').then(function (status) {
+      silentRefreshing = false;
+      state.status = status;
+      render();
+      return status;
+    }).catch(function () {
+      silentRefreshing = false;
+      return null;
+    });
+  }
+
+  function tickStatusPolling() {
+    if (!statusPollAllowed()) {
+      stopStatusPolling();
+      return;
+    }
+    if (hasActiveModal()) { return; }
+    silentRefresh();
+  }
+
+  function startStatusPolling() {
+    if (statusPollTimer || !statusPollAllowed()) { return; }
+    statusPollTimer = setInterval(tickStatusPolling, STATUS_POLL_MS);
+    if (statusPollTimer && typeof statusPollTimer.unref === 'function') {
+      statusPollTimer.unref();
+    }
+  }
+
   function showInvite(title, text) {
     var box = el('invite-box');
     box.querySelector('h3').textContent = title;
@@ -766,7 +959,13 @@
     var rosterBody = el('roster-body');
     if (rosterBody) {
       rosterBody.addEventListener('click', function (event) {
-        var ip = findCopyVipTarget(event && event.target, rosterBody);
+        var target = event && event.target;
+        var requestAction = findJoinRequestAction(target, rosterBody);
+        if (requestAction) {
+          handleJoinRequest(requestAction.action, requestAction.deviceId);
+          return;
+        }
+        var ip = findCopyVipTarget(target, rosterBody);
         if (ip) { copyVip(ip); }
       });
     }
@@ -911,30 +1110,44 @@
 
   /** 切回前台：按全部共享根同步一次，共享根的用量/条目数在回来时就能更新。 */
   function bindLifecycle() {
-    function onShow() { syncFreshness(true); }
-    function startTunPolling() {
+    function startPolling() {
+      lifecycleVisible = true;
       if (window.GroupMeshTun && typeof window.GroupMeshTun.startPolling === 'function') {
         window.GroupMeshTun.startPolling();
       }
+      startStatusPolling();
     }
-    function stopTunPolling() {
+    function stopPolling() {
+      lifecycleVisible = false;
+      stopStatusPolling();
       if (window.GroupMeshTun && typeof window.GroupMeshTun.stopPolling === 'function') {
         window.GroupMeshTun.stopPolling();
       }
     }
+    function onShow() {
+      syncFreshness(true);
+      startPolling();
+    }
+    function onHide() { stopPolling(); }
+    function onDispose() { stopPolling(); }
     var lifecycle = window.PluginLifecycle;
     if (lifecycle && typeof lifecycle.onShow === 'function') {
       lifecycle.onShow(onShow);
-      lifecycle.onShow(startTunPolling);
-      if (typeof lifecycle.onHide === 'function') { lifecycle.onHide(stopTunPolling); }
-      if (typeof lifecycle.onDispose === 'function') { lifecycle.onDispose(stopTunPolling); }
-      return;
-    }
-    if (typeof window.onShow === 'function' && typeof window.onHide === 'function') {
+      if (typeof lifecycle.onHide === 'function') { lifecycle.onHide(onHide); }
+      if (typeof lifecycle.onDispose === 'function') { lifecycle.onDispose(onDispose); }
+    } else if (typeof window.onShow === 'function' && typeof window.onHide === 'function') {
       window.onShow(onShow);
-      window.onShow(startTunPolling);
-      window.onHide(stopTunPolling);
-      if (typeof window.onDispose === 'function') { window.onDispose(stopTunPolling); }
+      window.onHide(onHide);
+      if (typeof window.onDispose === 'function') { window.onDispose(onDispose); }
+    }
+    if (document && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', function () {
+        if (document.hidden) {
+          stopStatusPolling();
+        } else if (lifecycleVisible) {
+          startStatusPolling();
+        }
+      });
     }
   }
 
@@ -973,6 +1186,7 @@
       });
     }
     refresh();
+    startStatusPolling();
   }
 
   // 装载期绝不触碰 DOM：tests/js/plugin_asset_contract.mjs 用空 DOM 替身按声明顺序

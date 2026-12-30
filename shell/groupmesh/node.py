@@ -130,6 +130,8 @@ class Node:
     stop_requested: Optional[Callable[[], bool]] = None
     # 合并对端推送的注册表快照；返回被采纳的记录数。
     registry_merger: Optional[Callable[[Registry], int]] = None
+    # 处理非成员的受限入团申请；参数为握手认证的设备公钥与请求负载。
+    join_request_handler: Optional[Callable[[bytes, Dict[str, Any]], Any]] = None
 
     @property
     def device_key(self) -> bytes:
@@ -205,7 +207,7 @@ class Node:
         op = request.get('op')
         if not isinstance(op, str):
             return {'status': 'error', 'code': 'bad_request', 'error': '缺少 op 字段'}
-        if not peer.member and op != 'roster':
+        if not peer.member and op not in ('roster', 'join_request'):
             return {'status': 'error', 'code': 'not-in-roster',
                     'error': f'设备 {peer.device_id} 不在本机团体名单里，'
                              f'只能拉取名单（op=roster），不能 {op!r}'}
@@ -217,6 +219,7 @@ class Node:
             'write': self._op_write,
             'registry': self._op_registry,
             'roster': self._op_roster,
+            'join_request': self._op_join_request,
         }.get(op)
         if handler is None:
             return {'status': 'error', 'code': 'bad_request', 'error': f'未知操作 {op!r}'}
@@ -450,6 +453,17 @@ class Node:
 
     # ── 名单分发 ──────────────────────────────────────────────────────────
 
+    def _op_join_request(self, request: Dict[str, Any],
+                         peer: PeerIdentity) -> Dict[str, Any]:
+        if self.join_request_handler is None:
+            raise RemoteFailure('unsupported', '对端不支持在线入团申请')
+        requested = request.get('device')
+        expected = base64.b64encode(peer.device_key).decode('ascii')
+        if not isinstance(requested, str) or requested != expected:
+            raise RemoteFailure('forbidden', '设备公钥与握手认证身份不一致')
+        self.join_request_handler(peer.device_key, request)
+        return {'status': 'ok', 'accepted': True}
+
     def _op_roster(self, request: Dict[str, Any], peer: PeerIdentity) -> Dict[str, Any]:
         """交换团体名单。
 
@@ -647,7 +661,8 @@ def serve(host: str, port: int, identity: Identity, roster: Optional[Roster],
           ready: Optional[Callable[[socket.socket], None]] = None,
           on_error: Optional[Callable[[socket.socket, BaseException], None]] = None,
           stop_requested: Optional[Callable[[], bool]] = None,
-          registry_merger: Optional[Callable[[Registry], int]] = None) -> None:
+          registry_merger: Optional[Callable[[Registry], int]] = None,
+          join_request_handler: Optional[Callable[[bytes, Dict[str, Any]], Any]] = None) -> None:
     """在一个 TCP 端口上服务任何已加入团体的设备。
 
     单一连接失败只影响那条连接：握手或请求出错即断开，监听循环继续
@@ -669,7 +684,8 @@ def serve(host: str, port: int, identity: Identity, roster: Optional[Roster],
                 roster_saver=roster_saver,
                 roster_history_loader=roster_history_loader,
                 stop_requested=stop_requested,
-                registry_merger=registry_merger)
+                registry_merger=registry_merger,
+                join_request_handler=join_request_handler)
     family = socket.AF_INET6 if ':' in host else socket.AF_INET
     listener = socket.socket(family, socket.SOCK_STREAM)
     try:

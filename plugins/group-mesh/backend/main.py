@@ -34,6 +34,7 @@ _uploads = load_sibling(__file__, 'uploads', 'group_mesh')
 _upload = load_sibling(__file__, 'upload', 'group_mesh')
 _net_client = load_sibling(__file__, 'net_client', 'group_mesh')
 _tun = load_sibling(__file__, 'tun', 'group_mesh')
+_join_requests = load_sibling(__file__, 'join_requests', 'group_mesh')
 
 
 class GroupMeshPlugin(PluginBase):
@@ -66,15 +67,19 @@ class GroupMeshPlugin(PluginBase):
                                   self.node, self.facts, self.pulse, rules)
         self.identity = _group.Group(self.storage, self, rules,
                                      on_leave=self._on_leave,
-                                     on_topology_changed=self._on_topology_changed,
-                                     on_group_ready=self._on_group_ready)
+                                     on_topology_changed=self._on_topology_changed)
+        self.join_requests = _join_requests.JoinRequests(
+            self.storage, self.registry_store, self.identity,
+            self.discovery, shared_lock, self.pulse)
+        self.node._join_request_handler = self.join_requests.record
+        self.identity._on_join_pending = self.join_requests.send_join_requests
         self.shares = _shares.Shares(
             self.storage, self.node, self, shared_lock, rules,
             global_data_root, lambda: engine_for(self),
             paths=_share_paths.SharePaths())
         self.report = _status.StatusReport(self.storage, self.node, self.discovery,
                                            self.pulse, self.shares, self.facts, self,
-                                           _const.DEFAULT_PORT)
+                                           _const.DEFAULT_PORT, self.join_requests)
         self.remote = _remote.Remote(self.storage, self.registry_store, self.connections,
                                      rules)
         self.materialize = _materialize.Materialize(
@@ -95,6 +100,8 @@ class GroupMeshPlugin(PluginBase):
             'create_group': self.identity.create_group,
             'join_group': self.identity.join_group,
             'leave_group': self.identity.leave_group,
+            'approve_join_request': self.join_requests.approve,
+            'reject_join_request': self.join_requests.reject,
             'get_invite': self.identity.get_invite,
             'add_member': self.identity.add_member,
             'add_share': self.shares.add_share,
@@ -141,9 +148,6 @@ class GroupMeshPlugin(PluginBase):
     def _on_topology_changed(self) -> None:
         self._safe_call(self.tun.sync_if_running)
 
-    def _on_group_ready(self) -> None:
-        self._safe_call(self.node.auto_start, True, True)
-
     def _on_leave(self) -> None:
         lock = getattr(self.discovery, '_sync_lock', None)
         if lock is not None:
@@ -170,6 +174,7 @@ class GroupMeshPlugin(PluginBase):
                 pass
         self._safe_call(self.storage.save_manual_peers, [])
         self._safe_call(self.facts.clear_all)
+        self._safe_call(self.join_requests.clear)
         self._safe_call(self.registry_store.reload)
 
     # ===== 壳按名调用的钩子：名字与签名与迁移前完全一致 =====
@@ -231,8 +236,7 @@ class GroupMeshPlugin(PluginBase):
 
     def on_unload(self) -> None:
         # 插件卸载必须留不下监听线程、上传线程与出站连接，否则重载会撞端口占用。
-        # 先立起卸载标志：取消是"到分块边界才生效"，而新实例可能已经开始读同一个
-        # 数据根了。
+        # 先立起卸载标志：取消是到分块边界才生效，避免新实例抢同一个数据根。
         self.uploads.begin_unload()
         self.discovery.stop()
         self.uploads.cancel_all()
