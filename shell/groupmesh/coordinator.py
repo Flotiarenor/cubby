@@ -432,11 +432,14 @@ class MeshCoordinator:
         if not (1 <= len(clean_name) <= 60):
             raise MeshError('bad_request', '账号昵称长度需在 1~60 个字符之间')
         clean_dev = (device_name or '').strip() or self._default_device_name()
+        # Start the listener before creating the account: if the configured
+        # bind/port is unavailable, fail without persisting a half-created
+        # identity that can never be retried through create_account.
+        self.ensure_listener()
         self.agent.call_json(
             'crypto.create_account',
             {'name': clean_name, 'device_name': clean_dev},
         )
-        self.ensure_listener()
         personal = self.store.create_space(
             name='我的设备',
             icon='monitor',

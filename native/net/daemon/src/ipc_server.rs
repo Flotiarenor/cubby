@@ -180,11 +180,27 @@ fn configured_windows_allowed_sid() -> Option<String> {
 #[cfg(windows)]
 fn build_windows_pipe_sddl(server_sid: Option<&str>, allowed_sid: Option<&str>) -> String {
     let mut sddl = String::from("D:(A;;GA;;;SY)(A;;GA;;;BA)");
-    if let Some(sid) = allowed_sid {
+    let mut has_explicit_user = false;
+
+    if let Some(sid) = allowed_sid.map(str::trim).filter(|s| !s.is_empty()) {
         sddl.push_str(&format!("(A;;GRGW;;;{sid})"));
-    } else if let Some(sid) = server_sid.filter(|s| *s != SYSTEM_SID_STR) {
-        sddl.push_str(&format!("(A;;GRGW;;;{sid})"));
+        has_explicit_user = true;
     }
+
+    if let Some(sid) = server_sid.map(str::trim).filter(|s| !s.is_empty()) {
+        if sid != SYSTEM_SID_STR && Some(sid) != allowed_sid.map(str::trim) {
+            sddl.push_str(&format!("(A;;GRGW;;;{sid})"));
+            has_explicit_user = true;
+        }
+    }
+
+    // 以 SYSTEM 服务运行且未显式指定 CUBBY_NETD_ALLOWED_SID 时：
+    // Windows UAC 拆分令牌下，非提权的管理员桌面进程无法凭 BA 打开管道（会报 os error 5），
+    // 因此允许 IU 打开句柄，再由 check_windows_pipe_client 做 TokenLinkedToken 强鉴权。
+    if !has_explicit_user {
+        sddl.push_str("(A;;GRGW;;;IU)");
+    }
+
     sddl
 }
 
@@ -551,6 +567,26 @@ async fn read_line_limited<R: AsyncBufRead + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_pipe_sddl_grants_interactive_users_only_without_explicit_user() {
+        let system_fallback = build_windows_pipe_sddl(Some("S-1-5-18"), None);
+        assert_eq!(system_fallback, "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)");
+
+        let explicit_allowed =
+            build_windows_pipe_sddl(Some("S-1-5-18"), Some("S-1-5-21-1-2-3-1001"));
+        assert!(!explicit_allowed.contains("(A;;GRGW;;;IU)"));
+        assert!(explicit_allowed.contains("(A;;GRGW;;;S-1-5-21-1-2-3-1001)"));
+
+        let non_system = build_windows_pipe_sddl(Some("S-1-5-21-1-2-3-1001"), None);
+        assert!(!non_system.contains("(A;;GRGW;;;IU)"));
+        assert!(non_system.contains("(A;;GRGW;;;S-1-5-21-1-2-3-1001)"));
+
+        let explicit_system = build_windows_pipe_sddl(Some("S-1-5-18"), Some("S-1-5-18"));
+        assert!(!explicit_system.contains("(A;;GRGW;;;IU)"));
+        assert!(explicit_system.contains("(A;;GRGW;;;S-1-5-18)"));
+    }
 
     #[tokio::test]
     async fn line_reader_enforces_limit_and_handles_crlf() {

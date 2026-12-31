@@ -106,10 +106,9 @@
   function openModal(id) {
     var node = el(id);
     if (!node) { return; }
+    node.classList.add('active');
     if (window.Shell && window.Shell.dialog && typeof window.Shell.dialog.open === 'function') {
       window.Shell.dialog.open(node);
-    } else {
-      node.classList.add('active');
     }
   }
 
