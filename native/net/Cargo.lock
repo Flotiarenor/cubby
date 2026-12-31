@@ -313,6 +313,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "cubby-mesh-agent"
+version = "0.1.0"
+dependencies = [
+ "argon2",
+ "base64 0.23.1",
+ "chacha20poly1305",
+ "cubby-net-core",
+ "cubby-net-crypto",
+ "serde",
+ "serde_json",
+ "socket2",
+ "tokio",
+ "tokio-rustls",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "cubby-net-core"
 version = "0.1.0"
 dependencies = [

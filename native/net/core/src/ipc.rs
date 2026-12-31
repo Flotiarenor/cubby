@@ -6,15 +6,19 @@ use serde_json::Value;
 
 use crate::config::TunnelConfig;
 
-pub const MAX_LINE_BYTES: usize = 1024 * 1024;
+pub const MAX_LINE_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
     BadRequest,
+    InvalidConfig,
     Unauthorized,
+    IpcUnauthorized,
     NotRunning,
     TunError,
+    ApplyFailedRolledBack,
+    ApplyDegraded,
     AclViolation,
     Internal,
 }
@@ -84,14 +88,32 @@ impl Response {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VirtualSpaceStatus {
+    pub space_id: String,
+    pub subnet: String,
+    pub local_vip: Ipv4Addr,
+    pub enabled: bool,
+    pub address_present: bool,
+    pub forwarding_active: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TunnelStatus {
     pub running: bool,
+    #[serde(default)]
+    pub degraded: bool,
+    #[serde(default)]
+    pub data_plane_pq: bool,
+    #[serde(default)]
+    pub applied_config_id: u64,
     pub interface_name: String,
     pub virtual_ip: Ipv4Addr,
     pub prefix_len: u8,
     pub mtu: u16,
     pub listen_port: u16,
     pub enable_forward: bool,
+    #[serde(default)]
+    pub virtual_spaces: Vec<VirtualSpaceStatus>,
     pub peers: Vec<crate::peer_table::PeerStats>,
 }
 
@@ -143,11 +165,18 @@ pub async fn dispatch(controller: &dyn TunnelController, request: Request) -> Re
 
 async fn apply_config(controller: &dyn TunnelController, params: Value) -> Result<Value, IpcError> {
     let config_value = params.get("config").cloned().unwrap_or(params);
+    let is_v3 =
+        config_value.get("schema").is_some() || config_value.get("virtual_spaces").is_some();
+    let err_code = if is_v3 {
+        ErrorCode::InvalidConfig
+    } else {
+        ErrorCode::BadRequest
+    };
     let config: TunnelConfig = serde_json::from_value(config_value)
-        .map_err(|e| IpcError::new(ErrorCode::BadRequest, format!("invalid config: {e}")))?;
+        .map_err(|e| IpcError::new(err_code, format!("invalid config: {e}")))?;
     config
         .validate()
-        .map_err(|e| IpcError::new(ErrorCode::BadRequest, format!("invalid config: {e}")))?;
+        .map_err(|e| IpcError::new(err_code, format!("invalid config: {e}")))?;
     controller.apply_config(config).await
 }
 

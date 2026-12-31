@@ -342,6 +342,7 @@ mod tests {
         assert_eq!(stopped, serde_json::json!({ "running": false }));
 
         let config = TunnelConfig {
+            schema: None,
             interface_name: "cubby0".to_owned(),
             private_key: BASE64_STANDARD.encode([1u8; 32]),
             virtual_ip: Ipv4Addr::new(10, 0, 0, 1),
@@ -349,12 +350,15 @@ mod tests {
             mtu: 1420,
             listen_port: 0,
             enable_forward: false,
+            virtual_spaces: Vec::new(),
             peers: vec![PeerConfig {
                 device_id: "peer-a".to_owned(),
+                device_key_fp: None,
                 public_key: BASE64_STANDARD.encode([2u8; 32]),
                 preshared_key: None,
+                psk_epoch: None,
                 endpoint: None,
-                allowed_ips: vec!["10.0.0.2/32".to_owned()],
+                allowed_ips: vec!["10.0.0.2/32".into()],
                 persistent_keepalive_secs: None,
             }],
         };

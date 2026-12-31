@@ -521,8 +521,39 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let acceptor = TlsAcceptor::from(server_cfg);
-    let mut tls = acceptor.accept(tcp).await.map_err(classify_tls_error)?;
+    let tls = acceptor.accept(tcp).await.map_err(classify_tls_error)?;
+    complete_server_auth_after_tls(tls, local_device, local_cert).await
+}
 
+pub async fn accept_pq_tls_server<S>(
+    tcp: S,
+    server_cfg: Arc<ServerConfig>,
+) -> Result<(tokio_rustls::server::TlsStream<S>, bool), HandshakeError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let acceptor = TlsAcceptor::from(server_cfg);
+    let tls = acceptor.accept(tcp).await.map_err(classify_tls_error)?;
+    let (_, conn) = tls.get_ref();
+    if conn.negotiated_key_exchange_group().map(|g| g.name())
+        != Some(rustls::NamedGroup::X25519MLKEM768)
+    {
+        return Err(HandshakeError::PqHandshakeRequired(
+            "negotiated group is not X25519MLKEM768".to_owned(),
+        ));
+    }
+    let has_client_cert = conn.peer_certificates().is_some_and(|c| !c.is_empty());
+    Ok((tls, has_client_cert))
+}
+
+pub async fn complete_server_auth_after_tls<S>(
+    mut tls: tokio_rustls::server::TlsStream<S>,
+    local_device: &DeviceKeys,
+    local_cert: &Value,
+) -> Result<(tokio_rustls::server::TlsStream<S>, AuthenticatedPeer), HandshakeError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let peer_tls_pub = {
         let (_, conn) = tls.get_ref();
         if conn.negotiated_key_exchange_group().map(|g| g.name())
@@ -751,7 +782,18 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let acceptor = TlsAcceptor::from(server_cfg);
-    let mut tls = acceptor.accept(tcp).await.map_err(classify_tls_error)?;
+    let tls = acceptor.accept(tcp).await.map_err(classify_tls_error)?;
+    complete_server_pair_after_tls(tls, primary_device, primary_cert).await
+}
+
+pub async fn complete_server_pair_after_tls<S>(
+    mut tls: tokio_rustls::server::TlsStream<S>,
+    primary_device: &DeviceKeys,
+    primary_cert: &Value,
+) -> Result<(tokio_rustls::server::TlsStream<S>, ClientPairClaim), HandshakeError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     if tls
         .get_ref()
         .1

@@ -36,6 +36,7 @@ fn keypair(seed: u8) -> (String, String) {
 
 fn base_config(private_key: &str, virtual_ip: Ipv4Addr) -> TunnelConfig {
     TunnelConfig {
+        schema: None,
         interface_name: "cubby0".to_owned(),
         private_key: private_key.to_owned(),
         virtual_ip,
@@ -43,6 +44,7 @@ fn base_config(private_key: &str, virtual_ip: Ipv4Addr) -> TunnelConfig {
         mtu: 1420,
         listen_port: 0,
         enable_forward: false,
+        virtual_spaces: Vec::new(),
         peers: Vec::new(),
     }
 }
@@ -56,13 +58,12 @@ fn peer_config(
 ) -> PeerConfig {
     PeerConfig {
         device_id: device_id.to_owned(),
+        device_key_fp: None,
         public_key: public_key.to_owned(),
         preshared_key: preshared_key.map(str::to_owned),
+        psk_epoch: None,
         endpoint: endpoint.map(|addr| addr.to_string()),
-        allowed_ips: allowed_ips
-            .iter()
-            .map(|value| (*value).to_owned())
-            .collect(),
+        allowed_ips: allowed_ips.iter().map(|value| (*value).into()).collect(),
         persistent_keepalive_secs: None,
     }
 }
@@ -597,6 +598,136 @@ async fn dual_tunn_grace_period_decrypts_inflight_packets_during_async_psk_rotat
         .expect("timeout reply")
         .expect("reply pkt");
     assert_eq!(got_reply, reply);
+
+    node_a.stop().await;
+    node_b.stop().await;
+}
+
+#[tokio::test]
+async fn tunnel_v3_concurrent_multi_space_routing_and_strict_cross_space_isolation() {
+    use cubby_net_core::config::{AllowedIpEntry, SCHEMA_TUNNEL_V3, VirtualSpaceConfig};
+
+    let (private_a, public_a) = keypair(91);
+    let (private_b, public_b) = keypair(92);
+    let psk = encoded32(93);
+
+    let sp1_a = Ipv4Addr::new(100, 88, 14, 1);
+    let sp1_b = Ipv4Addr::new(100, 88, 14, 2);
+    let sp2_a = Ipv4Addr::new(10, 140, 20, 1);
+    let sp2_b = Ipv4Addr::new(10, 140, 20, 2);
+
+    let make_v3 = |priv_key: &str,
+                   peer_pub: &str,
+                   vip1: Ipv4Addr,
+                   peer_vip1: &str,
+                   vip2: Ipv4Addr,
+                   peer_vip2: &str| TunnelConfig {
+        schema: Some(SCHEMA_TUNNEL_V3.to_owned()),
+        interface_name: "cubby0".to_owned(),
+        private_key: priv_key.to_owned(),
+        virtual_ip: Ipv4Addr::UNSPECIFIED,
+        prefix_len: 24,
+        mtu: 1420,
+        listen_port: 0,
+        enable_forward: false,
+        virtual_spaces: vec![
+            VirtualSpaceConfig {
+                space_id: "00000000000000000000000000000001".to_owned(),
+                subnet: "100.88.14.0/24".to_owned(),
+                local_vip: vip1,
+                enabled: true,
+                hub_forwarding: true,
+            },
+            VirtualSpaceConfig {
+                space_id: "00000000000000000000000000000002".to_owned(),
+                subnet: "10.140.20.0/24".to_owned(),
+                local_vip: vip2,
+                enabled: true,
+                hub_forwarding: true,
+            },
+        ],
+        peers: vec![PeerConfig {
+            device_id: String::new(),
+            device_key_fp: Some("peer_fp_01".to_owned()),
+            public_key: peer_pub.to_owned(),
+            preshared_key: Some(psk.clone()),
+            psk_epoch: Some(1),
+            endpoint: None,
+            allowed_ips: vec![
+                AllowedIpEntry::Scoped {
+                    space_id: "00000000000000000000000000000001".to_owned(),
+                    ip: peer_vip1.to_owned(),
+                },
+                AllowedIpEntry::Scoped {
+                    space_id: "00000000000000000000000000000002".to_owned(),
+                    ip: peer_vip2.to_owned(),
+                },
+            ],
+            persistent_keepalive_secs: None,
+        }],
+    };
+
+    let mut cfg_a = make_v3(
+        &private_a,
+        &public_b,
+        sp1_a,
+        "100.88.14.2/32",
+        sp2_a,
+        "10.140.20.2/32",
+    );
+    let mut cfg_b = make_v3(
+        &private_b,
+        &public_a,
+        sp1_b,
+        "100.88.14.1/32",
+        sp2_b,
+        "10.140.20.1/32",
+    );
+
+    let node_a = TestNode::start(cfg_a.clone()).await;
+    let mut node_b = TestNode::start(cfg_b.clone()).await;
+    cfg_a.peers[0].endpoint = Some(node_b.loopback_addr().to_string());
+    cfg_b.peers[0].endpoint = Some(node_a.loopback_addr().to_string());
+    node_a.apply(cfg_a).await;
+    node_b.apply(cfg_b).await;
+
+    let pkt_sp1 = ipv4_packet(sp1_a, sp1_b, b"space-1-ok");
+    node_a
+        .packet_io
+        .inject(pkt_sp1.clone())
+        .expect("inject sp1");
+    assert_eq!(
+        timeout(WAIT, node_b.packet_io.recv())
+            .await
+            .expect("sp1")
+            .expect("pkt"),
+        pkt_sp1
+    );
+
+    let pkt_sp2 = ipv4_packet(sp2_a, sp2_b, b"space-2-ok");
+    node_a
+        .packet_io
+        .inject(pkt_sp2.clone())
+        .expect("inject sp2");
+    assert_eq!(
+        timeout(WAIT, node_b.packet_io.recv())
+            .await
+            .expect("sp2")
+            .expect("pkt"),
+        pkt_sp2
+    );
+
+    // Cross-space traffic (Space 1 VIP -> Space 2 VIP) MUST be dropped!
+    let cross_pkt = ipv4_packet(sp1_a, sp2_b, b"cross-space-forbidden");
+    node_a.packet_io.inject(cross_pkt).expect("inject cross");
+    assert!(
+        timeout(QUIET, node_b.packet_io.recv()).await.is_err(),
+        "cross-space packet must be dropped"
+    );
+
+    let st = node_a.handle.status().await.expect("status");
+    assert!(st.data_plane_pq);
+    assert_eq!(st.virtual_spaces.len(), 2);
 
     node_a.stop().await;
     node_b.stop().await;

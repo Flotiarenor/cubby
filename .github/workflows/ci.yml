@@ -400,9 +400,9 @@ jobs:
         working-directory: native/net
         run: cargo test --locked
 
-      - name: 构建守护进程（cargo build --locked --bin cubby-netd）
+      - name: 构建守护进程与伴生进程（cargo build --locked --bin cubby-netd --bin cubby-mesh-agent）
         working-directory: native/net
-        run: cargo build --locked --bin cubby-netd
+        run: cargo build --locked --bin cubby-netd --bin cubby-mesh-agent
 
   kernel-e2e:
     name: kernel-e2e（真实平台解码，${{ matrix.label }}）

@@ -28,6 +28,10 @@ pub struct PeerStats {
     pub tx_bytes: u64,
     pub last_handshake_unix: Option<u64>,
     pub has_preshared_key: bool,
+    #[serde(default)]
+    pub pq_psk_active: bool,
+    #[serde(default)]
+    pub allowed_count: usize,
     pub persistent_keepalive_secs: Option<u16>,
 }
 
@@ -44,6 +48,7 @@ pub struct Peer {
     pub(crate) public_key: [u8; 32],
     pub(crate) preshared_key: Option<[u8; 32]>,
     pub(crate) allowed_ips: Vec<Ipv4Cidr>,
+    pub(crate) scoped_allowed_ips: Vec<(Option<String>, Ipv4Cidr)>,
     pub(crate) endpoint: Option<SocketAddr>,
     pub(crate) persistent_keepalive_secs: Option<u16>,
     pub(crate) tunn: Tunn,
@@ -84,6 +89,12 @@ impl Peer {
         self.allowed_ips.iter().any(|cidr| cidr.contains(ip))
     }
 
+    pub fn matching_space_for_source_ip(&self, ip: Ipv4Addr) -> Option<&str> {
+        self.scoped_allowed_ips
+            .iter()
+            .find_map(|(sid, cidr)| cidr.contains(ip).then_some(sid.as_deref()).flatten())
+    }
+
     pub fn stats(&self) -> PeerStats {
         let (since_handshake, tx_bytes, rx_bytes, _, _) = self.tunn.stats();
         let now = SystemTime::now()
@@ -92,15 +103,18 @@ impl Peer {
             .as_secs();
         let last_handshake_unix =
             since_handshake.map(|elapsed| now.saturating_sub(elapsed.as_secs()));
+        let has_psk = self.preshared_key.is_some();
         PeerStats {
             device_id: self.device_id.clone(),
             public_key: BASE64_STANDARD.encode(self.public_key),
             endpoint: self.endpoint.map(|addr| addr.to_string()),
+            allowed_count: self.allowed_ips.len(),
             allowed_ips: self.allowed_ips.iter().map(ToString::to_string).collect(),
             rx_bytes: rx_bytes as u64,
             tx_bytes: tx_bytes as u64,
             last_handshake_unix,
-            has_preshared_key: self.preshared_key.is_some(),
+            has_preshared_key: has_psk,
+            pq_psk_active: has_psk,
             persistent_keepalive_secs: self.persistent_keepalive_secs,
         }
     }
@@ -268,12 +282,14 @@ impl PeerTable {
                     existing.device_id = parsed_peer.device_id;
                     existing.preshared_key = parsed_peer.preshared_key;
                     existing.allowed_ips = parsed_peer.allowed_ips;
+                    existing.scoped_allowed_ips = parsed_peer.scoped_allowed_ips;
                     existing.persistent_keepalive_secs = parsed_peer.persistent_keepalive_secs;
                     existing.endpoint = parsed_peer.endpoint.or(old_endpoint);
                     report.rebuilt += 1;
                 } else {
                     existing.device_id = parsed_peer.device_id;
                     existing.allowed_ips = parsed_peer.allowed_ips;
+                    existing.scoped_allowed_ips = parsed_peer.scoped_allowed_ips;
                     existing.persistent_keepalive_secs = parsed_peer.persistent_keepalive_secs;
                     if let Some(endpoint) = parsed_peer.endpoint {
                         existing.endpoint = Some(endpoint);
@@ -294,6 +310,7 @@ impl PeerTable {
                     device_id: parsed_peer.device_id,
                     preshared_key: parsed_peer.preshared_key,
                     allowed_ips: parsed_peer.allowed_ips,
+                    scoped_allowed_ips: parsed_peer.scoped_allowed_ips,
                     endpoint: parsed_peer.endpoint,
                     persistent_keepalive_secs: parsed_peer.persistent_keepalive_secs,
                     tunn,
@@ -336,6 +353,29 @@ impl PeerTable {
             };
             for cidr in &peer.allowed_ips {
                 if !cidr.contains(ip) {
+                    continue;
+                }
+                let prefix_len = cidr.prefix_len();
+                let replace = match best {
+                    None => true,
+                    Some((best_prefix, _)) => prefix_len > best_prefix,
+                };
+                if replace {
+                    best = Some((prefix_len, *key));
+                }
+            }
+        }
+        best.map(|(_, key)| key)
+    }
+
+    pub(crate) fn key_for_space_ip(&self, space_id: &str, ip: Ipv4Addr) -> Option<[u8; 32]> {
+        let mut best: Option<(u8, [u8; 32])> = None;
+        for key in &self.order {
+            let Some(peer) = self.peers.get(key) else {
+                continue;
+            };
+            for (sid, cidr) in &peer.scoped_allowed_ips {
+                if sid.as_deref() != Some(space_id) || !cidr.contains(ip) {
                     continue;
                 }
                 let prefix_len = cidr.prefix_len();
@@ -398,6 +438,7 @@ struct ParsedPeer {
     preshared_key: Option<[u8; 32]>,
     endpoint: Option<SocketAddr>,
     allowed_ips: Vec<Ipv4Cidr>,
+    scoped_allowed_ips: Vec<(Option<String>, Ipv4Cidr)>,
     persistent_keepalive_secs: Option<u16>,
 }
 
@@ -405,20 +446,19 @@ fn parse_peers(peers: &[PeerConfig]) -> Result<Vec<ParsedPeer>, ConfigError> {
     let mut parsed = Vec::with_capacity(peers.len());
     let mut seen_ids = BTreeSet::new();
     let mut seen_keys = BTreeSet::new();
+    let empty_spaces = BTreeMap::new();
     for peer in peers {
-        peer.validate()?;
+        peer.validate(false, &empty_spaces)?;
         let public_key = peer.public_key_bytes()?;
-        let device_id = peer.device_id.clone();
+        let device_id = peer.effective_device_id();
         if !seen_ids.insert(device_id.clone()) {
-            let duplicate = &peer.device_id;
             return Err(ConfigError(format!(
-                "duplicate peer device_id: {duplicate}"
+                "duplicate peer device_id: {device_id}"
             )));
         }
         if !seen_keys.insert(public_key) {
-            let duplicate = &peer.device_id;
             return Err(ConfigError(format!(
-                "duplicate peer public_key for device {duplicate}"
+                "duplicate peer public_key for device {device_id}"
             )));
         }
         parsed.push(ParsedPeer {
@@ -427,6 +467,7 @@ fn parse_peers(peers: &[PeerConfig]) -> Result<Vec<ParsedPeer>, ConfigError> {
             preshared_key: peer.preshared_key_bytes()?,
             endpoint: peer.endpoint_addr()?,
             allowed_ips: peer.allowed_cidrs()?,
+            scoped_allowed_ips: peer.scoped_allowed_cidrs()?,
             persistent_keepalive_secs: peer.persistent_keepalive_secs,
         });
     }
@@ -463,10 +504,12 @@ mod tests {
     fn peer(device_id: &str, public_key: u8, cidrs: &[&str]) -> PeerConfig {
         PeerConfig {
             device_id: device_id.to_owned(),
+            device_key_fp: None,
             public_key: key(public_key),
             preshared_key: None,
+            psk_epoch: None,
             endpoint: Some("127.0.0.1:51820".to_owned()),
-            allowed_ips: cidrs.iter().map(|value| (*value).to_owned()).collect(),
+            allowed_ips: cidrs.iter().map(|value| (*value).into()).collect(),
             persistent_keepalive_secs: None,
         }
     }
@@ -519,10 +562,12 @@ mod tests {
 
         let updated = vec![PeerConfig {
             device_id: "a".to_owned(),
+            device_key_fp: None,
             public_key: key(1),
             preshared_key: None,
+            psk_epoch: None,
             endpoint: Some("127.0.0.1:60000".to_owned()),
-            allowed_ips: vec!["10.0.0.0/24".to_owned()],
+            allowed_ips: vec!["10.0.0.0/24".into()],
             persistent_keepalive_secs: None,
         }];
         let report = table.reconcile(&[2u8; 32], &updated).expect("reconcile");
@@ -633,7 +678,7 @@ mod tests {
         let peers = [peer("a", 1, &["10.0.0.2/32"])];
         table.reconcile(&[5u8; 32], &peers).expect("initial");
         let mut invalid = peers.clone();
-        invalid[0].allowed_ips = vec!["10.0.0.0/33".to_owned()];
+        invalid[0].allowed_ips = vec!["10.0.0.0/33".into()];
         assert!(table.reconcile(&[5u8; 32], &invalid).is_err());
         assert_eq!(table.len(), 1);
         assert!(table.find_by_public_key(&[1u8; 32]).is_some());

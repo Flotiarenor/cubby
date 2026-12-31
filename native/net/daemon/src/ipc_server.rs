@@ -16,7 +16,7 @@ use windows_sys::Win32::Security::Authorization::{
 use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 
 #[cfg(windows)]
-const PIPE_SECURITY_SDDL: &str = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)";
+const PIPE_SECURITY_SDDL: &str = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)";
 
 #[cfg(windows)]
 struct LocalSecurityDescriptor {
@@ -107,6 +107,30 @@ async fn serve_windows(path: &Path, controller: Arc<dyn ipc::TunnelController>) 
 }
 
 #[cfg(unix)]
+fn check_unix_peer_cred(stream: &tokio::net::UnixStream) -> Result<(), ipc::IpcError> {
+    let cred = stream.peer_cred().map_err(|e| {
+        ipc::IpcError::new(
+            ipc::ErrorCode::IpcUnauthorized,
+            format!("SO_PEERCRED failed: {e}"),
+        )
+    })?;
+    let server_uid = std::fs::metadata("/proc/self")
+        .map(|m| {
+            use std::os::unix::fs::MetadataExt;
+            m.uid()
+        })
+        .unwrap_or(0);
+    if cred.uid() == 0 || cred.uid() == server_uid {
+        Ok(())
+    } else {
+        Err(ipc::IpcError::new(
+            ipc::ErrorCode::IpcUnauthorized,
+            format!("unauthorized caller uid {}", cred.uid()),
+        ))
+    }
+}
+
+#[cfg(unix)]
 async fn serve_unix(path: &Path, controller: Arc<dyn ipc::TunnelController>) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
@@ -124,7 +148,12 @@ async fn serve_unix(path: &Path, controller: Arc<dyn ipc::TunnelController>) -> 
     let listener = tokio::net::UnixListener::bind(path)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     loop {
-        let (stream, _) = listener.accept().await?;
+        let (mut stream, _) = listener.accept().await?;
+        if let Err(unauth) = check_unix_peer_cred(&stream) {
+            let resp = ipc::Response::error(Value::Null, unauth);
+            let _ = write_response(&mut stream, &resp, false).await;
+            continue;
+        }
         let controller = Arc::clone(&controller);
         tokio::spawn(async move {
             let _ = handle_connection(stream, controller).await;
@@ -142,6 +171,36 @@ where
     let (read_half, mut write_half) = tokio::io::split(stream);
     let mut reader = BufReader::new(read_half);
     loop {
+        // Auto-detect framing: 4-byte BE length prefix (<= 2 MiB always starts with 0x00)
+        // vs newline-delimited UTF-8 JSON (starts with '{' or whitespace).
+        let first_byte = {
+            let buf = reader.fill_buf().await?;
+            if buf.is_empty() {
+                break;
+            }
+            buf[0]
+        };
+        if first_byte == 0x00 {
+            let mut len_buf = [0u8; 4];
+            tokio::io::AsyncReadExt::read_exact(&mut reader, &mut len_buf).await?;
+            let frame_len = u32::from_be_bytes(len_buf) as usize;
+            if frame_len == 0 || frame_len > ipc::MAX_LINE_BYTES {
+                let response = ipc::Response::error(
+                    Value::Null,
+                    ipc::IpcError::new(
+                        ipc::ErrorCode::BadRequest,
+                        "request frame exceeds 2 MiB limit",
+                    ),
+                );
+                write_response(&mut write_half, &response, true).await?;
+                break;
+            }
+            let mut payload = vec![0u8; frame_len];
+            tokio::io::AsyncReadExt::read_exact(&mut reader, &mut payload).await?;
+            let response = process_line(&payload, controller.as_ref()).await;
+            write_response(&mut write_half, &response, true).await?;
+            continue;
+        }
         match read_line_limited(&mut reader, ipc::MAX_LINE_BYTES).await? {
             LineOutcome::Eof => break,
             LineOutcome::TooLong => {
@@ -149,14 +208,14 @@ where
                     Value::Null,
                     ipc::IpcError::new(
                         ipc::ErrorCode::BadRequest,
-                        "request line exceeds 1 MiB limit",
+                        "request line exceeds 2 MiB limit",
                     ),
                 );
-                write_response(&mut write_half, &response).await?;
+                write_response(&mut write_half, &response, false).await?;
             }
             LineOutcome::Line(line) => {
                 let response = process_line(&line, controller.as_ref()).await;
-                write_response(&mut write_half, &response).await?;
+                write_response(&mut write_half, &response, false).await?;
             }
         }
     }
@@ -185,10 +244,17 @@ async fn process_line(line: &[u8], controller: &dyn ipc::TunnelController) -> ip
 async fn write_response<W: AsyncWrite + Unpin>(
     writer: &mut W,
     response: &ipc::Response,
+    length_prefixed: bool,
 ) -> io::Result<()> {
     let mut data = serde_json::to_vec(response).map_err(io::Error::other)?;
-    data.push(b'\n');
-    writer.write_all(&data).await?;
+    if length_prefixed {
+        let len = (data.len() as u32).to_be_bytes();
+        writer.write_all(&len).await?;
+        writer.write_all(&data).await?;
+    } else {
+        data.push(b'\n');
+        writer.write_all(&data).await?;
+    }
     writer.flush().await?;
     Ok(())
 }

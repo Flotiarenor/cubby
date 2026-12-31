@@ -12,8 +12,8 @@ use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::config::{ConfigError, TunnelConfig};
-use crate::ipc::TunnelStatus;
+use crate::config::{ConfigError, Ipv4Cidr, TunnelConfig};
+use crate::ipc::{TunnelStatus, VirtualSpaceStatus};
 use crate::peer_table::PeerTable;
 
 const BUFFER_SIZE: usize = 70_000;
@@ -256,7 +256,8 @@ impl TunnelEngine {
             ..
         } = self;
         let mut udp_buf = vec![0u8; BUFFER_SIZE];
-        let send_errors = AtomicU64::new(0);
+        let mut send_errors = AtomicU64::new(0);
+        let mut applied_config_id: u64 = 1;
         let mut ticker = tokio::time::interval(TIMER_TICK_INTERVAL);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         'engine: loop {
@@ -274,10 +275,9 @@ impl TunnelEngine {
                         packet_io: packet_io.as_ref(),
                         static_secret: &static_secret,
                         static_public: &static_public,
-                        virtual_ip: config.virtual_ip,
-                        enable_forward: config.enable_forward,
+                        config: &config,
                         is_dual_stack_v6,
-                        send_errors: &send_errors,
+                        send_errors: &mut send_errors,
                     };
                     plane.handle_outbound(&packet).await;
                 }
@@ -291,10 +291,9 @@ impl TunnelEngine {
                         packet_io: packet_io.as_ref(),
                         static_secret: &static_secret,
                         static_public: &static_public,
-                        virtual_ip: config.virtual_ip,
-                        enable_forward: config.enable_forward,
+                        config: &config,
                         is_dual_stack_v6,
-                        send_errors: &send_errors,
+                        send_errors: &mut send_errors,
                     };
                     plane.handle_udp(&datagram, src_addr).await;
                 }
@@ -306,10 +305,9 @@ impl TunnelEngine {
                         packet_io: packet_io.as_ref(),
                         static_secret: &static_secret,
                         static_public: &static_public,
-                        virtual_ip: config.virtual_ip,
-                        enable_forward: config.enable_forward,
+                        config: &config,
                         is_dual_stack_v6,
-                        send_errors: &send_errors,
+                        send_errors: &mut send_errors,
                     };
                     plane.process_timers().await;
                 }
@@ -321,10 +319,13 @@ impl TunnelEngine {
                         &mut static_secret,
                         &mut static_public,
                     );
+                    if result.is_ok() {
+                        applied_config_id += 1;
+                    }
                     let _ = reply.send(result);
                 }
                 EngineEvent::Command(Some(EngineCommand::Status(reply))) => {
-                    let status = build_status(&config, &peer_table, &socket);
+                    let status = build_status(&config, &peer_table, &socket, applied_config_id);
                     let _ = reply.send(status);
                 }
                 EngineEvent::Command(Some(EngineCommand::Stop(reply))) => {
@@ -411,20 +412,52 @@ fn apply_reconcile(
     Ok(())
 }
 
-fn build_status(config: &TunnelConfig, peer_table: &PeerTable, socket: &UdpSocket) -> TunnelStatus {
+fn build_status(
+    config: &TunnelConfig,
+    peer_table: &PeerTable,
+    socket: &UdpSocket,
+    applied_config_id: u64,
+) -> TunnelStatus {
     let listen_port = socket
         .local_addr()
         .map(|addr| addr.port())
         .unwrap_or(config.listen_port);
+    let peers = peer_table.stats();
+    let data_plane_pq = !peers.is_empty() && peers.iter().all(|p| p.pq_psk_active);
+    let virtual_spaces: Vec<VirtualSpaceStatus> = config
+        .virtual_spaces
+        .iter()
+        .map(|space| VirtualSpaceStatus {
+            space_id: space.space_id.clone(),
+            subnet: space.subnet.clone(),
+            local_vip: space.local_vip,
+            enabled: space.enabled,
+            address_present: space.enabled,
+            forwarding_active: space.enabled && space.hub_forwarding,
+        })
+        .collect();
+    let primary_vip = config
+        .enabled_virtual_spaces()
+        .first()
+        .map(|s| s.local_vip)
+        .unwrap_or(config.virtual_ip);
     TunnelStatus {
         running: true,
+        degraded: false,
+        data_plane_pq,
+        applied_config_id,
         interface_name: config.interface_name.clone(),
-        virtual_ip: config.virtual_ip,
+        virtual_ip: primary_vip,
         prefix_len: config.prefix_len,
         mtu: config.mtu,
         listen_port,
-        enable_forward: config.enable_forward,
-        peers: peer_table.stats(),
+        enable_forward: config.enable_forward
+            || config
+                .virtual_spaces
+                .iter()
+                .any(|s| s.enabled && s.hub_forwarding),
+        virtual_spaces,
+        peers,
     }
 }
 
@@ -442,8 +475,7 @@ struct DataPlane<'a> {
     packet_io: &'a dyn PacketIo,
     static_secret: &'a StaticSecret,
     static_public: &'a PublicKey,
-    virtual_ip: Ipv4Addr,
-    enable_forward: bool,
+    config: &'a TunnelConfig,
     is_dual_stack_v6: bool,
     send_errors: &'a AtomicU64,
 }
@@ -477,10 +509,27 @@ impl DataPlane<'_> {
     }
 
     async fn handle_outbound(&mut self, packet: &[u8]) {
-        let Some(dst_ip) = ipv4_destination(packet) else {
+        let Some((src_ip, dst_ip)) = ipv4_endpoints(packet) else {
             return;
         };
-        let Some(key) = self.peer_table.key_for_ip(dst_ip) else {
+        let key = if self.config.is_v3() {
+            // Strict same-space outbound isolation: both source and destination IPv4 must
+            // belong to the same enabled virtual space.
+            let Some(space) = self.config.enabled_virtual_spaces().into_iter().find(|s| {
+                Ipv4Cidr::parse(&s.subnet)
+                    .ok()
+                    .is_some_and(|cidr| cidr.contains(dst_ip) && cidr.contains(src_ip))
+            }) else {
+                return;
+            };
+            if dst_ip == space.local_vip {
+                return;
+            }
+            self.peer_table.key_for_space_ip(&space.space_id, dst_ip)
+        } else {
+            self.peer_table.key_for_ip(dst_ip)
+        };
+        let Some(key) = key else {
             return;
         };
         let (endpoint, outbound) = {
@@ -557,23 +606,58 @@ impl DataPlane<'_> {
                 self.flush_queued(&key, src_addr).await;
             }
             DecapOutcome::WriteToTunnelV4(packet, source_ip) => {
-                let allowed = self
-                    .peer_table
-                    .peer(&key)
-                    .is_some_and(|peer| peer.allows_ip(source_ip));
-                if !allowed {
-                    return;
-                }
-                if let Some(peer) = self.peer_table.peer_mut(&key) {
-                    peer.endpoint = Some(src_addr);
-                }
-                let Some(dst_ip) = ipv4_destination(&packet) else {
+                let Some((_pkt_src, dst_ip)) = ipv4_endpoints(&packet) else {
                     return;
                 };
-                if dst_ip == self.virtual_ip {
-                    let _ = self.packet_io.send_packet(&packet).await;
-                } else if self.enable_forward {
-                    self.forward_packet(&key, dst_ip, &packet).await;
+                if self.config.is_v3() {
+                    let matched_space_id = self
+                        .peer_table
+                        .peer(&key)
+                        .and_then(|peer| peer.matching_space_for_source_ip(source_ip))
+                        .map(str::to_owned);
+                    let Some(space_id) = matched_space_id else {
+                        return;
+                    };
+                    let Some(space) = self
+                        .config
+                        .enabled_virtual_spaces()
+                        .into_iter()
+                        .find(|s| s.space_id == space_id)
+                    else {
+                        return;
+                    };
+                    let Ok(space_cidr) = Ipv4Cidr::parse(&space.subnet) else {
+                        return;
+                    };
+                    // Cross-space isolation: drop immediately if dst_ip leaves `space_id`'s /24!
+                    if !space_cidr.contains(dst_ip) {
+                        return;
+                    }
+                    if let Some(peer) = self.peer_table.peer_mut(&key) {
+                        peer.endpoint = Some(src_addr);
+                    }
+                    if dst_ip == space.local_vip {
+                        let _ = self.packet_io.send_packet(&packet).await;
+                    } else if space.hub_forwarding {
+                        self.forward_packet_in_space(&key, &space_id, dst_ip, &packet)
+                            .await;
+                    }
+                } else {
+                    let allowed = self
+                        .peer_table
+                        .peer(&key)
+                        .is_some_and(|peer| peer.allows_ip(source_ip));
+                    if !allowed {
+                        return;
+                    }
+                    if let Some(peer) = self.peer_table.peer_mut(&key) {
+                        peer.endpoint = Some(src_addr);
+                    }
+                    if dst_ip == self.config.virtual_ip {
+                        let _ = self.packet_io.send_packet(&packet).await;
+                    } else if self.config.enable_forward {
+                        self.forward_packet(&key, dst_ip, &packet).await;
+                    }
                 }
             }
         }
@@ -675,6 +759,36 @@ impl DataPlane<'_> {
         }
     }
 
+    async fn forward_packet_in_space(
+        &mut self,
+        source_key: &[u8; 32],
+        space_id: &str,
+        dst_ip: Ipv4Addr,
+        packet: &[u8],
+    ) {
+        let Some(dst_key) = self.peer_table.key_for_space_ip(space_id, dst_ip) else {
+            return;
+        };
+        if dst_key == *source_key {
+            return;
+        }
+        let (endpoint, outbound) = {
+            let Some(peer) = self.peer_table.peer_mut(&dst_key) else {
+                return;
+            };
+            let mut buffer = vec![0u8; BUFFER_SIZE];
+            let result = peer.tunn.encapsulate(packet, &mut buffer);
+            let outbound = match result {
+                TunnResult::WriteToNetwork(data) => Some(data.to_vec()),
+                _ => None,
+            };
+            (peer.endpoint, outbound)
+        };
+        if let (Some(endpoint), Some(data)) = (endpoint, outbound) {
+            let _ = self.send_datagram(&data, endpoint).await;
+        }
+    }
+
     async fn process_timers(&mut self) {
         self.peer_table.expire_retiring(Instant::now());
         let keys = self.peer_table.keys();
@@ -699,10 +813,11 @@ impl DataPlane<'_> {
     }
 }
 
-fn ipv4_destination(packet: &[u8]) -> Option<Ipv4Addr> {
+fn ipv4_endpoints(packet: &[u8]) -> Option<(Ipv4Addr, Ipv4Addr)> {
     if packet.len() < 20 || packet[0] >> 4 != 4 {
         return None;
     }
-    let octets: [u8; 4] = packet[16..20].try_into().ok()?;
-    Some(Ipv4Addr::from(octets))
+    let src: [u8; 4] = packet[12..16].try_into().ok()?;
+    let dst: [u8; 4] = packet[16..20].try_into().ok()?;
+    Some((Ipv4Addr::from(src), Ipv4Addr::from(dst)))
 }
