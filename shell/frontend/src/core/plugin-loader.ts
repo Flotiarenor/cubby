@@ -1,11 +1,15 @@
 import { shallowRef } from 'vue'
 import { useBridge } from './bridge'
 
+export type PluginChromeBadgeVariant = 'default' | 'danger' | 'muted'
+
 export interface PluginChromeNavItem {
   id: string
   label: string
   icon?: string
   badge?: string
+  badgeVariant?: PluginChromeBadgeVariant
+  meta?: string
   visible?: boolean
 }
 
@@ -14,7 +18,31 @@ export interface PluginChromeNavSection {
   section?: string
   dynamic?: boolean
   visible?: boolean
+  collapsible?: boolean
+  collapsed?: boolean
   items: PluginChromeNavItem[]
+}
+
+export interface PluginChromeRailItem {
+  id: string
+  label: string
+  short?: string
+  icon?: string
+  badge?: string
+  badgeVariant?: PluginChromeBadgeVariant
+  statusDot?: 'ok' | 'warn' | 'error' | 'idle'
+}
+
+export interface PluginChromeRailFooterAction {
+  id?: string
+  label: string
+  icon?: string
+}
+
+export interface PluginChromeRailState {
+  activeId?: string
+  items?: PluginChromeRailItem[]
+  footerAction?: PluginChromeRailFooterAction | null
 }
 
 export type PluginChromeActionVariant = 'default' | 'primary' | 'danger'
@@ -53,10 +81,18 @@ export interface PluginChromeSearch {
 
 export type PluginChromeStatusKind = 'text' | 'dot-text' | 'eq-text'
 
+export interface PluginChromeStatusAction {
+  id: string
+  label: string
+  variant?: PluginChromeActionVariant
+}
+
 export interface PluginChromeStatusItem {
   id: string
   text: string
+  subtext?: string
   state?: string
+  actions?: PluginChromeStatusAction[]
 }
 
 export interface PluginChromeStatusSpec {
@@ -80,6 +116,7 @@ export interface PluginChromeExtensionsSpec {
 
 export interface PluginChromeSpec {
   brand: PluginChromeBrand
+  rail?: boolean
   nav: PluginChromeNavSection[]
   /** 侧栏 section 默认顺序；键为 `nav:<组id>` 与 `extensions`，缺省按 nav 数组序、扩展收尾。 */
   sidebarOrder?: string[]
@@ -102,13 +139,19 @@ export interface PluginChromeActionState {
 
 export interface PluginChromeNavState {
   visible?: boolean
+  collapsible?: boolean
+  collapsed?: boolean
   badge?: string
+  badgeVariant?: PluginChromeBadgeVariant
+  meta?: string
   items?: PluginChromeNavItem[]
 }
 
 export interface PluginChromeState {
   title: string
   subtitle: string
+  brand?: { title?: string; subtitle?: string }
+  rail?: PluginChromeRailState
   badges: Record<string, string>
   status: { text: string; state: string }
   /** 内容页主动指定/清除高亮（阅读态、二级页）；壳点击导航时会先清掉它。 */

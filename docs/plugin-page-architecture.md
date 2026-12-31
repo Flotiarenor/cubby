@@ -102,11 +102,12 @@ flowchart LR
 
 | 字段 | 作用 |
 | --- | --- |
-| `brand` | 品牌图标、标题、副标题与渐变第二色 |
-| `nav` | 分组导航；`id` 是视图标识，`visible` / `badge` 可由运行期覆盖 |
+| `brand` | 品牌图标、标题、副标题与渐变第二色（运行期可经 `cubby:chrome.brand` 动态更新侧栏标题/副标题） |
+| `rail` | 可选布尔值；为 `true` 时在主导航侧栏左侧启用纵向图标轨（空间/集合切换，运行期经 `cubby:chrome.rail` 整份上报，点击经 `cubby:action` 下发 `chrome:rail-select` / `chrome:rail-footer`） |
+| `nav` | 分组导航；`id` 是视图标识，组可选 `collapsible` / `collapsed`，项的 `visible` / `badge` / `badgeVariant` / `meta` 可由运行期覆盖 |
 | `toolbar` | 顶栏动作；`variant`（default/primary/danger）、`kind`（button/text/badge）、`visible` / `disabled` / `active` |
 | `search` | 壳渲染搜索框，输入经 `cubby:query` 下发；内容页可用 `value` / `clear` 回填或清空输入框 |
-| `status` | `true` 或 `{kind: dot-text|eq-text, items[]}`（缺省 `dot-text`；`text` 已删除） |
+| `status` | `true` 或 `{kind: dot-text|eq-text, items[]}`（缺省 `dot-text`；`statusItems` 单项可选带 `subtext` 与 `actions[]`，点击动作下发 `chrome:status-action`） |
 | `freshness` | 壳挂载统一「同步 / 校验」控件 |
 | `extensions` | 壳渲染扩展入口；native 入口打开面板，view 型入口下发视图 |
 
