@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "displayName": "团体组网",
   "icon": "icon:network",
-  "description": "无中心团体组网：身份、团体名单、共享节点与加密传输（协议内核见 shell/groupmesh）",
+  "description": "无中心多空间组网：后量子账号与设备配对、轻量 DAG 名单治理、按空间隔离文件共享与虚拟局域网",
   "dependencies": [],
   "keepAlive": true,
   "permissions": [
@@ -20,44 +20,35 @@
     "entry": "frontend/index.html",
     "route": "/group-mesh",
     "chrome": {
+      "rail": true,
       "brand": {
         "icon": "icon:network",
         "title": "团体组网",
-        "subtitle": "无中心 · 虚拟局域网",
+        "subtitle": "多空间 · 后量子局域网",
         "accent": "#22d3ee"
       },
       "nav": [
         {
-          "section": "本机",
-          "id": "machine",
+          "section": "空间频道",
+          "id": "channels",
+          "collapsible": true,
           "items": [
-            { "id": "machine", "label": "身份与节点", "icon": "icon:monitor" }
+            { "id": "overview", "label": "空间大厅", "icon": "icon:compass" },
+            { "id": "files", "label": "文件共享", "icon": "icon:folder" }
           ]
         },
         {
-          "section": "团体",
-          "id": "group",
+          "section": "安全与治理",
+          "id": "security",
+          "collapsible": true,
           "items": [
-            { "id": "group", "label": "名单与成员", "icon": "icon:users" },
-            { "id": "shares", "label": "共享项", "icon": "icon:folder" }
-          ]
-        },
-        {
-          "section": "传输",
-          "id": "remote",
-          "items": [
-            { "id": "remote", "label": "远端共享", "icon": "icon:globe" }
-          ]
-        },
-        {
-          "section": "关于",
-          "id": "about",
-          "items": [
-            { "id": "roadmap", "label": "路线图", "icon": "icon:compass" }
+            { "id": "diagnostics", "label": "网络与诊断", "icon": "icon:stethoscope" }
           ]
         }
       ],
       "toolbar": [
+        { "id": "invite", "label": "邀请成员", "icon": "icon:plus", "variant": "primary" },
+        { "id": "members", "label": "成员列表", "icon": "icon:users" },
         { "id": "refresh", "label": "刷新状态", "icon": "icon:refresh-cw" },
         { "id": "settings", "label": "设置", "icon": "icon:settings" }
       ],
