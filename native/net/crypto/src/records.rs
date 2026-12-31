@@ -1,0 +1,757 @@
+//! Strong-typed structured record signing, verification, and deterministic ID calculation.
+//!
+//! Anti-signing-oracle boundary: arbitrary byte signing (`sign_bytes`) is intentionally
+//! absent. Every signature operation validates the exact schema, field whitelist, integer
+//! strictness, and prepends a unique NUL-terminated domain separator.
+
+use base64::prelude::*;
+use serde_json::{Map, Value};
+
+use crate::canonical::{canonical_json_bytes, hex_encode, require_strict_int, sha256_concat};
+use crate::keys::{
+    AccountKeys, CryptoError, DeviceKeys, ED25519_PK_LEN, ML_DSA_65_PK_LEN, ML_DSA_65_SIG_LEN,
+    X25519_KEY_LEN, decode_b64_exact, verify_mldsa65_domain,
+};
+
+pub const SCHEMA_DEVICE_CERT: &str = "cubby.device-cert/1";
+pub const SCHEMA_SPACE_POLICY: &str = "cubby.space-policy/1";
+pub const SCHEMA_SPACE_ROSTER: &str = "cubby.space-roster/1";
+pub const SCHEMA_DEVICE_REG: &str = "cubby.device-registration/1";
+pub const SCHEMA_AUTO_INVITE: &str = "cubby.auto-invite/1";
+
+const DOMAIN_DEVICE_CERT: &[u8] = b"cubby/device-cert/1\0";
+const DOMAIN_SPACE_POLICY: &[u8] = b"cubby/space-policy/1\0";
+const DOMAIN_SPACE_ROSTER: &[u8] = b"cubby/space-roster/1\0";
+const DOMAIN_DEVICE_REG: &[u8] = b"cubby/device-registration/1\0";
+const DOMAIN_AUTO_INVITE: &[u8] = b"cubby/auto-invite/1\0";
+
+const ID_PREFIX_SPACE_POLICY: &[u8] = b"cubby.space-policy-id/1\0";
+const ID_PREFIX_SPACE_ROSTER: &[u8] = b"cubby.space-roster-id/1\0";
+const ID_PREFIX_DEVICE_CERT: &[u8] = b"cubby.device-cert-id/1\0";
+
+const DEVICE_CERT_FIELDS: &[&str] = &[
+    "account_pub",
+    "cert_id",
+    "device_key",
+    "device_name",
+    "issued_at",
+    "role",
+    "schema",
+    "tls_pub",
+    "wg_public",
+];
+
+const SPACE_POLICY_FIELDS: &[&str] = &[
+    "admins",
+    "created_at",
+    "disbanded",
+    "owner_account",
+    "prev_policy_id",
+    "schema",
+    "space_id",
+    "version",
+];
+
+const SPACE_ROSTER_FIELDS: &[&str] = &[
+    "announcement",
+    "created_at",
+    "hub_device_key",
+    "members",
+    "name",
+    "owner_account",
+    "parents",
+    "policy_hash",
+    "policy_version",
+    "resolution",
+    "schema",
+    "space_id",
+    "subnet",
+    "subnet_epoch",
+    "version",
+    "writer_account",
+    "writer_device",
+];
+
+const DEVICE_REG_FIELDS: &[&str] = &[
+    "device_key",
+    "endpoints",
+    "schema",
+    "seq",
+    "services",
+    "share_epoch",
+    "space_id",
+    "ts",
+    "tun_hub",
+    "wg_port",
+];
+
+const AUTO_INVITE_FIELDS: &[&str] = &[
+    "expires_at",
+    "issued_at",
+    "issuer_account",
+    "issuer_device",
+    "max_uses",
+    "schema",
+    "space_id",
+    "token_id",
+];
+
+fn unsigned_object(
+    record: &Value,
+    expected_schema: &str,
+    allowed_fields: &[&str],
+    required_fields: &[&str],
+) -> Result<Map<String, Value>, CryptoError> {
+    let Some(obj) = record.as_object() else {
+        return Err(CryptoError::BadRequest(
+            "record must be a JSON object".to_owned(),
+        ));
+    };
+    let mut cleaned = Map::new();
+    for (k, v) in obj {
+        if k == "sig" {
+            continue;
+        }
+        if !allowed_fields.contains(&k.as_str()) {
+            return Err(CryptoError::BadRequest(format!(
+                "unknown field {k:?} for schema {expected_schema}"
+            )));
+        }
+        cleaned.insert(k.clone(), v.clone());
+    }
+    for &req in required_fields {
+        if !cleaned.contains_key(req) {
+            return Err(CryptoError::BadRequest(format!(
+                "missing required field {req:?} for schema {expected_schema}"
+            )));
+        }
+    }
+    match cleaned.get("schema").and_then(Value::as_str) {
+        Some(s) if s == expected_schema => {}
+        other => {
+            return Err(CryptoError::BadRequest(format!(
+                "schema mismatch: expected {expected_schema:?}, got {other:?}"
+            )));
+        }
+    }
+    Ok(cleaned)
+}
+
+fn require_str<'a>(map: &'a Map<String, Value>, field: &str) -> Result<&'a str, CryptoError> {
+    map.get(field)
+        .and_then(Value::as_str)
+        .ok_or_else(|| CryptoError::BadRequest(format!("field {field} must be a string")))
+}
+
+fn require_int(map: &Map<String, Value>, field: &str) -> Result<i64, CryptoError> {
+    let val = map
+        .get(field)
+        .ok_or_else(|| CryptoError::BadRequest(format!("missing integer field {field}")))?;
+    require_strict_int(val, field).map_err(|e| CryptoError::BadRequest(e.to_string()))
+}
+
+fn extract_sig(record: &Value) -> Result<[u8; ML_DSA_65_SIG_LEN], CryptoError> {
+    let sig_str = record
+        .as_object()
+        .and_then(|m| m.get("sig"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| CryptoError::InvalidProof("missing sig field".to_owned()))?;
+    BASE64_STANDARD
+        .decode(sig_str)
+        .map_err(|e| CryptoError::InvalidProof(format!("invalid sig base64: {e}")))?
+        .try_into()
+        .map_err(|_| CryptoError::InvalidProof("invalid ML-DSA-65 sig length".to_owned()))
+}
+
+// ── 1. DeviceCert ──────────────────────────────────────────────────────────
+
+fn validate_device_cert_unsigned(map: &Map<String, Value>) -> Result<Vec<u8>, CryptoError> {
+    let _ = decode_b64_exact::<ML_DSA_65_PK_LEN>("account_pub", require_str(map, "account_pub")?)?;
+    let _ = decode_b64_exact::<ML_DSA_65_PK_LEN>("device_key", require_str(map, "device_key")?)?;
+    let _ = decode_b64_exact::<ED25519_PK_LEN>("tls_pub", require_str(map, "tls_pub")?)?;
+    let _ = decode_b64_exact::<X25519_KEY_LEN>("wg_public", require_str(map, "wg_public")?)?;
+    let name = require_str(map, "device_name")?;
+    let chars = name.chars().count();
+    if !(1..=60).contains(&chars) {
+        return Err(CryptoError::BadRequest(
+            "device_name length must be 1..=60".to_owned(),
+        ));
+    }
+    match require_str(map, "role")? {
+        "primary" | "subordinate" => {}
+        other => {
+            return Err(CryptoError::BadRequest(format!(
+                "invalid DeviceCert role: {other:?}"
+            )));
+        }
+    }
+    let _ = require_int(map, "issued_at")?;
+    canonical_json_bytes(&Value::Object(map.clone()))
+        .map_err(|e| CryptoError::BadRequest(e.to_string()))
+}
+
+pub fn sign_device_cert(account: &AccountKeys, draft: &Value) -> Result<Value, CryptoError> {
+    let mut map = unsigned_object(
+        draft,
+        SCHEMA_DEVICE_CERT,
+        DEVICE_CERT_FIELDS,
+        &[
+            "schema",
+            "device_key",
+            "tls_pub",
+            "wg_public",
+            "device_name",
+            "role",
+            "issued_at",
+        ],
+    )?;
+    map.insert(
+        "account_pub".to_owned(),
+        Value::String(account.public_b64()),
+    );
+    if !map.contains_key("cert_id") {
+        let mut temp = map.clone();
+        temp.insert("cert_id".to_owned(), Value::String(String::new()));
+        let seed_bytes = canonical_json_bytes(&Value::Object(temp))
+            .map_err(|e| CryptoError::BadRequest(e.to_string()))?;
+        let hash = sha256_concat(&[ID_PREFIX_DEVICE_CERT, &seed_bytes]);
+        let cert_id = format!("dc_{}", &hex_encode(&hash)[..16]);
+        map.insert("cert_id".to_owned(), Value::String(cert_id));
+    }
+    let canonical = validate_device_cert_unsigned(&map)?;
+    let sig = account.sign_domain_message(DOMAIN_DEVICE_CERT, &canonical)?;
+    map.insert("sig".to_owned(), Value::String(BASE64_STANDARD.encode(sig)));
+    Ok(Value::Object(map))
+}
+
+pub fn verify_device_cert(cert: &Value) -> Result<(), CryptoError> {
+    let map = unsigned_object(
+        cert,
+        SCHEMA_DEVICE_CERT,
+        DEVICE_CERT_FIELDS,
+        DEVICE_CERT_FIELDS,
+    )?;
+    let canonical = validate_device_cert_unsigned(&map)?;
+    let account_pub =
+        decode_b64_exact::<ML_DSA_65_PK_LEN>("account_pub", require_str(&map, "account_pub")?)?;
+    let sig = extract_sig(cert)?;
+    verify_mldsa65_domain(&account_pub, DOMAIN_DEVICE_CERT, &canonical, &sig)
+}
+
+// ── 2. SpacePolicy ─────────────────────────────────────────────────────────
+
+fn validate_space_policy_unsigned(map: &Map<String, Value>) -> Result<Vec<u8>, CryptoError> {
+    let space_id = require_str(map, "space_id")?;
+    if space_id.len() != 32 || !space_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(CryptoError::BadRequest(
+            "space_id must be 32 hex characters".to_owned(),
+        ));
+    }
+    let version = require_int(map, "version")?;
+    if version < 1 {
+        return Err(CryptoError::BadRequest("version must be >= 1".to_owned()));
+    }
+    let _ = require_str(map, "prev_policy_id")?;
+    let _ =
+        decode_b64_exact::<ML_DSA_65_PK_LEN>("owner_account", require_str(map, "owner_account")?)?;
+    if !map.get("disbanded").is_some_and(Value::is_boolean) {
+        return Err(CryptoError::BadRequest(
+            "disbanded must be a boolean".to_owned(),
+        ));
+    }
+    let admins = map
+        .get("admins")
+        .and_then(Value::as_array)
+        .ok_or_else(|| CryptoError::BadRequest("admins must be an array".to_owned()))?;
+    for entry in admins {
+        let obj = entry
+            .as_object()
+            .ok_or_else(|| CryptoError::BadRequest("admin entry must be an object".to_owned()))?;
+        let pub_b64 = obj
+            .get("account_pub")
+            .and_then(Value::as_str)
+            .ok_or_else(|| CryptoError::BadRequest("admin missing account_pub".to_owned()))?;
+        let _ = decode_b64_exact::<ML_DSA_65_PK_LEN>("admin.account_pub", pub_b64)?;
+        let perms = obj
+            .get("permissions")
+            .and_then(Value::as_array)
+            .ok_or_else(|| CryptoError::BadRequest("admin missing permissions".to_owned()))?;
+        for perm in perms {
+            match perm.as_str() {
+                Some(
+                    "announcement" | "approve_join" | "reject_join" | "remove_member"
+                    | "issue_auto_invite",
+                ) => {}
+                other => {
+                    return Err(CryptoError::BadRequest(format!(
+                        "unknown admin permission: {other:?}"
+                    )));
+                }
+            }
+        }
+    }
+    let _ = require_int(map, "created_at")?;
+    canonical_json_bytes(&Value::Object(map.clone()))
+        .map_err(|e| CryptoError::BadRequest(e.to_string()))
+}
+
+pub fn compute_policy_id(policy: &Value) -> Result<String, CryptoError> {
+    let map = unsigned_object(
+        policy,
+        SCHEMA_SPACE_POLICY,
+        SPACE_POLICY_FIELDS,
+        SPACE_POLICY_FIELDS,
+    )?;
+    let canonical = validate_space_policy_unsigned(&map)?;
+    Ok(hex_encode(&sha256_concat(&[
+        ID_PREFIX_SPACE_POLICY,
+        &canonical,
+    ])))
+}
+
+pub fn sign_space_policy(
+    account: &AccountKeys,
+    draft: &Value,
+) -> Result<(Value, String), CryptoError> {
+    let mut map = unsigned_object(
+        draft,
+        SCHEMA_SPACE_POLICY,
+        SPACE_POLICY_FIELDS,
+        &[
+            "schema",
+            "space_id",
+            "version",
+            "prev_policy_id",
+            "disbanded",
+            "admins",
+            "created_at",
+        ],
+    )?;
+    map.insert(
+        "owner_account".to_owned(),
+        Value::String(account.public_b64()),
+    );
+    let canonical = validate_space_policy_unsigned(&map)?;
+    let policy_id = hex_encode(&sha256_concat(&[ID_PREFIX_SPACE_POLICY, &canonical]));
+    let sig = account.sign_domain_message(DOMAIN_SPACE_POLICY, &canonical)?;
+    map.insert("sig".to_owned(), Value::String(BASE64_STANDARD.encode(sig)));
+    Ok((Value::Object(map), policy_id))
+}
+
+pub fn verify_space_policy(policy: &Value) -> Result<String, CryptoError> {
+    let map = unsigned_object(
+        policy,
+        SCHEMA_SPACE_POLICY,
+        SPACE_POLICY_FIELDS,
+        SPACE_POLICY_FIELDS,
+    )?;
+    let canonical = validate_space_policy_unsigned(&map)?;
+    let owner_pub =
+        decode_b64_exact::<ML_DSA_65_PK_LEN>("owner_account", require_str(&map, "owner_account")?)?;
+    let sig = extract_sig(policy)?;
+    verify_mldsa65_domain(&owner_pub, DOMAIN_SPACE_POLICY, &canonical, &sig)?;
+    Ok(hex_encode(&sha256_concat(&[
+        ID_PREFIX_SPACE_POLICY,
+        &canonical,
+    ])))
+}
+
+// ── 3. SpaceRoster ─────────────────────────────────────────────────────────
+
+const REQUIRED_ROSTER_FIELDS: &[&str] = &[
+    "announcement",
+    "created_at",
+    "members",
+    "name",
+    "owner_account",
+    "parents",
+    "policy_hash",
+    "policy_version",
+    "schema",
+    "space_id",
+    "subnet",
+    "subnet_epoch",
+    "version",
+    "writer_account",
+    "writer_device",
+];
+
+fn validate_space_roster_unsigned(map: &Map<String, Value>) -> Result<Vec<u8>, CryptoError> {
+    let space_id = require_str(map, "space_id")?;
+    if space_id.len() != 32 || !space_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(CryptoError::BadRequest(
+            "space_id must be 32 hex characters".to_owned(),
+        ));
+    }
+    let name = require_str(map, "name")?;
+    let name_len = name.chars().count();
+    if !(1..=60).contains(&name_len) {
+        return Err(CryptoError::BadRequest(
+            "space name length must be 1..=60".to_owned(),
+        ));
+    }
+    let _ = require_str(map, "subnet")?;
+    if require_int(map, "subnet_epoch")? < 0 {
+        return Err(CryptoError::BadRequest(
+            "subnet_epoch must be >= 0".to_owned(),
+        ));
+    }
+    if require_int(map, "version")? < 1 {
+        return Err(CryptoError::BadRequest("version must be >= 1".to_owned()));
+    }
+    if require_int(map, "policy_version")? < 1 {
+        return Err(CryptoError::BadRequest(
+            "policy_version must be >= 1".to_owned(),
+        ));
+    }
+    let policy_hash = require_str(map, "policy_hash")?;
+    if policy_hash.len() != 64 || !policy_hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(CryptoError::BadRequest(
+            "policy_hash must be 64 hex characters".to_owned(),
+        ));
+    }
+    let announcement = require_str(map, "announcement")?;
+    if announcement.chars().count() > 2000 {
+        return Err(CryptoError::BadRequest(
+            "announcement exceeds 2000 chars".to_owned(),
+        ));
+    }
+    let _ =
+        decode_b64_exact::<ML_DSA_65_PK_LEN>("owner_account", require_str(map, "owner_account")?)?;
+    let _ = decode_b64_exact::<ML_DSA_65_PK_LEN>(
+        "writer_account",
+        require_str(map, "writer_account")?,
+    )?;
+    let _ =
+        decode_b64_exact::<ML_DSA_65_PK_LEN>("writer_device", require_str(map, "writer_device")?)?;
+    if !map.get("parents").is_some_and(Value::is_array) {
+        return Err(CryptoError::BadRequest(
+            "parents must be an array".to_owned(),
+        ));
+    }
+    if !map.get("members").is_some_and(Value::is_array) {
+        return Err(CryptoError::BadRequest(
+            "members must be an array".to_owned(),
+        ));
+    }
+    let _ = require_int(map, "created_at")?;
+    canonical_json_bytes(&Value::Object(map.clone()))
+        .map_err(|e| CryptoError::BadRequest(e.to_string()))
+}
+
+pub fn compute_roster_id(roster: &Value) -> Result<String, CryptoError> {
+    let map = unsigned_object(
+        roster,
+        SCHEMA_SPACE_ROSTER,
+        SPACE_ROSTER_FIELDS,
+        REQUIRED_ROSTER_FIELDS,
+    )?;
+    let canonical = validate_space_roster_unsigned(&map)?;
+    Ok(hex_encode(&sha256_concat(&[
+        ID_PREFIX_SPACE_ROSTER,
+        &canonical,
+    ])))
+}
+
+pub fn sign_space_roster(
+    device: &DeviceKeys,
+    draft: &Value,
+) -> Result<(Value, String), CryptoError> {
+    let mut map = unsigned_object(
+        draft,
+        SCHEMA_SPACE_ROSTER,
+        SPACE_ROSTER_FIELDS,
+        &[
+            "announcement",
+            "created_at",
+            "members",
+            "name",
+            "owner_account",
+            "parents",
+            "policy_hash",
+            "policy_version",
+            "schema",
+            "space_id",
+            "subnet",
+            "subnet_epoch",
+            "version",
+            "writer_account",
+        ],
+    )?;
+    map.insert(
+        "writer_device".to_owned(),
+        Value::String(device.device_key_b64()),
+    );
+    let canonical = validate_space_roster_unsigned(&map)?;
+    let roster_id = hex_encode(&sha256_concat(&[ID_PREFIX_SPACE_ROSTER, &canonical]));
+    let sig = device.sign_domain_message(DOMAIN_SPACE_ROSTER, &canonical)?;
+    map.insert("sig".to_owned(), Value::String(BASE64_STANDARD.encode(sig)));
+    Ok((Value::Object(map), roster_id))
+}
+
+pub fn verify_space_roster_signature(roster: &Value) -> Result<String, CryptoError> {
+    let map = unsigned_object(
+        roster,
+        SCHEMA_SPACE_ROSTER,
+        SPACE_ROSTER_FIELDS,
+        REQUIRED_ROSTER_FIELDS,
+    )?;
+    let canonical = validate_space_roster_unsigned(&map)?;
+    let writer_dev =
+        decode_b64_exact::<ML_DSA_65_PK_LEN>("writer_device", require_str(&map, "writer_device")?)?;
+    let sig = extract_sig(roster)?;
+    verify_mldsa65_domain(&writer_dev, DOMAIN_SPACE_ROSTER, &canonical, &sig)?;
+    Ok(hex_encode(&sha256_concat(&[
+        ID_PREFIX_SPACE_ROSTER,
+        &canonical,
+    ])))
+}
+
+// ── 4. DeviceRegistration ──────────────────────────────────────────────────
+
+fn validate_device_reg_unsigned(map: &Map<String, Value>) -> Result<Vec<u8>, CryptoError> {
+    let _ = decode_b64_exact::<ML_DSA_65_PK_LEN>("device_key", require_str(map, "device_key")?)?;
+    if require_int(map, "seq")? < 1 {
+        return Err(CryptoError::BadRequest("seq must be >= 1".to_owned()));
+    }
+    let _ = require_int(map, "ts")?;
+    let wg_port = require_int(map, "wg_port")?;
+    if !(1..=65535).contains(&wg_port) {
+        return Err(CryptoError::BadRequest(
+            "wg_port must be 1..=65535".to_owned(),
+        ));
+    }
+    if require_int(map, "share_epoch")? < 0 {
+        return Err(CryptoError::BadRequest(
+            "share_epoch must be >= 0".to_owned(),
+        ));
+    }
+    if !map.get("tun_hub").is_some_and(Value::is_boolean) {
+        return Err(CryptoError::BadRequest("tun_hub must be bool".to_owned()));
+    }
+    let services = map
+        .get("services")
+        .and_then(Value::as_array)
+        .ok_or_else(|| CryptoError::BadRequest("services must be an array".to_owned()))?;
+    if services.len() > 16 {
+        return Err(CryptoError::BadRequest(
+            "services exceeds maximum 16 items".to_owned(),
+        ));
+    }
+    let canonical = canonical_json_bytes(&Value::Object(map.clone()))
+        .map_err(|e| CryptoError::BadRequest(e.to_string()))?;
+    if canonical.len() > 16 * 1024 {
+        return Err(CryptoError::BadRequest(
+            "DeviceRegistration exceeds 16 KiB limit".to_owned(),
+        ));
+    }
+    Ok(canonical)
+}
+
+pub fn sign_device_registration(device: &DeviceKeys, draft: &Value) -> Result<Value, CryptoError> {
+    let mut map = unsigned_object(
+        draft,
+        SCHEMA_DEVICE_REG,
+        DEVICE_REG_FIELDS,
+        &[
+            "endpoints",
+            "schema",
+            "seq",
+            "services",
+            "share_epoch",
+            "space_id",
+            "ts",
+            "tun_hub",
+            "wg_port",
+        ],
+    )?;
+    map.insert(
+        "device_key".to_owned(),
+        Value::String(device.device_key_b64()),
+    );
+    let canonical = validate_device_reg_unsigned(&map)?;
+    let sig = device.sign_domain_message(DOMAIN_DEVICE_REG, &canonical)?;
+    map.insert("sig".to_owned(), Value::String(BASE64_STANDARD.encode(sig)));
+    Ok(Value::Object(map))
+}
+
+pub fn verify_device_registration(reg: &Value) -> Result<(), CryptoError> {
+    let map = unsigned_object(reg, SCHEMA_DEVICE_REG, DEVICE_REG_FIELDS, DEVICE_REG_FIELDS)?;
+    let canonical = validate_device_reg_unsigned(&map)?;
+    let dev_key =
+        decode_b64_exact::<ML_DSA_65_PK_LEN>("device_key", require_str(&map, "device_key")?)?;
+    let sig = extract_sig(reg)?;
+    verify_mldsa65_domain(&dev_key, DOMAIN_DEVICE_REG, &canonical, &sig)
+}
+
+// ── 5. AutoInviteToken ─────────────────────────────────────────────────────
+
+fn validate_auto_invite_unsigned(map: &Map<String, Value>) -> Result<Vec<u8>, CryptoError> {
+    let token_id = require_str(map, "token_id")?;
+    if !token_id.starts_with("ai_") || token_id.len() != 35 {
+        return Err(CryptoError::BadRequest(
+            "token_id must be ai_<32hex>".to_owned(),
+        ));
+    }
+    let _ = decode_b64_exact::<ML_DSA_65_PK_LEN>(
+        "issuer_account",
+        require_str(map, "issuer_account")?,
+    )?;
+    let _ =
+        decode_b64_exact::<ML_DSA_65_PK_LEN>("issuer_device", require_str(map, "issuer_device")?)?;
+    let _ = require_int(map, "issued_at")?;
+    let _ = require_int(map, "expires_at")?;
+    let max_uses = require_int(map, "max_uses")?;
+    if !(1..=32).contains(&max_uses) {
+        return Err(CryptoError::BadRequest(
+            "max_uses must be 1..=32".to_owned(),
+        ));
+    }
+    canonical_json_bytes(&Value::Object(map.clone()))
+        .map_err(|e| CryptoError::BadRequest(e.to_string()))
+}
+
+pub fn sign_auto_token(device: &DeviceKeys, draft: &Value) -> Result<Value, CryptoError> {
+    let mut map = unsigned_object(
+        draft,
+        SCHEMA_AUTO_INVITE,
+        AUTO_INVITE_FIELDS,
+        &[
+            "expires_at",
+            "issued_at",
+            "issuer_account",
+            "max_uses",
+            "schema",
+            "space_id",
+            "token_id",
+        ],
+    )?;
+    map.insert(
+        "issuer_device".to_owned(),
+        Value::String(device.device_key_b64()),
+    );
+    let canonical = validate_auto_invite_unsigned(&map)?;
+    let sig = device.sign_domain_message(DOMAIN_AUTO_INVITE, &canonical)?;
+    map.insert("sig".to_owned(), Value::String(BASE64_STANDARD.encode(sig)));
+    Ok(Value::Object(map))
+}
+
+pub fn verify_auto_token(token: &Value) -> Result<(), CryptoError> {
+    let map = unsigned_object(
+        token,
+        SCHEMA_AUTO_INVITE,
+        AUTO_INVITE_FIELDS,
+        AUTO_INVITE_FIELDS,
+    )?;
+    let canonical = validate_auto_invite_unsigned(&map)?;
+    let issuer_dev =
+        decode_b64_exact::<ML_DSA_65_PK_LEN>("issuer_device", require_str(&map, "issuer_device")?)?;
+    let sig = extract_sig(token)?;
+    verify_mldsa65_domain(&issuer_dev, DOMAIN_AUTO_INVITE, &canonical, &sig)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn strong_typed_records_sign_verify_and_reject_unknown_schemas_or_fields() {
+        let account = AccountKeys::from_seed([11u8; 32]);
+        let device = DeviceKeys::from_seed([22u8; 32]).expect("device");
+
+        let cert = sign_device_cert(
+            &account,
+            &json!({
+                "schema": "cubby.device-cert/1",
+                "device_key": device.device_key_b64(),
+                "tls_pub": device.tls_pub_b64(),
+                "wg_public": device.wg_pub_b64(),
+                "device_name": "Workstation",
+                "role": "primary",
+                "issued_at": 1700000000
+            }),
+        )
+        .expect("sign cert");
+        verify_device_cert(&cert).expect("verify cert");
+
+        // Anti-oracle: unknown schema or extra field rejected before signing.
+        assert!(
+            sign_device_cert(
+                &account,
+                &json!({
+                    "schema": "cubby.arbitrary/1",
+                    "device_key": device.device_key_b64(),
+                    "tls_pub": device.tls_pub_b64(),
+                    "wg_public": device.wg_pub_b64(),
+                    "device_name": "Workstation",
+                    "role": "primary",
+                    "issued_at": 1700000000
+                })
+            )
+            .is_err()
+        );
+        assert!(
+            sign_device_cert(
+                &account,
+                &json!({
+                    "schema": "cubby.device-cert/1",
+                    "device_key": device.device_key_b64(),
+                    "tls_pub": device.tls_pub_b64(),
+                    "wg_public": device.wg_pub_b64(),
+                    "device_name": "Workstation",
+                    "role": "primary",
+                    "issued_at": 1700000000,
+                    "injected": "oracle"
+                })
+            )
+            .is_err()
+        );
+
+        let (policy, policy_id) = sign_space_policy(
+            &account,
+            &json!({
+                "schema": "cubby.space-policy/1",
+                "space_id": "0123456789abcdef0123456789abcdef",
+                "version": 1,
+                "prev_policy_id": "",
+                "disbanded": false,
+                "admins": [],
+                "created_at": 1700000000
+            }),
+        )
+        .expect("sign policy");
+        assert_eq!(
+            verify_space_policy(&policy).expect("verify policy"),
+            policy_id
+        );
+
+        // Pre-computed WAL target_roster_id equals post-signature roster_id.
+        let roster_draft = json!({
+            "schema": "cubby.space-roster/1",
+            "space_id": "0123456789abcdef0123456789abcdef",
+            "name": "我的设备",
+            "subnet": "100.64.10.0/24",
+            "subnet_epoch": 0,
+            "version": 1,
+            "parents": [],
+            "policy_version": 1,
+            "policy_hash": policy_id,
+            "owner_account": account.public_b64(),
+            "announcement": "欢迎",
+            "members": [],
+            "writer_account": account.public_b64(),
+            "writer_device": device.device_key_b64(),
+            "created_at": 1700000001
+        });
+        let pre_id = compute_roster_id(&roster_draft).expect("pre id");
+        let (signed_roster, post_id) =
+            sign_space_roster(&device, &roster_draft).expect("sign roster");
+        assert_eq!(pre_id, post_id);
+        assert_eq!(
+            verify_space_roster_signature(&signed_roster).expect("verify roster"),
+            post_id
+        );
+    }
+}

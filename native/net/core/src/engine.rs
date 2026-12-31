@@ -2,7 +2,7 @@ use std::fmt;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use boringtun::noise::handshake::parse_handshake_anon;
@@ -501,37 +501,48 @@ impl DataPlane<'_> {
     }
 
     async fn handle_udp(&mut self, datagram: &[u8], src_addr: SocketAddr) {
-        let key = {
+        self.peer_table.expire_retiring(Instant::now());
+        let (key, receiver_prefix, is_data_packet) = {
             let packet = match Tunn::parse_incoming_packet(datagram) {
                 Ok(packet) => packet,
                 Err(_) => return,
             };
             match &packet {
                 Packet::HandshakeInit(init) => {
-                    match parse_handshake_anon(self.static_secret, self.static_public, init) {
-                        Ok(half) => {
-                            let public_key = half.peer_static_public;
-                            self.peer_table
-                                .contains_public_key(&public_key)
-                                .then_some(public_key)
-                        }
-                        Err(_) => None,
-                    }
+                    let found =
+                        match parse_handshake_anon(self.static_secret, self.static_public, init) {
+                            Ok(half) => {
+                                let public_key = half.peer_static_public;
+                                self.peer_table
+                                    .contains_public_key(&public_key)
+                                    .then_some(public_key)
+                            }
+                            Err(_) => None,
+                        };
+                    (found, None, false)
                 }
-                Packet::HandshakeResponse(response) => {
-                    self.peer_table.key_by_sender_index(response.receiver_idx)
-                }
-                Packet::PacketCookieReply(reply) => {
-                    self.peer_table.key_by_sender_index(reply.receiver_idx)
-                }
-                Packet::PacketData(data) => self.peer_table.key_by_sender_index(data.receiver_idx),
+                Packet::HandshakeResponse(response) => (
+                    self.peer_table.key_by_sender_index(response.receiver_idx),
+                    Some(response.receiver_idx >> 8),
+                    false,
+                ),
+                Packet::PacketCookieReply(reply) => (
+                    self.peer_table.key_by_sender_index(reply.receiver_idx),
+                    Some(reply.receiver_idx >> 8),
+                    false,
+                ),
+                Packet::PacketData(data) => (
+                    self.peer_table.key_by_sender_index(data.receiver_idx),
+                    Some(data.receiver_idx >> 8),
+                    true,
+                ),
             }
         };
         let Some(key) = key else {
             return;
         };
 
-        match self.decapsulate(&key, datagram, src_addr) {
+        match self.decapsulate(&key, receiver_prefix, is_data_packet, datagram, src_addr) {
             DecapOutcome::Error | DecapOutcome::WriteToTunnelV6 => {}
             DecapOutcome::Done => {
                 if let Some(peer) = self.peer_table.peer_mut(&key) {
@@ -571,6 +582,8 @@ impl DataPlane<'_> {
     fn decapsulate(
         &mut self,
         key: &[u8; 32],
+        receiver_prefix: Option<u32>,
+        is_data_packet: bool,
         datagram: &[u8],
         src_addr: SocketAddr,
     ) -> DecapOutcome {
@@ -578,6 +591,26 @@ impl DataPlane<'_> {
             return DecapOutcome::Error;
         };
         let mut buffer = vec![0u8; BUFFER_SIZE];
+        // Dual-Tunn 30s grace period: decrypt in-flight transport data packets addressed
+        // to the retiring `Tunn` instance without initiating new handshakes on it.
+        if is_data_packet {
+            if let Some(retiring) = peer.retiring.as_mut() {
+                if receiver_prefix == Some(retiring.index) {
+                    return match retiring.tunn.decapsulate(
+                        Some(src_addr.ip()),
+                        datagram,
+                        &mut buffer,
+                    ) {
+                        TunnResult::Done => DecapOutcome::Done,
+                        TunnResult::WriteToTunnelV4(data, addr) => {
+                            DecapOutcome::WriteToTunnelV4(data.to_vec(), addr)
+                        }
+                        TunnResult::WriteToTunnelV6(_, _) => DecapOutcome::WriteToTunnelV6,
+                        TunnResult::Err(_) | TunnResult::WriteToNetwork(_) => DecapOutcome::Error,
+                    };
+                }
+            }
+        }
         match peer
             .tunn
             .decapsulate(Some(src_addr.ip()), datagram, &mut buffer)
@@ -643,6 +676,7 @@ impl DataPlane<'_> {
     }
 
     async fn process_timers(&mut self) {
+        self.peer_table.expire_retiring(Instant::now());
         let keys = self.peer_table.keys();
         for key in keys {
             let (endpoint, outbound) = {

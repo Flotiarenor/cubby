@@ -513,3 +513,91 @@ async fn get_status_and_debug_do_not_leak_secrets() {
 
     node_a.stop().await;
 }
+
+#[tokio::test]
+async fn dual_tunn_grace_period_decrypts_inflight_packets_during_async_psk_rotation() {
+    let (private_a, public_a) = keypair(71);
+    let (private_b, public_b) = keypair(72);
+    let ip_a = Ipv4Addr::new(100, 64, 9, 1);
+    let ip_b = Ipv4Addr::new(100, 64, 9, 2);
+    let psk_one = encoded32(81);
+    let psk_two = encoded32(82);
+
+    let mut config_a = base_config(&private_a, ip_a);
+    config_a.peers = vec![peer_config(
+        "b",
+        &public_b,
+        None,
+        &["100.64.9.2/32"],
+        Some(&psk_one),
+    )];
+    let mut config_b = base_config(&private_b, ip_b);
+    config_b.peers = vec![peer_config(
+        "a",
+        &public_a,
+        None,
+        &["100.64.9.1/32"],
+        Some(&psk_one),
+    )];
+
+    let mut node_a = TestNode::start(config_a.clone()).await;
+    let mut node_b = TestNode::start(config_b.clone()).await;
+    let addr_a = node_a.loopback_addr();
+    let addr_b = node_b.loopback_addr();
+    config_a.peers[0].endpoint = Some(addr_b.to_string());
+    config_b.peers[0].endpoint = Some(addr_a.to_string());
+    node_a.apply(config_a.clone()).await;
+    node_b.apply(config_b.clone()).await;
+
+    // 1. Complete initial handshake under `psk_one`.
+    let initial = ipv4_packet(ip_a, ip_b, b"before-rotation");
+    node_a.packet_io.inject(initial.clone()).expect("inject 1");
+    let got = timeout(WAIT, node_b.packet_io.recv())
+        .await
+        .expect("timeout 1")
+        .expect("pkt 1");
+    assert_eq!(got, initial);
+
+    // 2. Node B rotates to `psk_two` FIRST while Node A still uses its established `psk_one` session!
+    config_b.peers[0].preshared_key = Some(psk_two.clone());
+    node_b.apply(config_b).await;
+
+    // 3. In-flight transport data packet encrypted by Node A under `psk_one` MUST still
+    // be decrypted seamlessly by Node B's retiring `Tunn` within the 30s grace window!
+    let inflight = ipv4_packet(ip_a, ip_b, b"in-flight-under-psk-one");
+    node_a
+        .packet_io
+        .inject(inflight.clone())
+        .expect("inject inflight");
+    let got_inflight = timeout(WAIT, node_b.packet_io.recv())
+        .await
+        .expect("inflight packet dropped during grace window")
+        .expect("inflight pkt");
+    assert_eq!(got_inflight, inflight);
+
+    // 4. Node A now rotates to `psk_two` as well -> new handshake & bidirectional traffic under `psk_two`.
+    config_a.peers[0].preshared_key = Some(psk_two);
+    node_a.apply(config_a).await;
+
+    let post = ipv4_packet(ip_a, ip_b, b"after-psk-two-rotation");
+    node_a.packet_io.inject(post.clone()).expect("inject post");
+    let got_post = timeout(WAIT, node_b.packet_io.recv())
+        .await
+        .expect("timeout post")
+        .expect("post pkt");
+    assert_eq!(got_post, post);
+
+    let reply = ipv4_packet(ip_b, ip_a, b"reply-under-psk-two");
+    node_b
+        .packet_io
+        .inject(reply.clone())
+        .expect("inject reply");
+    let got_reply = timeout(WAIT, node_a.packet_io.recv())
+        .await
+        .expect("timeout reply")
+        .expect("reply pkt");
+    assert_eq!(got_reply, reply);
+
+    node_a.stop().await;
+    node_b.stop().await;
+}

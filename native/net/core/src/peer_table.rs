@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::{Ipv4Addr, SocketAddr};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::prelude::*;
 use boringtun::noise::Tunn;
@@ -10,6 +10,13 @@ use serde::{Deserialize, Serialize};
 use crate::config::{ConfigError, Ipv4Cidr, PeerConfig};
 
 const MAX_PEER_INDEX: u32 = 0x00FF_FFFF;
+pub const PSK_GRACE_PERIOD: Duration = Duration::from_secs(30);
+
+pub(crate) struct RetiringTunn {
+    pub(crate) tunn: Tunn,
+    pub(crate) index: u32,
+    pub(crate) expires_at: Instant,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerStats {
@@ -41,6 +48,7 @@ pub struct Peer {
     pub(crate) persistent_keepalive_secs: Option<u16>,
     pub(crate) tunn: Tunn,
     pub(crate) index: u32,
+    pub(crate) retiring: Option<RetiringTunn>,
 }
 
 impl Peer {
@@ -66,6 +74,10 @@ impl Peer {
 
     pub fn index(&self) -> u32 {
         self.index
+    }
+
+    pub fn has_retiring_tunn(&self) -> bool {
+        self.retiring.is_some()
     }
 
     pub fn allows_ip(&self, ip: Ipv4Addr) -> bool {
@@ -158,6 +170,17 @@ impl PeerTable {
         private_key: &[u8; 32],
         peers: &[PeerConfig],
     ) -> Result<ReconcileReport, ConfigError> {
+        self.reconcile_at(private_key, peers, Instant::now(), PSK_GRACE_PERIOD)
+    }
+
+    pub fn reconcile_at(
+        &mut self,
+        private_key: &[u8; 32],
+        peers: &[PeerConfig],
+        now: Instant,
+        grace_period: Duration,
+    ) -> Result<ReconcileReport, ConfigError> {
+        self.expire_retiring(now);
         let parsed = parse_peers(peers)?;
         if parsed.len() > MAX_PEER_INDEX as usize {
             return Err(ConfigError(format!(
@@ -178,29 +201,70 @@ impl PeerTable {
             if !new_keys.contains(&key) {
                 if let Some(peer) = self.peers.remove(&key) {
                     self.index_to_key.remove(&peer.index);
+                    if let Some(retiring) = peer.retiring {
+                        self.index_to_key.remove(&retiring.index);
+                    }
                     report.removed += 1;
+                }
+            }
+        }
+
+        // Pre-allocate fresh sender indices for peers rotating PSK (dual-Tunn 30s grace period)
+        // before mutably borrowing `self.peers`.
+        let mut psk_new_indices: BTreeMap<[u8; 32], u32> = BTreeMap::new();
+        if !local_private_changed && !grace_period.is_zero() {
+            for parsed_peer in &parsed {
+                let psk_changed = self
+                    .peers
+                    .get(&parsed_peer.public_key)
+                    .is_some_and(|existing| existing.preshared_key != parsed_peer.preshared_key);
+                if psk_changed {
+                    let next_idx = self.allocate_index()?;
+                    self.index_to_key.insert(next_idx, parsed_peer.public_key);
+                    psk_new_indices.insert(parsed_peer.public_key, next_idx);
                 }
             }
         }
 
         for parsed_peer in parsed {
             if let Some(existing) = self.peers.get_mut(&parsed_peer.public_key) {
+                let psk_changed = existing.preshared_key != parsed_peer.preshared_key;
                 let keepalive_changed =
                     existing.persistent_keepalive_secs != parsed_peer.persistent_keepalive_secs;
-                let metadata_changed =
-                    existing.preshared_key != parsed_peer.preshared_key || keepalive_changed;
-                let rebuild = local_private_changed || metadata_changed;
+                let rebuild = local_private_changed || psk_changed || keepalive_changed;
                 if rebuild {
                     let old_endpoint = existing.endpoint;
-                    let index = existing.index;
-                    let tunn = build_tunn(
-                        private_key,
-                        parsed_peer.public_key,
-                        parsed_peer.preshared_key,
-                        parsed_peer.persistent_keepalive_secs,
-                        index,
-                    );
-                    existing.tunn = tunn;
+                    if let Some(new_index) = psk_new_indices.remove(&parsed_peer.public_key) {
+                        if let Some(prev_retiring) = existing.retiring.take() {
+                            self.index_to_key.remove(&prev_retiring.index);
+                        }
+                        let new_tunn = build_tunn(
+                            private_key,
+                            parsed_peer.public_key,
+                            parsed_peer.preshared_key,
+                            parsed_peer.persistent_keepalive_secs,
+                            new_index,
+                        );
+                        let old_tunn = std::mem::replace(&mut existing.tunn, new_tunn);
+                        let old_index = std::mem::replace(&mut existing.index, new_index);
+                        existing.retiring = Some(RetiringTunn {
+                            tunn: old_tunn,
+                            index: old_index,
+                            expires_at: now + grace_period,
+                        });
+                    } else {
+                        if let Some(prev_retiring) = existing.retiring.take() {
+                            self.index_to_key.remove(&prev_retiring.index);
+                        }
+                        let index = existing.index;
+                        existing.tunn = build_tunn(
+                            private_key,
+                            parsed_peer.public_key,
+                            parsed_peer.preshared_key,
+                            parsed_peer.persistent_keepalive_secs,
+                            index,
+                        );
+                    }
                     existing.device_id = parsed_peer.device_id;
                     existing.preshared_key = parsed_peer.preshared_key;
                     existing.allowed_ips = parsed_peer.allowed_ips;
@@ -234,6 +298,7 @@ impl PeerTable {
                     persistent_keepalive_secs: parsed_peer.persistent_keepalive_secs,
                     tunn,
                     index,
+                    retiring: None,
                 };
                 self.index_to_key.insert(index, peer.public_key);
                 self.peers.insert(parsed_peer.public_key, peer);
@@ -244,6 +309,23 @@ impl PeerTable {
         self.local_private = Some(*private_key);
         self.order = order;
         Ok(report)
+    }
+
+    pub fn expire_retiring(&mut self, now: Instant) -> usize {
+        let mut expired = 0;
+        for peer in self.peers.values_mut() {
+            let should_drop = peer
+                .retiring
+                .as_ref()
+                .is_some_and(|retiring| now >= retiring.expires_at);
+            if should_drop {
+                if let Some(retiring) = peer.retiring.take() {
+                    self.index_to_key.remove(&retiring.index);
+                    expired += 1;
+                }
+            }
+        }
+        expired
     }
 
     pub(crate) fn key_for_ip(&self, ip: Ipv4Addr) -> Option<[u8; 32]> {
@@ -502,13 +584,30 @@ mod tests {
         );
         let rebuilt = table.find_by_public_key(&[1u8; 32]).expect("rebuilt a");
         assert!(rebuilt.has_preshared_key());
-        assert_eq!(rebuilt.index(), index_a);
+        assert!(rebuilt.has_retiring_tunn());
+        assert_ne!(rebuilt.index(), index_a);
+        // Both new and retiring sender indices resolve to peer A during the 30s grace window.
+        assert!(table.find_by_sender_index(index_a << 8).is_some());
+        assert!(table.find_by_sender_index(rebuilt.index() << 8).is_some());
         assert!(table.find_by_public_key(&[2u8; 32]).is_none());
         assert!(table.find_by_ip(Ipv4Addr::new(10, 0, 0, 3)).is_none());
 
         let stats = table.stats();
         assert_eq!(stats.len(), 1);
         assert!(stats[0].has_preshared_key);
+
+        // Expiring past the 30s grace period destroys the retiring Tunn and frees `index_a`.
+        assert_eq!(
+            table.expire_retiring(Instant::now() + PSK_GRACE_PERIOD + Duration::from_secs(1)),
+            1
+        );
+        assert!(table.find_by_sender_index(index_a << 8).is_none());
+        assert!(
+            !table
+                .find_by_public_key(&[1u8; 32])
+                .expect("a")
+                .has_retiring_tunn()
+        );
     }
 
     #[test]
