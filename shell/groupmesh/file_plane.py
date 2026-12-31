@@ -47,16 +47,50 @@ def normalize_rel_path(rel: Any) -> str:
     return '/'.join(parts)
 
 
-def resolve_safe_in_root(root_dir: Path, rel: Any) -> Tuple[Path, str]:
+def validate_share_id(share_id: Any) -> str:
+    clean_id = str(share_id or '').strip()
+    if (
+        not clean_id
+        or len(clean_id) > 48
+        or clean_id in ('.', '..')
+        or '/' in clean_id
+        or '\\' in clean_id
+        or '..' in clean_id
+        or ':' in clean_id
+        or '\x00' in clean_id
+    ):
+        raise MeshError('bad_request', '共享标识长度需为 1~48 且不含路径分隔符或保留字符')
+    return clean_id
+
+
+def _is_inside_or_equal(child: Path, parent: Path) -> bool:
+    try:
+        c_real = os.path.realpath(str(child))
+        p_real = os.path.realpath(str(parent))
+        return os.path.commonpath([p_real, c_real]) == p_real
+    except ValueError:
+        return False
+
+
+def _paths_overlap(a: Path, b: Path) -> bool:
+    return _is_inside_or_equal(a, b) or _is_inside_or_equal(b, a)
+
+
+def resolve_safe_in_root(
+    root_dir: Path,
+    rel: Any,
+    *,
+    protected_roots: Optional[List[Path]] = None,
+) -> Tuple[Path, str]:
     clean_rel = normalize_rel_path(rel)
     root_real = Path(os.path.realpath(str(root_dir)))
     candidate = Path(os.path.realpath(str(root_real / clean_rel))) if clean_rel else root_real
-    try:
-        inside = os.path.commonpath([str(root_real), str(candidate)]) == str(root_real)
-    except ValueError as exc:
-        raise MeshError('policy_permission_denied', '路径越界') from exc
-    if not inside:
+    if not _is_inside_or_equal(candidate, root_real):
         raise MeshError('policy_permission_denied', '符号链接或相对路径越出共享根')
+    if protected_roots:
+        for guarded in protected_roots:
+            if _is_inside_or_equal(candidate, guarded):
+                raise MeshError('policy_permission_denied', '拒绝访问程序受保护数据或密钥目录')
     return candidate, clean_rel
 
 
@@ -141,6 +175,25 @@ class SpaceFilePlane:
     def staging_root(self, space_id: str) -> Path:
         return self.store.space_dir(space_id) / '.cache' / 'staging'
 
+    def _protected_roots(self) -> List[Path]:
+        roots: List[Path] = []
+        seen: Set[str] = set()
+        for p in (
+            self.global_data_root,
+            self.store.root,
+            self.store.account_dir,
+            self.store.legacy_identity_dir,
+        ):
+            rp = Path(os.path.realpath(str(p)))
+            key = str(rp)
+            if key not in seen:
+                seen.add(key)
+                roots.append(rp)
+        return roots
+
+    def _is_protected_path(self, candidate: Path) -> bool:
+        return any(_is_inside_or_equal(candidate, g) for g in self._protected_roots())
+
     # ── Local Share Management (Per Space) ─────────────────────────────────
 
     def _shares_path(self, space_id: str) -> Path:
@@ -178,24 +231,19 @@ class SpaceFilePlane:
         write: str = 'owner',
         max_bytes: Optional[int] = None,
     ) -> Dict[str, Any]:
-        clean_id = share_id.strip()
-        if not clean_id or len(clean_id) > 48 or '/' in clean_id or '\\' in clean_id or '..' in clean_id:
-            raise MeshError('bad_request', '共享标识长度需为 1~48 且不含路径分隔符')
+        clean_id = validate_share_id(share_id)
         if read not in VALID_ACL_LEVELS or write not in VALID_ACL_LEVELS:
             raise MeshError('bad_request', 'ACL 级别必须是 group / admins / owner 之一')
         if not path or not str(path).strip():
             raise MeshError('bad_request', '请选择要共享的本地文件夹')
 
-        target = Path(path).expanduser().resolve()
+        target = Path(os.path.realpath(str(Path(path).expanduser())))
         if not target.is_dir():
             raise MeshError('not_found', f'共享目录不存在: {target}')
 
-        for guarded in (self.global_data_root, self.store.root):
-            try:
-                target.relative_to(guarded)
-                raise MeshError('bad_request', f'禁止将程序数据或密钥目录设为共享目录: {guarded}')
-            except ValueError:
-                pass
+        for guarded in self._protected_roots():
+            if _paths_overlap(target, guarded):
+                raise MeshError('bad_request', f'禁止共享程序数据或密钥目录及其祖先目录: {guarded}')
 
         with self.store.lock_for(space_id):
             snap = self.store.load_space_snapshot(space_id)
@@ -339,15 +387,19 @@ class SpaceFilePlane:
                 except MeshError:
                     can_write = False
                 p = Path(str(entry.get('path') or ''))
-                if p.is_dir():
+                if p.is_dir() and not any(_paths_overlap(p, g) for g in self._protected_roots()):
+                    try:
+                        clean_sid = validate_share_id(sid)
+                    except MeshError:
+                        continue
                     visible.append({
-                        'share_id': sid,
+                        'share_id': clean_sid,
                         'writable': can_write,
                         'acl': entry.get('acl') or {},
                     })
             return {'success': True, 'shares': visible}, b''
 
-        share_id = str(params.get('share_id') or '').strip()
+        share_id = validate_share_id(params.get('share_id'))
         shares = self.load_shares(space_id)
         entry = shares.get(share_id)
         if not isinstance(entry, dict):
@@ -355,10 +407,13 @@ class SpaceFilePlane:
         root_dir = Path(str(entry.get('path') or ''))
         if not root_dir.is_dir():
             raise MeshError('not_found', '共享目录当前不可访问')
+        protected = self._protected_roots()
+        if any(_paths_overlap(root_dir, g) for g in protected):
+            raise MeshError('policy_permission_denied', '共享目录与受保护数据目录重叠，已拒绝访问')
 
         if op == 'file.list_dir':
             self._authorize_peer(space_id, peer_device_key, entry, need_write=False)
-            target, clean_rel = resolve_safe_in_root(root_dir, params.get('path'))
+            target, clean_rel = resolve_safe_in_root(root_dir, params.get('path'), protected_roots=protected)
             if not target.is_dir():
                 raise MeshError('not_found', '目标不是目录')
             entries: List[Dict[str, Any]] = []
@@ -366,6 +421,8 @@ class SpaceFilePlane:
                 if len(entries) >= MAX_LIST_ENTRIES:
                     break
                 if child.name.endswith('.part'):
+                    continue
+                if self._is_protected_path(child):
                     continue
                 try:
                     st = child.stat()
@@ -384,15 +441,20 @@ class SpaceFilePlane:
 
         if op == 'file.walk_stream':
             self._authorize_peer(space_id, peer_device_key, entry, need_write=False)
-            start_dir, clean_rel = resolve_safe_in_root(root_dir, params.get('path'))
+            start_dir, clean_rel = resolve_safe_in_root(root_dir, params.get('path'), protected_roots=protected)
             max_entries = min(max(1, int(params.get('max_entries') or 5000)), 20000)
             max_depth = min(max(1, int(params.get('max_depth') or 16)), 32)
             out_entries: List[Dict[str, Any]] = []
             truncated = False
             if start_dir.is_dir():
+                root_real = Path(os.path.realpath(str(root_dir)))
                 base_depth = len(start_dir.parts)
                 for cur_root, dirs, files in os.walk(start_dir):
                     cur_path = Path(cur_root)
+                    if self._is_protected_path(cur_path):
+                        dirs[:] = []
+                        continue
+                    dirs[:] = [d for d in dirs if not self._is_protected_path(cur_path / d)]
                     depth = len(cur_path.parts) - base_depth
                     if depth >= max_depth:
                         dirs[:] = []
@@ -401,7 +463,7 @@ class SpaceFilePlane:
                             truncated = True
                             break
                         dp = cur_path / dname
-                        rel_p = dp.relative_to(root_dir).as_posix()
+                        rel_p = dp.relative_to(root_real).as_posix()
                         out_entries.append({'path': rel_p, 'is_dir': True, 'size': 0, 'mtime_ns': 0})
                     for fname in sorted(files):
                         if fname.endswith('.part'):
@@ -410,11 +472,13 @@ class SpaceFilePlane:
                             truncated = True
                             break
                         fp = cur_path / fname
+                        if self._is_protected_path(fp):
+                            continue
                         try:
                             st = fp.stat()
                         except OSError:
                             continue
-                        rel_p = fp.relative_to(root_dir).as_posix()
+                        rel_p = fp.relative_to(root_real).as_posix()
                         out_entries.append({
                             'path': rel_p,
                             'is_dir': False,
@@ -433,7 +497,7 @@ class SpaceFilePlane:
 
         if op == 'file.read_stream':
             self._authorize_peer(space_id, peer_device_key, entry, need_write=False)
-            target, clean_rel = resolve_safe_in_root(root_dir, params.get('path'))
+            target, clean_rel = resolve_safe_in_root(root_dir, params.get('path'), protected_roots=protected)
             if not target.is_file():
                 raise MeshError('not_found', '文件不存在')
             offset = max(0, int(params.get('offset') or 0))
@@ -456,7 +520,7 @@ class SpaceFilePlane:
 
         if op == 'file.write_stream':
             self._authorize_peer(space_id, peer_device_key, entry, need_write=True)
-            target, clean_rel = resolve_safe_in_root(root_dir, params.get('path'))
+            target, clean_rel = resolve_safe_in_root(root_dir, params.get('path'), protected_roots=protected)
             if not clean_rel:
                 raise MeshError('bad_request', '写入路径不能为空')
             overwrite = bool(params.get('overwrite', False))
@@ -624,7 +688,18 @@ class SpaceFilePlane:
                 if eps and need_probe:
                     try:
                         s_resp, _ = self._p2p_file_call(space_id, dkey, 'file.list_shares', {})
-                        shares = list(s_resp.get('shares') or [])
+                        raw_shares = list(s_resp.get('shares') or [])
+                        shares = []
+                        for item in raw_shares:
+                            if not isinstance(item, dict):
+                                continue
+                            try:
+                                clean_sid = validate_share_id(item.get('share_id'))
+                            except MeshError:
+                                continue
+                            cleaned = dict(item)
+                            cleaned['share_id'] = clean_sid
+                            shares.append(cleaned)
                         online = True
                     except MeshError:
                         online = False
@@ -671,18 +746,19 @@ class SpaceFilePlane:
                 'peer_device_id': did,
                 'shares': resp.get('shares') or [],
             }
+        clean_share_id = validate_share_id(share_id)
         resp, _ = self._p2p_file_call(
             space_id,
             dkey,
             'file.list_dir',
-            {'share_id': share_id, 'path': normalize_rel_path(path)},
+            {'share_id': clean_share_id, 'path': normalize_rel_path(path)},
         )
         return {
             'success': True,
             'space_id': space_id,
             'device_id': did,
             'peer_device_id': did,
-            'share_id': share_id,
+            'share_id': clean_share_id,
             'path': resp.get('path') or '',
             'entries': resp.get('entries') or [],
         }
@@ -697,15 +773,23 @@ class SpaceFilePlane:
         overwrite: bool = True,
         dest_override: Optional[Path] = None,
     ) -> Dict[str, Any]:
+        share_id = validate_share_id(share_id)
         clean_rel = normalize_rel_path(remote_path)
         if not clean_rel:
             raise MeshError('bad_request', '下载文件路径不能为空')
         dkey, did, _ep = self._resolve_peer_target(space_id, device_ref)
 
-        dl_base = dest_override if dest_override is not None else (self.downloads_root(space_id) / share_id)
+        if dest_override is not None:
+            dl_base = dest_override
+        else:
+            dl_root = self.downloads_root(space_id).resolve()
+            dl_base = (dl_root / share_id).resolve()
+            if not dl_base.is_relative_to(dl_root):
+                raise MeshError('bad_request', '目标下载目录越界')
         dl_base.mkdir(parents=True, exist_ok=True)
-        final_dest = (dl_base / clean_rel).resolve()
-        if not final_dest.is_relative_to(dl_base.resolve()):
+        dl_base_real = dl_base.resolve()
+        final_dest = (dl_base_real / clean_rel).resolve()
+        if not final_dest.is_relative_to(dl_base_real):
             raise MeshError('bad_request', '目标路径越界')
         if final_dest.exists() and not overwrite:
             return {
@@ -772,6 +856,7 @@ class SpaceFilePlane:
         remote_path: str = '',
         overwrite: bool = False,
     ) -> Dict[str, Any]:
+        share_id = validate_share_id(share_id)
         raw_src = Path(local_path).expanduser()
         src = raw_src.resolve()
         if not src.is_file():
@@ -939,8 +1024,7 @@ class SpaceFilePlane:
         max_depth: int = 16,
         max_entries: int = 5000,
     ) -> Dict[str, Any]:
-        if not share_id:
-            raise MeshError('bad_request', 'share_id 不能为空')
+        share_id = validate_share_id(share_id)
         dkey, did, _ep = self._resolve_peer_target(space_id, device_ref)
         clean_sub = normalize_rel_path(path)
         resp, _ = self._p2p_file_call(
@@ -949,9 +1033,12 @@ class SpaceFilePlane:
             'file.walk_stream',
             {'share_id': share_id, 'path': clean_sub, 'max_depth': max_depth, 'max_entries': max_entries},
         )
-        cache_base = self.remote_cache_root(space_id) / did / share_id
+        rc_root = self.remote_cache_root(space_id).resolve()
+        cache_base = (rc_root / did / share_id).resolve()
+        index_path = (rc_root / did / f'{share_id}.index.json').resolve()
+        if not cache_base.is_relative_to(rc_root) or not index_path.is_relative_to(rc_root):
+            raise MeshError('bad_request', '远端缓存路径越界')
         cache_base.mkdir(parents=True, exist_ok=True)
-        index_path = self.remote_cache_root(space_id) / did / f'{share_id}.index.json'
         old_index_doc = read_json_or(index_path, {})
         old_entries = old_index_doc.get('entries') if isinstance(old_index_doc, dict) else {}
         if not isinstance(old_entries, dict):
@@ -1045,6 +1132,7 @@ class SpaceFilePlane:
         destination: str,
         max_entries: int = 5000,
     ) -> Dict[str, Any]:
+        share_id = validate_share_id(share_id)
         raw_dest = str(destination or '').strip()
         if not raw_dest:
             raise MeshError('bad_request', '镜像目标目录不能为空')
@@ -1055,13 +1143,10 @@ class SpaceFilePlane:
         expanded = Path(raw_dest).expanduser()
         if not expanded.is_absolute():
             raise MeshError('bad_request', f'镜像目标必须是绝对路径: {raw_dest!r}')
-        dest_root = expanded.resolve()
-        for guarded in (self.global_data_root, self.store.root):
-            try:
-                dest_root.relative_to(guarded)
-                raise MeshError('bad_request', f'镜像目标不得位于程序受保护数据目录内: {guarded}')
-            except ValueError:
-                pass
+        dest_root = Path(os.path.realpath(str(expanded)))
+        for guarded in self._protected_roots():
+            if _paths_overlap(dest_root, guarded):
+                raise MeshError('bad_request', f'镜像目标不得与程序受保护数据目录重叠: {guarded}')
         if not dest_root.exists() and not dest_root.parent.is_dir():
             raise MeshError('bad_request', f'镜像目标的上级目录不存在: {dest_root.parent}')
 
@@ -1158,14 +1243,16 @@ class SpaceFilePlane:
         }
 
     def clear_remote_cache(self, space_id: str, device_id: str = '', share_id: str = '') -> Dict[str, Any]:
-        rc_root = self.remote_cache_root(space_id)
+        rc_root = self.remote_cache_root(space_id).resolve()
         target = rc_root
         if device_id:
-            target = target / device_id
+            clean_dev = validate_share_id(device_id)
+            target = target / clean_dev
             if share_id:
-                target = target / share_id
+                clean_sid = validate_share_id(share_id)
+                target = target / clean_sid
         removed = False
-        if target.exists() and target.resolve().is_relative_to(rc_root.resolve()):
+        if target.exists() and target.resolve().is_relative_to(rc_root):
             shutil.rmtree(target, ignore_errors=True)
             removed = True
         return {'success': True, 'space_id': space_id, 'removed': removed}
@@ -1182,11 +1269,14 @@ class SpaceFilePlane:
             parts = rel.parts
             if len(parts) < 6 or parts[1] != '.cache' or parts[2] != 'remote':
                 return None
-            space_id, device_id, share_id = parts[0], parts[3], parts[4]
+            space_id, device_id, share_id = parts[0], parts[3], validate_share_id(parts[4])
             remote_rel = '/'.join(parts[5:])
-            index_path = self.remote_cache_root(space_id) / device_id / f'{share_id}.index.json'
+            rc_root = self.remote_cache_root(space_id).resolve()
+            index_path = (rc_root / device_id / f'{share_id}.index.json').resolve()
+            if not index_path.is_relative_to(rc_root):
+                return None
             return space_id, device_id, share_id, remote_rel, index_path
-        except OSError:
+        except (OSError, MeshError):
             return None
 
     def is_content_placeholder(self, path: Any) -> bool:
@@ -1219,7 +1309,11 @@ class SpaceFilePlane:
         max_mb = self._max_fetch_mb_getter() if callable(self._max_fetch_mb_getter) else 1024
         if max_mb > 0 and expected_size > max_mb * 1024 * 1024:
             raise MeshError('bad_request', f'文件超过按需取回上限 ({max_mb} MiB)')
-        cache_share_root = self.remote_cache_root(space_id) / device_id / share_id
+        share_id = validate_share_id(share_id)
+        rc_root = self.remote_cache_root(space_id).resolve()
+        cache_share_root = (rc_root / device_id / share_id).resolve()
+        if not cache_share_root.is_relative_to(rc_root):
+            raise MeshError('bad_request', '物化缓存目录越界')
         self.download_remote(
             space_id,
             device_id,

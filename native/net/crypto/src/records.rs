@@ -251,7 +251,18 @@ fn validate_space_policy_unsigned(map: &Map<String, Value>) -> Result<Vec<u8>, C
     if version < 1 {
         return Err(CryptoError::BadRequest("version must be >= 1".to_owned()));
     }
-    let _ = require_str(map, "prev_policy_id")?;
+    let prev_policy_id = require_str(map, "prev_policy_id")?;
+    if version == 1 {
+        if !prev_policy_id.is_empty() {
+            return Err(CryptoError::BadRequest(
+                "version 1 policy must have empty prev_policy_id".to_owned(),
+            ));
+        }
+    } else if prev_policy_id.len() != 64 || !prev_policy_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(CryptoError::BadRequest(
+            "version > 1 policy must have 64-hex prev_policy_id".to_owned(),
+        ));
+    }
     let _ =
         decode_b64_exact::<ML_DSA_65_PK_LEN>("owner_account", require_str(map, "owner_account")?)?;
     if !map.get("disbanded").is_some_and(Value::is_boolean) {

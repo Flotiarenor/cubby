@@ -21,13 +21,34 @@ struct Cli {
 }
 
 fn default_ipc_path() -> PathBuf {
+    if let Ok(explicit) = std::env::var("CUBBY_NETD_IPC") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
     #[cfg(windows)]
     {
         PathBuf::from(r"\\.\pipe\cubby-netd")
     }
     #[cfg(not(windows))]
     {
-        PathBuf::from("/tmp/cubby-netd.sock")
+        let is_root = std::fs::metadata("/proc/self")
+            .map(|m| {
+                use std::os::unix::fs::MetadataExt;
+                m.uid() == 0
+            })
+            .unwrap_or(false);
+        if is_root {
+            return PathBuf::from("/run/cubby-netd/cubby-netd.sock");
+        }
+        if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR") {
+            let trimmed = xdg.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed).join("cubby-netd.sock");
+            }
+        }
+        PathBuf::from("/run/cubby-netd/cubby-netd.sock")
     }
 }
 

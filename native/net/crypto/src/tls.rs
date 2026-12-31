@@ -75,10 +75,15 @@ impl fmt::Display for HandshakeError {
 
 impl std::error::Error for HandshakeError {}
 
-/// CryptoProvider locked strictly to TLS 1.3 + `X25519MLKEM768` hybrid post-quantum KEM.
+/// CryptoProvider locked strictly to TLS 1.3 + `X25519MLKEM768` hybrid post-quantum KEM
+/// and contract-approved cipher suites (`AES-256-GCM-SHA384`, `ChaCha20-Poly1305-SHA256`).
 pub fn pq_only_crypto_provider() -> Arc<CryptoProvider> {
     let mut provider = rustls::crypto::aws_lc_rs::default_provider();
     provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
+    provider.cipher_suites = vec![
+        rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384,
+        rustls::crypto::aws_lc_rs::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
+    ];
     Arc::new(provider)
 }
 
@@ -977,6 +982,52 @@ impl PqPskTable {
     ) -> Option<&PqPskEntry> {
         self.entries.get(&(*device_key, *wg_public))
     }
+
+    /// Downgrades the authoritative flag when the authoritative session closes so a
+    /// surviving or reconnected session in the opposite direction can take over.
+    pub fn on_session_closed(
+        &mut self,
+        device_key: &[u8; ML_DSA_65_PK_LEN],
+        wg_public: &[u8; X25519_KEY_LEN],
+        closed_psk: &[u8; 32],
+        was_authoritative: bool,
+    ) -> bool {
+        let key = (*device_key, *wg_public);
+        let Some(existing) = self.entries.get_mut(&key) else {
+            return false;
+        };
+        if was_authoritative && existing.authoritative && existing.psk == *closed_psk {
+            existing.authoritative = false;
+            existing.updates_in_window = 0;
+            return true;
+        }
+        false
+    }
+
+    /// Returns peer keys whose PSK is older than `max_age` (e.g. 24h rotation policy).
+    pub fn stale_peers(
+        &self,
+        now: Instant,
+        max_age: Duration,
+    ) -> Vec<([u8; ML_DSA_65_PK_LEN], [u8; X25519_KEY_LEN])> {
+        self.entries
+            .iter()
+            .filter(|(_, entry)| now.duration_since(entry.updated_at) >= max_age)
+            .map(|(k, _)| *k)
+            .collect()
+    }
+
+    /// Releases authoritative lock and resets rate-limit window so a rotated session can update PSK.
+    pub fn mark_rotation_needed(
+        &mut self,
+        device_key: &[u8; ML_DSA_65_PK_LEN],
+        wg_public: &[u8; X25519_KEY_LEN],
+    ) {
+        if let Some(existing) = self.entries.get_mut(&(*device_key, *wg_public)) {
+            existing.authoritative = false;
+            existing.updates_in_window = 0;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1147,5 +1198,69 @@ mod tests {
             received_sub_cert.get("role").and_then(Value::as_str),
             Some("subordinate")
         );
+
+        // 4. V-13: Peer offering only AES-128-GCM-SHA256 must be rejected.
+        {
+            let (cli_io, srv_io) = tokio::io::duplex(64 * 1024);
+            let mut aes128_provider = rustls::crypto::aws_lc_rs::default_provider();
+            aes128_provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
+            aes128_provider.cipher_suites =
+                vec![rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256];
+            let verifier = Arc::new(Ed25519TransportServerVerifier {
+                pinned_server_tls_fp: None,
+            });
+            let (c_cert, _) = build_self_signed_ed25519_cert(dev_a.tls_seed()).expect("cert");
+            let c_key = build_ed25519_pkcs8_der(dev_a.tls_seed());
+            let aes128_cli_cfg = Arc::new(
+                ClientConfig::builder_with_provider(Arc::new(aes128_provider))
+                    .with_protocol_versions(&[&rustls::version::TLS13])
+                    .expect("ver")
+                    .dangerous()
+                    .with_custom_certificate_verifier(verifier)
+                    .with_client_auth_cert(vec![c_cert], c_key)
+                    .expect("auth"),
+            );
+            let srv_cfg_clone = Arc::clone(&srv_cfg_b);
+            let dev_b_ref = DeviceKeys::from_seed([4u8; 32]).expect("dev b");
+            let cert_b_clone = cert_b.clone();
+            let srv_task = tokio::spawn(async move {
+                server_handshake_auth(srv_io, srv_cfg_clone, &dev_b_ref, &cert_b_clone).await
+            });
+            let cli_res = client_handshake_auth(cli_io, aes128_cli_cfg, &dev_a, &cert_a).await;
+            let srv_res = srv_task.await.expect("join");
+            assert!(cli_res.is_err());
+            assert!(srv_res.is_err());
+        }
+
+        // 5. V-11: Closing the authoritative session downgrades authority so opposite-direction
+        // session can take over, and stale_peers/mark_rotation_needed supports 24h rotation.
+        {
+            let auth_a = a_from_ab.is_authoritative_psk_session(dev_a.device_key_bytes());
+            let (auth_peer, non_auth_peer) = if auth_a {
+                (&a_from_ab, &a_from_ba)
+            } else {
+                (&a_from_ba, &a_from_ab)
+            };
+            let mut tbl = PqPskTable::new();
+            assert!(tbl.record_session(dev_a.device_key_bytes(), auth_peer, now));
+            assert!(!tbl.record_session(dev_a.device_key_bytes(), non_auth_peer, now));
+            assert!(tbl.on_session_closed(
+                &auth_peer.device_key,
+                &auth_peer.wg_public,
+                &auth_peer.pq_psk,
+                true,
+            ));
+            assert!(tbl.record_session(dev_a.device_key_bytes(), non_auth_peer, now));
+            let after = tbl
+                .get(&non_auth_peer.device_key, &non_auth_peer.wg_public)
+                .expect("after takeover");
+            assert_eq!(after.psk, non_auth_peer.pq_psk);
+            assert!(!after.authoritative);
+
+            let future = now + Duration::from_secs(24 * 60 * 60 + 1);
+            let stale = tbl.stale_peers(future, Duration::from_secs(24 * 60 * 60));
+            assert_eq!(stale.len(), 1);
+            tbl.mark_rotation_needed(&non_auth_peer.device_key, &non_auth_peer.wg_public);
+        }
     }
 }

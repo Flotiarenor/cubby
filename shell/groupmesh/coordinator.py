@@ -324,6 +324,9 @@ class MeshCoordinator:
                 'bundle': self.store.export_space_bundle(space_id),
             }, b''
 
+        if policy.get('disbanded'):
+            raise MeshError('space_disbanded', '该空间已解散')
+
         if op == 'dag.push_bundle':
             bundle = params.get('bundle')
             if not isinstance(bundle, dict):
@@ -334,9 +337,6 @@ class MeshCoordinator:
                 self.reconcile_tun(ignore_unavailable=True)
                 self.notifier.bump()
             return {'success': True, **ingested}, b''
-
-        if policy.get('disbanded'):
-            raise MeshError('space_disbanded', '该空间已解散')
 
         if op == 'reg.exchange':
             incoming_regs = params.get('registrations') or []
@@ -486,17 +486,26 @@ class MeshCoordinator:
         for sid in self.store.list_space_ids():
             snap = self.store.load_space_snapshot(sid)
             pol = snap.get('policy')
+            eff = snap.get('effective_roster')
             if not isinstance(pol, dict) or pol.get('disbanded') or pol.get('owner_account') != owner_acct:
                 continue
-            eps: List[List[Any]] = []
-            for reg in self.store.load_registrations(sid).values():
+            enrolled = _all_devices_map(eff) if isinstance(eff, dict) else {}
+            regs = self.store.load_registrations(sid)
+            owner_eps: List[List[Any]] = []
+            member_eps: List[List[Any]] = []
+            for dkey, (acct, _dev) in enrolled.items():
+                reg = regs.get(dkey)
+                if not isinstance(reg, dict):
+                    continue
+                bucket = owner_eps if acct == owner_acct else member_eps
                 for ep in reg.get('endpoints') or []:
-                    if isinstance(ep, list) and len(ep) == 2 and ep not in eps:
-                        eps.append(ep)
+                    if isinstance(ep, list) and len(ep) == 2 and ep not in owner_eps and ep not in member_eps:
+                        bucket.append(ep)
+            eps = (owner_eps + member_eps)[:8]
             heads = snap.get('roster_heads') or []
             locators.append({
                 'space_id': sid,
-                'endpoints': eps[:8],
+                'endpoints': eps,
                 'last_known_roster_id': heads[0] if heads else None,
             })
         return locators
@@ -551,6 +560,9 @@ class MeshCoordinator:
             {'kit': kit, 'passphrase': passphrase, 'device_name': clean_dev},
         )
         self.ensure_listener()
+        ident = self.agent.call_json('crypto.get_public_identity')
+        recovered_owner_acct = str(ident.get('account_pub') or '')
+        pinned_owner_fp = raw_key_fp_hex(recovered_owner_acct) if recovered_owner_acct else None
         recovered_spaces: List[str] = []
         for loc in res.get('owned_space_locators') or []:
             if not isinstance(loc, dict):
@@ -570,7 +582,15 @@ class MeshCoordinator:
                         )
                         rbody = outer.get('response') or {}
                         if isinstance(rbody.get('bundle'), dict):
-                            self.store.ingest_space_bundle(sid, rbody['bundle'])
+                            self.store.ingest_space_bundle(
+                                sid,
+                                rbody['bundle'],
+                                pinned_owner_account_fp=pinned_owner_fp,
+                            )
+                            snap = self.store.load_space_snapshot(sid)
+                            pol = snap.get('policy')
+                            if not isinstance(pol, dict) or pol.get('owner_account') != recovered_owner_acct:
+                                continue
                             self._self_enroll_recovered_primary(sid)
                             recovered_spaces.append(sid)
                             break

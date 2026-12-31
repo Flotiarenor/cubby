@@ -7,16 +7,29 @@ use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
 #[cfg(windows)]
-use windows_sys::Win32::Foundation::LocalFree;
-#[cfg(windows)]
-use windows_sys::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-};
-#[cfg(windows)]
-use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+use std::os::windows::io::AsRawHandle;
 
 #[cfg(windows)]
-const PIPE_SECURITY_SDDL: &str = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)";
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
+#[cfg(windows)]
+use windows_sys::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+#[cfg(windows)]
+use windows_sys::Win32::Security::{
+    CheckTokenMembership, CreateWellKnownSid, GetTokenInformation, PSECURITY_DESCRIPTOR, PSID,
+    SECURITY_ATTRIBUTES, TOKEN_LINKED_TOKEN, TOKEN_QUERY, TOKEN_USER, TokenLinkedToken, TokenUser,
+    WinBuiltinAdministratorsSid, WinLocalSystemSid,
+};
+#[cfg(windows)]
+use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
+#[cfg(windows)]
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+
+#[cfg(windows)]
+const SYSTEM_SID_STR: &str = "S-1-5-18";
 
 #[cfg(windows)]
 struct LocalSecurityDescriptor {
@@ -52,6 +65,187 @@ impl Drop for LocalSecurityDescriptor {
     }
 }
 
+#[cfg(windows)]
+fn token_user_sid_string(token: HANDLE) -> io::Result<String> {
+    let mut needed: u32 = 0;
+    unsafe {
+        GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed);
+    }
+    if needed == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut buf = vec![0u8; needed as usize];
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenUser,
+            buf.as_mut_ptr().cast(),
+            needed,
+            &mut needed,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let user = unsafe { &*(buf.as_ptr().cast::<TOKEN_USER>()) };
+    let mut sid_wide: *mut u16 = std::ptr::null_mut();
+    let ok = unsafe { ConvertSidToStringSidW(user.User.Sid, &mut sid_wide) };
+    if ok == 0 || sid_wide.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let mut len = 0usize;
+    unsafe {
+        while *sid_wide.add(len) != 0 {
+            len += 1;
+        }
+        let slice = std::slice::from_raw_parts(sid_wide, len);
+        let s = String::from_utf16_lossy(slice);
+        let _ = LocalFree(sid_wide.cast());
+        Ok(s)
+    }
+}
+
+#[cfg(windows)]
+fn current_process_sid_string() -> Option<String> {
+    let mut token: HANDLE = std::ptr::null_mut();
+    let ok = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
+    if ok == 0 || token.is_null() {
+        return None;
+    }
+    let sid = token_user_sid_string(token).ok();
+    unsafe {
+        CloseHandle(token);
+    }
+    sid
+}
+
+#[cfg(windows)]
+fn token_has_well_known_sid(token: HANDLE, sid_type: i32) -> bool {
+    let mut sid_buf = [0u8; 68];
+    let mut sid_len = sid_buf.len() as u32;
+    let ok = unsafe {
+        CreateWellKnownSid(
+            sid_type,
+            std::ptr::null_mut(),
+            sid_buf.as_mut_ptr().cast(),
+            &mut sid_len,
+        )
+    };
+    if ok == 0 {
+        return false;
+    }
+    let mut is_member: i32 = 0;
+    let check_ok = unsafe {
+        CheckTokenMembership(token, sid_buf.as_mut_ptr() as PSID, &mut is_member)
+    };
+    check_ok != 0 && is_member != 0
+}
+
+#[cfg(windows)]
+fn token_is_admin_or_linked_admin(token: HANDLE) -> bool {
+    if token_has_well_known_sid(token, WinBuiltinAdministratorsSid) {
+        return true;
+    }
+    let mut linked = TOKEN_LINKED_TOKEN {
+        LinkedToken: std::ptr::null_mut(),
+    };
+    let mut needed: u32 = 0;
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenLinkedToken,
+            std::ptr::addr_of_mut!(linked).cast(),
+            std::mem::size_of::<TOKEN_LINKED_TOKEN>() as u32,
+            &mut needed,
+        )
+    };
+    if ok != 0 && !linked.LinkedToken.is_null() {
+        let is_admin = token_has_well_known_sid(linked.LinkedToken, WinBuiltinAdministratorsSid);
+        unsafe {
+            CloseHandle(linked.LinkedToken);
+        }
+        return is_admin;
+    }
+    false
+}
+
+#[cfg(windows)]
+fn configured_windows_allowed_sid() -> Option<String> {
+    std::env::var("CUBBY_NETD_ALLOWED_SID")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| s.starts_with("S-1-") && s.bytes().all(|b| b.is_ascii_digit() || b == b'-' || b == b'S'))
+}
+
+#[cfg(windows)]
+fn build_windows_pipe_sddl(server_sid: Option<&str>, allowed_sid: Option<&str>) -> String {
+    let mut sddl = String::from("D:(A;;GA;;;SY)(A;;GA;;;BA)");
+    if let Some(sid) = allowed_sid {
+        sddl.push_str(&format!("(A;;GRGW;;;{sid})"));
+    } else if let Some(sid) = server_sid.filter(|s| *s != SYSTEM_SID_STR) {
+        sddl.push_str(&format!("(A;;GRGW;;;{sid})"));
+    }
+    sddl
+}
+
+#[cfg(windows)]
+fn check_windows_pipe_client(
+    pipe: &tokio::net::windows::named_pipe::NamedPipeServer,
+    server_sid: Option<&str>,
+    allowed_sid: Option<&str>,
+) -> Result<(), ipc::IpcError> {
+    let mut client_pid: u32 = 0;
+    let handle = pipe.as_raw_handle() as HANDLE;
+    let ok = unsafe { GetNamedPipeClientProcessId(handle, &mut client_pid) };
+    if ok == 0 || client_pid == 0 {
+        return Err(ipc::IpcError::new(
+            ipc::ErrorCode::IpcUnauthorized,
+            "failed to resolve Windows named pipe client PID",
+        ));
+    }
+    let proc_handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, client_pid) };
+    if proc_handle.is_null() {
+        return Err(ipc::IpcError::new(
+            ipc::ErrorCode::IpcUnauthorized,
+            format!("unable to inspect pipe client process {client_pid}"),
+        ));
+    }
+    let mut token: HANDLE = std::ptr::null_mut();
+    let tok_ok = unsafe { OpenProcessToken(proc_handle, TOKEN_QUERY, &mut token) };
+    unsafe {
+        CloseHandle(proc_handle);
+    }
+    if tok_ok == 0 || token.is_null() {
+        return Err(ipc::IpcError::new(
+            ipc::ErrorCode::IpcUnauthorized,
+            format!("unable to open token for pipe client process {client_pid}"),
+        ));
+    }
+    let client_sid = token_user_sid_string(token).ok();
+    let authorized = token_has_well_known_sid(token, WinLocalSystemSid)
+        || token_is_admin_or_linked_admin(token)
+        || match (&client_sid, allowed_sid, server_sid) {
+            (Some(csid), Some(asid), _) if csid == asid => true,
+            (Some(csid), _, Some(ssid)) if ssid != SYSTEM_SID_STR && csid == ssid => true,
+            _ => false,
+        };
+    unsafe {
+        CloseHandle(token);
+    }
+    if authorized {
+        Ok(())
+    } else {
+        Err(ipc::IpcError::new(
+            ipc::ErrorCode::IpcUnauthorized,
+            format!(
+                "unauthorized Windows pipe client pid={} sid={}",
+                client_pid,
+                client_sid.as_deref().unwrap_or("<unknown>")
+            ),
+        ))
+    }
+}
+
 pub async fn serve(path: &Path, controller: Arc<dyn ipc::TunnelController>) -> io::Result<()> {
     #[cfg(windows)]
     {
@@ -75,7 +269,10 @@ pub async fn serve(path: &Path, controller: Arc<dyn ipc::TunnelController>) -> i
 async fn serve_windows(path: &Path, controller: Arc<dyn ipc::TunnelController>) -> io::Result<()> {
     use tokio::net::windows::named_pipe::ServerOptions;
 
-    let descriptor = LocalSecurityDescriptor::from_sddl(PIPE_SECURITY_SDDL)?;
+    let server_sid = current_process_sid_string();
+    let allowed_sid = configured_windows_allowed_sid();
+    let sddl = build_windows_pipe_sddl(server_sid.as_deref(), allowed_sid.as_deref());
+    let descriptor = LocalSecurityDescriptor::from_sddl(&sddl)?;
     let mut attributes = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: descriptor.raw,
@@ -92,13 +289,22 @@ async fn serve_windows(path: &Path, controller: Arc<dyn ipc::TunnelController>) 
     };
     loop {
         server.connect().await?;
-        let connected = server;
+        let mut connected = server;
         let mut next_options = ServerOptions::new();
         next_options.reject_remote_clients(true);
         server = unsafe {
             next_options
                 .create_with_security_attributes_raw(pipe_name.as_os_str(), attributes_ptr)?
         };
+        if let Err(unauth) = check_windows_pipe_client(
+            &connected,
+            server_sid.as_deref(),
+            allowed_sid.as_deref(),
+        ) {
+            let resp = ipc::Response::error(Value::Null, unauth);
+            let _ = write_response(&mut connected, &resp, true).await;
+            continue;
+        }
         let controller = Arc::clone(&controller);
         tokio::spawn(async move {
             let _ = handle_connection(connected, controller).await;
@@ -107,7 +313,25 @@ async fn serve_windows(path: &Path, controller: Arc<dyn ipc::TunnelController>) 
 }
 
 #[cfg(unix)]
-fn check_unix_peer_cred(stream: &tokio::net::UnixStream) -> Result<(), ipc::IpcError> {
+fn configured_unix_allowed_uid() -> Option<u32> {
+    std::env::var("CUBBY_NETD_ALLOWED_UID")
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+}
+
+#[cfg(unix)]
+fn configured_unix_allowed_gid() -> Option<u32> {
+    std::env::var("CUBBY_NETD_ALLOWED_GID")
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+}
+
+#[cfg(unix)]
+fn check_unix_peer_cred(
+    stream: &tokio::net::UnixStream,
+    allowed_uid: Option<u32>,
+    allowed_gid: Option<u32>,
+) -> Result<(), ipc::IpcError> {
     let cred = stream.peer_cred().map_err(|e| {
         ipc::IpcError::new(
             ipc::ErrorCode::IpcUnauthorized,
@@ -120,12 +344,20 @@ fn check_unix_peer_cred(stream: &tokio::net::UnixStream) -> Result<(), ipc::IpcE
             m.uid()
         })
         .unwrap_or(0);
-    if cred.uid() == 0 || cred.uid() == server_uid {
+    if cred.uid() == 0
+        || cred.uid() == server_uid
+        || allowed_uid.is_some_and(|u| cred.uid() == u)
+        || allowed_gid.is_some_and(|g| cred.gid() == g)
+    {
         Ok(())
     } else {
         Err(ipc::IpcError::new(
             ipc::ErrorCode::IpcUnauthorized,
-            format!("unauthorized caller uid {}", cred.uid()),
+            format!(
+                "unauthorized caller uid={} gid={}",
+                cred.uid(),
+                cred.gid()
+            ),
         ))
     }
 }
@@ -133,6 +365,9 @@ fn check_unix_peer_cred(stream: &tokio::net::UnixStream) -> Result<(), ipc::IpcE
 #[cfg(unix)]
 async fn serve_unix(path: &Path, controller: Arc<dyn ipc::TunnelController>) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
+
+    let allowed_uid = configured_unix_allowed_uid();
+    let allowed_gid = configured_unix_allowed_gid();
 
     if let Some(parent) = path
         .parent()
@@ -146,12 +381,17 @@ async fn serve_unix(path: &Path, controller: Arc<dyn ipc::TunnelController>) -> 
         Err(error) => return Err(error),
     }
     let listener = tokio::net::UnixListener::bind(path)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    if allowed_uid.is_some() || allowed_gid.is_some() {
+        let _ = std::os::unix::fs::chown(path, allowed_uid, allowed_gid);
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))?;
+    } else {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
     loop {
         let (mut stream, _) = listener.accept().await?;
-        if let Err(unauth) = check_unix_peer_cred(&stream) {
+        if let Err(unauth) = check_unix_peer_cred(&stream, allowed_uid, allowed_gid) {
             let resp = ipc::Response::error(Value::Null, unauth);
-            let _ = write_response(&mut stream, &resp, false).await;
+            let _ = write_response(&mut stream, &resp, true).await;
             continue;
         }
         let controller = Arc::clone(&controller);

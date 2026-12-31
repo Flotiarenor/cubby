@@ -410,6 +410,8 @@ class SpaceStore:
         policy: Dict[str, Any],
         policy_id: str,
         certs_by_dev: Dict[str, Dict[str, Any]],
+        *,
+        policies_by_id: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> str:
         """Verify cryptographic signature, writer DeviceCert chain, and diff permissions."""
         verified = self.agent.call_json('crypto.verify_space_roster', roster)
@@ -463,14 +465,18 @@ class SpaceStore:
                 if vip_ip not in subnet_net or not (1 <= vip_ip.packed[3] <= 253) or vip_str in seen_vips:
                     raise MeshError('bad_request', f'设备 VIP 冲突或越界: {vip_str!r}')
                 seen_vips.add(vip_str)
-                if dkey in certs_by_dev:
-                    c = certs_by_dev[dkey]
-                    if (
-                        str(c.get('account_pub') or '') != acct
-                        or str(c.get('tls_pub') or '') != str(dev.get('tls_pub') or '')
-                        or str(c.get('wg_public') or '') != str(dev.get('wg_public') or '')
-                    ):
-                        raise MeshError('invalid_proof', '设备条目公钥与已认证 DeviceCert 不一致')
+                c = certs_by_dev.get(dkey)
+                if not isinstance(c, dict):
+                    raise MeshError('invalid_proof', f'缺少成员设备 {dkey[:12]} 的有效 DeviceCert')
+                if dkey != writer_device:
+                    self.agent.call_json('crypto.verify_device_cert', c)
+                if (
+                    str(c.get('account_pub') or '') != acct
+                    or str(c.get('device_key') or '') != dkey
+                    or str(c.get('tls_pub') or '') != str(dev.get('tls_pub') or '')
+                    or str(c.get('wg_public') or '') != str(dev.get('wg_public') or '')
+                ):
+                    raise MeshError('invalid_proof', '设备条目公钥与已认证 DeviceCert 不一致')
 
         parents = [str(p) for p in (roster.get('parents') or [])]
         parent_objs: List[Dict[str, Any]] = []
@@ -486,9 +492,28 @@ class SpaceStore:
         is_admin = writer_account in admin_map
 
         if not parents:
+            if policy.get('disbanded'):
+                raise MeshError('space_disbanded', '创世名单不得直接处于解散终态')
             if not (is_owner and writer_is_primary and int(roster.get('version') or 0) == 1):
                 raise MeshError('forbidden_writer_device', '创世名单仅允许群主主设备签发')
             return roster_id
+
+        if policies_by_id:
+            for pobj in parent_objs:
+                ppol = policies_by_id.get(str(pobj.get('policy_hash') or ''))
+                if isinstance(ppol, dict) and ppol.get('disbanded'):
+                    raise MeshError('space_disbanded', '拒绝在已解散终态名单之后继续写入')
+
+        if policy.get('disbanded'):
+            if not (is_owner and writer_is_primary):
+                raise MeshError('owner_primary_required', '只有群主主设备可签发解散终态名单')
+            cur_pver_int = int(policy.get('version') or 0)
+            for pobj in parent_objs:
+                if (
+                    str(pobj.get('policy_hash') or '') == policy_id
+                    or int(pobj.get('policy_version') or 0) >= cur_pver_int
+                ):
+                    raise MeshError('space_disbanded', '解散终态名单已生效，拒绝后续扩展')
 
         max_parent_ver = max(int(p.get('version') or 0) for p in parent_objs)
         if int(roster.get('version') or 0) <= max_parent_ver:
@@ -516,6 +541,8 @@ class SpaceStore:
                 raise MeshError('policy_permission_denied', f'管理员无权修改 {immutable_key}')
 
         perms = admin_map[writer_account]
+        if not perms:
+            raise MeshError('policy_permission_denied', '空权限管理员无权写入任何名单')
         if roster.get('announcement') != base.get('announcement') and 'announcement' not in perms:
             raise MeshError('policy_permission_denied', '该管理员未被授予修改空间公告权限')
 
@@ -538,6 +565,11 @@ class SpaceStore:
                 raise MeshError('policy_permission_denied', '该管理员未被授予审批成员权限')
             if set(old_devs.keys()) - set(new_devs.keys()) and 'remove_member' not in perms:
                 raise MeshError('policy_permission_denied', '该管理员未被授予移除成员权限')
+            if old_m and new_m and old_m.get('name') != new_m.get('name') and 'approve_join' not in perms:
+                raise MeshError('policy_permission_denied', '该管理员无权修改成员资料')
+            for common_dk in set(old_devs.keys()) & set(new_devs.keys()):
+                if old_devs[common_dk] != new_devs[common_dk] and 'approve_join' not in perms:
+                    raise MeshError('policy_permission_denied', '该管理员无权修改既有设备的 VIP 或属性')
 
         return roster_id
 
@@ -1334,8 +1366,8 @@ class SpaceStore:
                 acct = str(ident['account_pub'])
                 is_owner = acct == str(policy['owner_account'])
                 admin_perms = _admin_perms_map(policy).get(acct, set())
-                if not is_owner and 'issue_auto_invite' not in admin_perms:
-                    raise MeshError('policy_permission_denied', '无权签发免审自动加入邀请码')
+                if not is_owner and not ({'issue_auto_invite', 'approve_join'} <= admin_perms):
+                    raise MeshError('policy_permission_denied', '签发免审自动加入邀请码需同时具备 issue_auto_invite 与 approve_join 权限')
                 clamped_uses = min(max(1, int(max_uses)), 32)
                 token_id = f'ai_{uuid.uuid4().hex}'
                 tok_res = self.agent.call_json(
@@ -1490,27 +1522,46 @@ class SpaceStore:
                 rec['intents'] = intents
                 atomic_write_json(self.space_dir(space_id) / 'auto-invites.json', ledger)
 
-            ros_res = self.agent.call_json('crypto.sign_space_roster', draft)
-            new_roster = ros_res['roster']
-            certs = dict(snap['certs'])
-            certs[ident['device_key']] = ident['device_cert']
-            certs[target_dev_key] = peer_cert
-            new_id = self.verify_roster_candidate(
-                new_roster,
-                snap['rosters'],
-                snap['policy'],
-                snap['policy_head'],
-                certs,
-            )
-            self._paired_commit(
-                space_id,
-                policy_id=snap['policy_head'],
-                policy_obj=None,
-                roster_id=new_id,
-                roster_obj=new_roster,
-                certs=[ident['device_cert'], peer_cert],
-                new_roster_heads=[new_id],
-            )
+            try:
+                ros_res = self.agent.call_json('crypto.sign_space_roster', draft)
+                new_roster = ros_res['roster']
+                certs = dict(snap['certs'])
+                certs[ident['device_key']] = ident['device_cert']
+                certs[target_dev_key] = peer_cert
+                new_id = self.verify_roster_candidate(
+                    new_roster,
+                    snap['rosters'],
+                    snap['policy'],
+                    snap['policy_head'],
+                    certs,
+                    policies_by_id=snap['policies'],
+                )
+                self._paired_commit(
+                    space_id,
+                    policy_id=snap['policy_head'],
+                    policy_obj=None,
+                    roster_id=new_id,
+                    roster_obj=new_roster,
+                    certs=[ident['device_cert'], peer_cert],
+                    new_roster_heads=[new_id],
+                )
+            except Exception:
+                if auto_token_id and ledger is not None:
+                    rec = ledger['tokens'].get(auto_token_id)
+                    if isinstance(rec, dict):
+                        rec['intents'] = [
+                            it for it in (rec.get('intents') or [])
+                            if not (
+                                it.get('state') == 'reserved'
+                                and it.get('device_key') == target_dev_key
+                                and it.get('target_roster_id') == target_roster_id
+                            )
+                        ]
+                        try:
+                            atomic_write_json(self.space_dir(space_id) / 'auto-invites.json', ledger)
+                        except MeshError:
+                            pass
+                raise
 
             if auto_token_id and ledger is not None:
                 rec = ledger['tokens'][auto_token_id]
@@ -1584,14 +1635,28 @@ class SpaceStore:
         """Verify and merge remote `certs`, `policies`, and `rosters` into local DAG."""
         with self.lock_for(space_id):
             snap = self.load_space_snapshot(space_id)
+            cur_policy_id = snap['policy_head']
+            cur_policy = snap['policies'].get(cur_policy_id)
+            cur_pver = int(cur_policy['version']) if isinstance(cur_policy, dict) else 0
+            if isinstance(cur_policy, dict) and cur_policy.get('disbanded'):
+                raise MeshError('space_disbanded', '该空间已解散，拒绝接收任何后续状态写入')
+
             local_certs = dict(snap['certs'])
+            pending_certs: List[Dict[str, Any]] = []
             for cert in bundle.get('certs') or []:
                 if isinstance(cert, dict) and isinstance(cert.get('device_key'), str):
                     self.agent.call_json('crypto.verify_device_cert', cert)
                     local_certs[cert['device_key']] = cert
-                    self.save_cert(space_id, cert)
+                    pending_certs.append(cert)
 
             local_policies = dict(snap['policies'])
+            cand_policies: Dict[str, Dict[str, Any]] = dict(local_policies)
+            newly_verified_policies: Dict[str, Dict[str, Any]] = {}
+            ver_to_pid: Dict[int, str] = {
+                int(p.get('version') or 0): pid
+                for pid, p in local_policies.items()
+                if isinstance(p, dict)
+            }
             incoming_policies = bundle.get('policies') or {}
             if isinstance(incoming_policies, dict):
                 for _pid, pol in sorted(
@@ -1605,12 +1670,44 @@ class SpaceStore:
                         pinned_owner_account_fp
                         and raw_key_fp_hex(str(pol.get('owner_account') or '')) != pinned_owner_account_fp.lower()
                     ):
-                        raise MeshError('invalid_proof', '远端空间群主账号指纹与邀请码不匹配')
+                        raise MeshError('invalid_proof', '远端空间群主账号指纹与预期不匹配')
                     if snap['policy'] is not None and pol.get('owner_account') != snap['policy'].get('owner_account'):
                         raise MeshError('invalid_proof', '远端策略试图篡改 owner_account')
+                    pver = int(pol.get('version') or 0)
+                    prev_pid = str(pol.get('prev_policy_id') or '')
+                    if pver == 1:
+                        if prev_pid != '':
+                            raise MeshError('invalid_proof', '创世策略 prev_policy_id 必须为空')
+                    else:
+                        prev_pol = cand_policies.get(prev_pid)
+                        if not isinstance(prev_pol, dict) or int(prev_pol.get('version') or 0) != pver - 1:
+                            raise MeshError('policy_stale', '远端策略未沿 prev_policy_id 单链链接到前驱策略')
+                        if prev_pol.get('disbanded'):
+                            raise MeshError('space_disbanded', '已解散终态策略之后不得再追加新策略')
+                    existing_at_ver = ver_to_pid.get(pver)
+                    if existing_at_ver is not None and existing_at_ver != vpol_id:
+                        raise MeshError('invalid_proof', f'拒绝同版本分叉策略 v{pver}')
+                    ver_to_pid[pver] = vpol_id
                     if vpol_id not in local_policies:
-                        local_policies[vpol_id] = pol
-                        atomic_write_json(self.space_dir(space_id) / 'policies' / f'{vpol_id}.json', pol)
+                        cand_policies[vpol_id] = pol
+                        newly_verified_policies[vpol_id] = pol
+
+            def _chains_to_current_policy(target_pid: str) -> bool:
+                if not cur_policy_id:
+                    return target_pid in cand_policies
+                walk = target_pid
+                seen: Set[str] = set()
+                while walk and walk not in seen:
+                    if walk == cur_policy_id:
+                        return True
+                    seen.add(walk)
+                    pol_obj = cand_policies.get(walk)
+                    if not isinstance(pol_obj, dict):
+                        return False
+                    if int(pol_obj.get('version') or 0) <= cur_pver:
+                        return False
+                    walk = str(pol_obj.get('prev_policy_id') or '')
+                return False
 
             # Sort incoming rosters topologically by `version` ascending.
             local_rosters = dict(snap['rosters'])
@@ -1622,11 +1719,8 @@ class SpaceStore:
                 candidates = [r for r in incoming_rosters if isinstance(r, dict)]
             candidates.sort(key=lambda r: int(r.get('version') or 0))
 
-            cur_policy_id = snap['policy_head']
-            cur_policy = local_policies.get(cur_policy_id)
-            cur_pver = int(cur_policy['version']) if isinstance(cur_policy, dict) else 0
-
             accepted_count = 0
+            accepted_policy_ids: Set[str] = set()
             for ros in candidates:
                 if ros.get('space_id') != space_id:
                     continue
@@ -1634,28 +1728,55 @@ class SpaceStore:
                 cand_id = str(v_res['roster_id'])
                 if cand_id in local_rosters:
                     continue
+                if isinstance(cur_policy, dict) and cur_policy.get('disbanded'):
+                    raise MeshError('space_disbanded', '空间已进入解散终态，拒绝后续名单写入')
                 r_pver = int(ros.get('policy_version') or 0)
                 r_phash = str(ros.get('policy_hash') or '')
                 if cur_pver > 0 and r_pver < cur_pver:
                     raise MeshError('policy_stale', '拒收绑定旧版已失效策略的远端名单分支')
-                ref_policy = local_policies.get(r_phash)
+                if cur_pver > 0 and r_pver == cur_pver and r_phash != cur_policy_id:
+                    raise MeshError('invalid_proof', '拒收同版本不同 policy_id 的分叉策略名单')
+                ref_policy = cand_policies.get(r_phash)
                 if not isinstance(ref_policy, dict):
                     continue
-                rid = self.verify_roster_candidate(ros, local_rosters, ref_policy, r_phash, local_certs)
+                if cur_policy_id and r_phash != cur_policy_id and not _chains_to_current_policy(r_phash):
+                    raise MeshError('policy_stale', '远端名单绑定的策略未链接到当前 policy_head')
+                rid = self.verify_roster_candidate(
+                    ros,
+                    local_rosters,
+                    ref_policy,
+                    r_phash,
+                    local_certs,
+                    policies_by_id=cand_policies,
+                )
                 if rid not in local_rosters:
                     local_rosters[rid] = ros
                     atomic_write_json(self.space_dir(space_id) / 'rosters' / f'{rid}.json', ros)
                     accepted_count += 1
-                if r_pver >= cur_pver:
+                # Persist policy chain up to `r_phash` only after paired roster verification passes.
+                walk = r_phash
+                while walk and walk in newly_verified_policies and walk not in accepted_policy_ids:
+                    accepted_policy_ids.add(walk)
+                    local_policies[walk] = newly_verified_policies[walk]
+                    atomic_write_json(
+                        self.space_dir(space_id) / 'policies' / f'{walk}.json',
+                        newly_verified_policies[walk],
+                    )
+                    walk = str(newly_verified_policies[walk].get('prev_policy_id') or '')
+                if r_pver > cur_pver or not cur_policy_id:
                     cur_pver = r_pver
                     cur_policy_id = r_phash
                     cur_policy = ref_policy
 
+            for cert in pending_certs:
+                self.save_cert(space_id, cert)
+
             if cur_policy_id and local_rosters:
-                # Filter rosters whose policy_version < cur_pver from active heads when policy upgraded.
+                # Require both policy_version and policy_hash to match cur_policy_id.
                 valid_ids = {
                     rid for rid, r in local_rosters.items()
                     if int(r.get('policy_version') or 0) == cur_pver
+                    and str(r.get('policy_hash') or '') == cur_policy_id
                 }
                 if not valid_ids:
                     valid_ids = set(local_rosters.keys())

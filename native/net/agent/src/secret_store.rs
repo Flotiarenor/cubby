@@ -144,14 +144,23 @@ impl SecretVault {
                 .unwrap_or_else(|_| "local_file".to_owned()),
         };
         let protected = active != "local_file";
+        let permissions_ok = if active == "local_file" && self.file_path.exists() {
+            check_local_file_permissions(&self.file_path).unwrap_or(false)
+        } else {
+            true
+        };
+        let warning = if !permissions_ok {
+            "本地密钥文件权限过于宽松（非 0600），存在被其他本机用户读取风险，已拒绝加载；请修复权限为 0600"
+        } else if protected {
+            ""
+        } else {
+            "当前运行于无桌面密钥环环境，种子以 0600 权限本地保存；可设置 CUBBY_SECRET_KEY 启用 Argon2id 口令加密"
+        };
         json!({
             "active": active,
             "protected": protected,
-            "warning": if protected {
-                ""
-            } else {
-                "当前运行于无桌面密钥环环境，种子以 0600 权限本地保存；可设置 CUBBY_SECRET_KEY 启用 Argon2id 口令加密"
-            }
+            "permissions_ok": permissions_ok,
+            "warning": warning,
         })
     }
 
@@ -193,7 +202,15 @@ impl SecretVault {
                 let key = linux_keyring_get_or_create(false)?;
                 aead_decrypt(&key, &nonce, &payload)?
             }
-            "local_file" => payload,
+            "local_file" => {
+                if !check_local_file_permissions(&self.file_path)? {
+                    return Err(VaultError::storage(format!(
+                        "local_file vault {} permissions are too permissive (must be 0600)",
+                        self.file_path.display()
+                    )));
+                }
+                payload
+            }
             other => {
                 return Err(VaultError::storage(format!(
                     "unknown vault protector: {other}"
@@ -294,6 +311,23 @@ impl SecretVault {
         std::fs::rename(&tmp, &self.file_path)
             .map_err(|e| VaultError::storage(format!("atomic rename vault: {e}")))?;
         Ok(())
+    }
+}
+
+fn check_local_file_permissions(path: &Path) -> Result<bool, VaultError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = std::fs::metadata(path).map_err(|e| {
+            VaultError::storage(format!("stat vault {}: {e}", path.display()))
+        })?;
+        let mode = meta.permissions().mode() & 0o777;
+        Ok((mode & 0o077) == 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(true)
     }
 }
 

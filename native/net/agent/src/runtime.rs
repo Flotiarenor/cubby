@@ -159,6 +159,42 @@ impl AgentHandle {
             }
         });
 
+        // 24-hour PQ-PSK rotation watchdog: releases stale sessions so peers re-handshake.
+        let rotation_agent = self.clone();
+        let rotation_task = tokio::spawn(async move {
+            const ROTATION_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+            let mut ticker = tokio::time::interval(Duration::from_secs(15 * 60));
+            ticker.tick().await; // skip immediate first tick
+            loop {
+                ticker.tick().await;
+                let stale = rotation_agent
+                    .inner
+                    .psk_table
+                    .lock()
+                    .await
+                    .stale_peers(Instant::now(), ROTATION_MAX_AGE);
+                for (dev_key, wg_pub) in stale {
+                    rotation_agent
+                        .inner
+                        .psk_table
+                        .lock()
+                        .await
+                        .mark_rotation_needed(&dev_key, &wg_pub);
+                    let peer_key_b64 = BASE64_STANDARD.encode(dev_key);
+                    rotation_agent.inner.p2p_sessions.lock().await.remove(&peer_key_b64);
+                    rotation_agent
+                        .emit_event(
+                            "pq_psk_rotation_due",
+                            json!({
+                                "peer_device_key": peer_key_b64,
+                                "peer_wg_public": BASE64_STANDARD.encode(wg_pub),
+                            }),
+                        )
+                        .await;
+                }
+            }
+        });
+
         while let Some(frame) = read_frame(&mut reader)
             .await
             .map_err(|e| format!("pipe read error: {e}"))?
@@ -185,6 +221,7 @@ impl AgentHandle {
         }
 
         self.shutdown().await;
+        rotation_task.abort();
         writer_task.abort();
         Ok(())
     }
@@ -1299,6 +1336,8 @@ impl AgentHandle {
 
         let agent = self.clone();
         let peer_meta = peer.clone();
+        let local_dev_key = *local_dev.device_key_bytes();
+        let was_authoritative = peer.is_authoritative_psk_session(&local_dev_key);
         let peer_key_cleanup = peer_key_b64.clone();
         let session_ptr = Arc::as_ptr(&session) as usize;
         tokio::spawn(async move {
@@ -1325,12 +1364,43 @@ impl AgentHandle {
                 }
             }
             writer_job.abort();
-            let mut sessions = agent.inner.p2p_sessions.lock().await;
-            if sessions
-                .get(&peer_key_cleanup)
-                .is_some_and(|cur| (Arc::as_ptr(cur) as usize) == session_ptr)
-            {
-                sessions.remove(&peer_key_cleanup);
+            let surviving_peer = {
+                let mut sessions = agent.inner.p2p_sessions.lock().await;
+                if sessions
+                    .get(&peer_key_cleanup)
+                    .is_some_and(|cur| (Arc::as_ptr(cur) as usize) == session_ptr)
+                {
+                    sessions.remove(&peer_key_cleanup);
+                    None
+                } else {
+                    sessions.get(&peer_key_cleanup).map(|s| s.peer_info.clone())
+                }
+            };
+            let downgraded = agent.inner.psk_table.lock().await.on_session_closed(
+                &peer_meta.device_key,
+                &peer_meta.wg_public,
+                &peer_meta.pq_psk,
+                was_authoritative,
+            );
+            if let Some(surviving) = surviving_peer {
+                let changed = agent.inner.psk_table.lock().await.record_session(
+                    &local_dev_key,
+                    &surviving,
+                    Instant::now(),
+                );
+                if changed {
+                    agent.reapply_active_plan_on_psk_change().await;
+                }
+            } else if downgraded {
+                agent
+                    .emit_event(
+                        "pq_psk_authoritative_closed",
+                        json!({
+                            "peer_device_key": peer_key_cleanup,
+                            "peer_wg_public": BASE64_STANDARD.encode(peer_meta.wg_public),
+                        }),
+                    )
+                    .await;
             }
         });
 
