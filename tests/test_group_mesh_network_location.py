@@ -54,7 +54,8 @@ class NetworkLocationTest(unittest.TestCase):
         cls.cluster.start()
         cls.cluster.form_group()
         cls.cluster.call(cls.cluster.owner, 'add_share',
-                         {'share_id': cls.SHARE_ID, 'path': str(cls.shared), 'read': 'group'})
+                         {'space_id': cls.cluster.space_id,
+                          'share_id': cls.SHARE_ID, 'path': str(cls.shared), 'read': 'group'})
         cls.cluster.link(cls.cluster.members[0], cls.cluster.start_nodes()[0], name='owner')
         # 目标目录由"用户"提供：这里就是测试进程自己的临时目录，与实例数据根无关
         cls.destination = cls._root / 'mirror-target'
@@ -66,7 +67,8 @@ class NetworkLocationTest(unittest.TestCase):
 
     def _mirror(self, destination=None, **extra):
         return self.cluster.call(self.consumer, 'mirror_share',
-                                 {'device_id': '', 'share_id': self.SHARE_ID,
+                                 {'space_id': self.cluster.space_id,
+                                  'device_id': '', 'share_id': self.SHARE_ID,
                                   'destination': str(destination or self.destination), **extra})
 
     def test_shell_offers_the_provider_to_the_folder_picker(self):
@@ -121,7 +123,8 @@ class NetworkLocationTest(unittest.TestCase):
         """目标目录不存在时的两条边界：补建最后一级，但绝不在缺失的上级下乱造。"""
         def raw(destination):
             return self.consumer.call('group-mesh', 'mirror_share',
-                                      {'device_id': '', 'share_id': self.SHARE_ID,
+                                      {'space_id': self.cluster.space_id,
+                                       'device_id': '', 'share_id': self.SHARE_ID,
                                        'destination': str(destination)})
 
         # 上级存在、叶子不存在 → 建出来并取回（用户"放到图库下这个新文件夹"是常见意图）

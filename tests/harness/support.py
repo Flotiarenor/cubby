@@ -47,10 +47,10 @@ def write_shared(shared: Path, files: Dict[str, bytes]) -> None:
         target.write_bytes(payload)
 
 
-def cache_root_of(consumer, peer_id: str, share_id: str) -> Path:
-    """物化根：`<消费者数据根>/group-mesh/.cache/remote/<真实设备ID>/<共享标识>`。"""
-    return (Path(consumer.data_root) / 'group-mesh' / '.cache'
-            / 'remote' / peer_id / share_id)
+def cache_root_of(consumer, peer_id: str, share_id: str, space_id: str) -> Path:
+    """物化根：`<消费者数据根>/group-mesh/spaces/<空间ID>/.cache/remote/<真实设备ID>/<共享标识>`。"""
+    return (Path(consumer.data_root) / 'group-mesh' / 'spaces' / space_id
+            / '.cache' / 'remote' / peer_id / share_id)
 
 
 def port_is_free(port: int) -> bool:
