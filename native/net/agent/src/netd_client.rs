@@ -2,7 +2,7 @@
 //!
 //! Python submits a `TunnelPlan` containing only public keys, endpoints, and virtual spaces.
 //! `cubby-mesh-agent` injects `device_wg_priv` and `(device_key, wg_public)` `PQ-PSK` entries
-//! in memory, sends the `cubby.netd.tunnel/3` snapshot directly to `cubby-netd`, and strips
+//! in memory, sends the `cubby.netd.tunnel/4` snapshot directly to `cubby-netd`, and strips
 //! any secret material from error/status replies.
 
 use std::path::{Path, PathBuf};
@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use base64::prelude::*;
 use cubby_net_core::config::{
-    AllowedIpEntry, DEFAULT_INTERFACE_NAME, DEFAULT_MTU, PeerConfig, SCHEMA_TUNNEL_V3,
+    AllowedIpEntry, DEFAULT_INTERFACE_NAME, DEFAULT_MTU, PeerConfig, SCHEMA_TUNNEL_V4,
     TunnelConfig, VirtualSpaceConfig,
 };
 use cubby_net_core::ipc::{MAX_LINE_BYTES, Request, Response};
@@ -88,7 +88,7 @@ pub fn default_netd_ipc_path() -> PathBuf {
     }
 }
 
-/// Assembles a `cubby.netd.tunnel/3` snapshot in Rust memory by injecting `device_wg_priv`
+/// Assembles a `cubby.netd.tunnel/4` snapshot in Rust memory by injecting `device_wg_priv`
 /// and composite-keyed `(device_key, wg_public)` `PQ-PSK` values.
 pub fn assemble_tunnel_v3_snapshot(
     device: &DeviceKeys,
@@ -113,7 +113,7 @@ pub fn assemble_tunnel_v3_snapshot(
         });
     }
     let cfg = TunnelConfig {
-        schema: Some(SCHEMA_TUNNEL_V3.to_owned()),
+        schema: Some(SCHEMA_TUNNEL_V4.to_owned()),
         interface_name: plan.interface_name.clone(),
         private_key: BASE64_STANDARD.encode(device.wg_priv_bytes()),
         virtual_ip: std::net::Ipv4Addr::UNSPECIFIED,
@@ -161,6 +161,7 @@ pub async fn call_netd(
     } else if let Some(err) = resp.error {
         let code_str = match err.code {
             cubby_net_core::ipc::ErrorCode::InvalidConfig => "invalid_config",
+            cubby_net_core::ipc::ErrorCode::UnsupportedSchema => "unsupported_schema",
             cubby_net_core::ipc::ErrorCode::BadRequest => "bad_request",
             cubby_net_core::ipc::ErrorCode::Unauthorized
             | cubby_net_core::ipc::ErrorCode::IpcUnauthorized => "ipc_unauthorized",

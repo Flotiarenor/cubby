@@ -2,7 +2,7 @@ use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
-use cubby_net_core::config::TunnelConfig;
+use cubby_net_core::config::{SCHEMA_TUNNEL_V4, TunnelConfig};
 use cubby_net_core::engine::{EngineError, EngineHandle, NullPacketIo, PacketIo, TunnelEngine};
 use cubby_net_core::ipc::{ErrorCode, IpcError, TunnelController};
 use serde_json::Value;
@@ -185,6 +185,14 @@ impl TunnelController for DaemonController {
     }
 
     async fn apply_config(&self, config: TunnelConfig) -> Result<Value, IpcError> {
+        if let Some(schema) = config.schema.as_deref() {
+            if schema != SCHEMA_TUNNEL_V4 {
+                return Err(IpcError::new(
+                    ErrorCode::UnsupportedSchema,
+                    format!("unsupported tunnel schema: {schema:?}"),
+                ));
+            }
+        }
         let is_v3 = config.is_v3();
         config.validate().map_err(|error| {
             IpcError::new(
@@ -200,7 +208,7 @@ impl TunnelController for DaemonController {
         let mut state = self.state.lock().await;
         clear_finished_engine(&mut state);
 
-        // Empty-space lifecycle (`cubby.netd.tunnel/3`): stop WireGuard engine and destroy
+        // Empty-space lifecycle (`cubby.netd.tunnel/4`): stop WireGuard engine and destroy
         // `cubby0` adapter completely when zero virtual spaces are enabled.
         if config.should_destroy_interface() {
             if let Some(running) = state.engine.take() {
@@ -389,9 +397,9 @@ mod tests {
             .expect("apply config");
         assert_eq!(applied["running"], serde_json::json!(true));
 
-        // Empty virtual_spaces under cubby.netd.tunnel/3 must stop engine and destroy cubby0.
+        // Empty virtual_spaces under cubby.netd.tunnel/4 must stop engine and destroy cubby0.
         let empty_v3: TunnelConfig = serde_json::from_value(serde_json::json!({
-            "schema": "cubby.netd.tunnel/3",
+            "schema": "cubby.netd.tunnel/4",
             "interface_name": "cubby0",
             "private_key": BASE64_STANDARD.encode([1u8; 32]),
             "virtual_spaces": [
@@ -425,5 +433,25 @@ mod tests {
         let ping = controller.ping().await.expect("ping after crash");
         assert_eq!(ping["running"], serde_json::json!(false));
         assert!(controller.state.lock().await.engine.is_none());
+    }
+
+    #[tokio::test]
+    async fn legacy_tunnel_v3_schema_returns_unsupported_schema() {
+        let controller = DaemonController::new(true);
+        let old: TunnelConfig = serde_json::from_value(serde_json::json!({
+            "schema": "cubby.netd.tunnel/3",
+            "interface_name": "cubby0",
+            "private_key": BASE64_STANDARD.encode([1u8; 32]),
+            "virtual_spaces": [
+                {"space_id": "sp1", "subnet": "100.64.1.0/24", "local_vip": "100.64.1.1", "enabled": true}
+            ],
+            "peers": []
+        }))
+        .expect("parse legacy v3");
+        let err = controller
+            .apply_config(old)
+            .await
+            .expect_err("legacy schema must be rejected");
+        assert_eq!(err.code, ErrorCode::UnsupportedSchema);
     }
 }
