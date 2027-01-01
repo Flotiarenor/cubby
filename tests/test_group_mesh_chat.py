@@ -1,0 +1,1757 @@
+"""group-mesh M2-B 聊天持久化、多流同步、附件状态机、未读分页与频道 API 契约测试。"""
+
+from __future__ import annotations
+
+import base64
+import copy
+import hashlib
+import importlib.util
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from shell.groupmesh.agent_bridge import MeshError
+from shell.groupmesh.change_notifier import ChangeNotifier
+from shell.groupmesh.chat_blobs import (
+    INLINE_IMAGE_MIME_WHITELIST,
+    is_inline_preview_mime,
+    response_headers_for_attachment,
+)
+from shell.groupmesh.chat_store import ChatStore
+from shell.groupmesh.space_dag import SpaceStore, device_id_of
+
+
+def _b64(tag: str) -> str:
+    raw = (tag.encode('utf-8') * 16)[:32]
+    return base64.b64encode(raw).decode('ascii')
+
+
+def _canonical(value: Any) -> bytes:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8')
+
+
+def _hash_obj(kind: str, payload: Dict[str, Any]) -> str:
+    digest = hashlib.sha256()
+    digest.update(kind.encode('utf-8') + b'\0')
+    digest.update(_canonical(payload))
+    return digest.hexdigest()
+
+
+class FakeAgent:
+    """In-process deterministic replacement for the native signing agent in unit tests."""
+
+    def __init__(self, label: str, *, role: str = 'primary') -> None:
+        self.label = label
+        self.account_pub = _b64(f'{label}-acct')
+        self.device_key = _b64(f'{label}-dev')
+        self.tls_pub = _b64(f'{label}-tls')
+        self.wg_public = _b64(f'{label}-wg')
+        self.device_cert = {
+            'schema': 'cubby.device-cert/1',
+            'account_pub': self.account_pub,
+            'device_key': self.device_key,
+            'tls_pub': self.tls_pub,
+            'wg_public': self.wg_public,
+            'device_name': f'{label}-pc',
+            'role': role,
+            'issued_at': 1700000000,
+        }
+        self.identity = {
+            'initialized': True,
+            'account_pub': self.account_pub,
+            'name': label,
+            'primary': role == 'primary',
+            'role': role,
+            'device_id': device_id_of(self.device_key),
+            'device_key': self.device_key,
+            'device_name': f'{label}-pc',
+            'tls_pub': self.tls_pub,
+            'wg_public': self.wg_public,
+            'device_cert': copy.deepcopy(self.device_cert),
+        }
+        self.fail_sign = False
+        self.rpc_targets: Dict[str, Any] = {}
+
+    def _chat_id(self, draft: Dict[str, Any]) -> str:
+        base = copy.deepcopy(draft)
+        base.pop('sig', None)
+        base['msg_id'] = ''
+        return _hash_obj('chat-id', base)
+
+    def _policy_id(self, policy: Dict[str, Any]) -> str:
+        return _hash_obj('policy', {k: v for k, v in policy.items() if k != 'sig'})
+
+    def _roster_id(self, roster: Dict[str, Any]) -> str:
+        return _hash_obj('roster', {k: v for k, v in roster.items() if k != 'sig'})
+
+    def call_json(self, method: str, body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        payload = body if isinstance(body, dict) else {}
+        if method == 'crypto.get_public_identity':
+            return copy.deepcopy(self.identity)
+        if method == 'crypto.verify_device_cert':
+            return {'valid': True}
+        if method == 'crypto.verify_registration':
+            return {'valid': True}
+        if method == 'crypto.sign_registration':
+            reg = dict(payload)
+            reg['device_key'] = self.device_key
+            reg['sig'] = _hash_obj('registration-sig', reg)
+            return {'registration': reg}
+        if method == 'crypto.sign_space_policy':
+            policy = dict(payload)
+            policy['owner_account'] = policy.get('owner_account') or self.account_pub
+            policy['sig'] = _hash_obj('policy-sig', policy)
+            return {'policy': policy, 'policy_id': self._policy_id(policy)}
+        if method == 'crypto.verify_space_policy':
+            return {'policy_id': self._policy_id(payload)}
+        if method == 'crypto.sign_space_roster':
+            roster = dict(payload)
+            roster['writer_device'] = self.device_key
+            roster['sig'] = _hash_obj('roster-sig', roster)
+            return {'roster': roster, 'roster_id': self._roster_id(roster)}
+        if method == 'crypto.verify_space_roster':
+            return {'roster_id': self._roster_id(payload)}
+        if method == 'crypto.compute_roster_id':
+            roster = dict(payload)
+            roster.setdefault('writer_device', self.device_key)
+            return {'roster_id': self._roster_id(roster)}
+        if method == 'crypto.compute_chat_message_id':
+            return {'msg_id': self._chat_id(payload)}
+        if method == 'crypto.sign_chat_message':
+            if self.fail_sign:
+                raise MeshError('bad_request', 'simulated signing failure')
+            draft = copy.deepcopy(payload)
+            draft.pop('sig', None)
+            draft['author_device'] = self.device_key
+            msg_id = self._chat_id(draft)
+            signed = copy.deepcopy(draft)
+            signed['msg_id'] = msg_id
+            signed.pop('sig', None)
+            signed['sig'] = _hash_obj('chat-sig', signed)
+            return {'message': signed, 'msg_id': msg_id}
+        if method == 'crypto.verify_chat_message':
+            message = copy.deepcopy(payload)
+            if not isinstance(message, dict):
+                raise MeshError('bad_request', 'message must be object')
+            if message.get('schema') != 'cubby.chat-message/1':
+                raise MeshError('unsupported_schema', 'unsupported chat schema')
+            claimed = str(message.get('msg_id') or '')
+            sig = message.pop('sig', None)
+            expected_id = self._chat_id(message)
+            if claimed != expected_id:
+                raise MeshError('invalid_proof', 'bad chat message id')
+            expected_sig = _hash_obj('chat-sig', {**message, 'msg_id': claimed})
+            if sig != expected_sig:
+                raise MeshError('invalid_proof', 'bad chat signature')
+            return {'valid': True, 'msg_id': claimed}
+        raise MeshError('unsupported', f'fake agent missing method {method}')
+
+    def call(
+        self,
+        method: str,
+        body: Optional[Dict[str, Any]] = None,
+        payload: bytes = b'',
+        *,
+        timeout: float = 30.0,
+    ) -> Tuple[Dict[str, Any], bytes]:
+        del timeout
+        if method != 'net.rpc_call':
+            return self.call_json(method, body), b''
+        request = body if isinstance(body, dict) else {}
+        target = str(request.get('peer_device_key') or '')
+        handler = self.rpc_targets.get(target)
+        if handler is None:
+            raise MeshError('not_found', f'fake rpc target unavailable: {target}')
+        op = str(request.get('op') or '')
+        space_id = str(request.get('space_id') or '')
+        params = request.get('params') if isinstance(request.get('params'), dict) else {}
+        try:
+            resp, raw = handler(op, space_id, self.device_key, params, payload)
+        except MeshError as err:
+            return {'response': err.to_dict()}, b''
+        return {'response': resp}, raw
+
+    def close(self) -> None:
+        pass
+
+
+class _Rules:
+    @staticmethod
+    def opts(value: Any) -> Dict[str, Any]:
+        return value if isinstance(value, dict) else {}
+
+    @staticmethod
+    def run(action: Callable[[], Dict[str, Any]]) -> Dict[str, Any]:
+        try:
+            return action()
+        except MeshError as err:
+            return err.to_dict()
+        except (TypeError, ValueError) as err:
+            return {'success': False, 'code': 'bad_request', 'error': str(err)}
+        except Exception as err:
+            return {'success': False, 'code': 'internal', 'error': str(err)}
+
+    @staticmethod
+    def require_space_id(options: Dict[str, Any], explicit: str = '') -> str:
+        sid = str(options.get('space_id') or explicit or '').strip()
+        if not sid:
+            raise MeshError('bad_request', '必须提供 space_id')
+        return sid
+
+
+RULES = _Rules()
+
+
+class _FakeFiles:
+    def __init__(self, base: Path) -> None:
+        self._base = base
+
+    def downloads_base_dir(self) -> Path:
+        return self._base
+
+
+class FakeCoord:
+    """Minimal coordinator surface consumed by SpaceApi/ChatApi in unit tests."""
+
+    def __init__(self, store: SpaceStore, agent: FakeAgent, downloads_base: Path) -> None:
+        self.store = store
+        self.agent = agent
+        self.notifier = ChangeNotifier()
+        self.root = store.root
+        self.files = _FakeFiles(downloads_base)
+        self._rpc_handler: Any = None
+
+    def set_chat_rpc_handler(self, handler: Any) -> None:
+        self._rpc_handler = handler
+
+    def is_local_lan_opted_in(self, space_id: str) -> bool:
+        del space_id
+        return False
+
+    def _wake_sync_and_bump(self, *, reconcile_tun: bool = False) -> int:
+        del reconcile_tun
+        return int(self.notifier.bump())
+
+    def get_status(self, space_id: str = '') -> Dict[str, Any]:
+        ident = self.agent.call_json('crypto.get_public_identity')
+        ids = self.store.list_space_ids()
+        active = space_id or (ids[0] if ids else '')
+        summaries = [self.store.build_space_summary(sid, ident, {}) for sid in ids]
+        active_summary = next((s for s in summaries if s['id'] == active), None)
+        caps: Dict[str, bool] = {}
+        if active:
+            _role, caps = self.store.compute_role_and_capabilities(
+                self.store.load_space_snapshot(active), ident
+            )
+        return {
+            'success': True,
+            'revision': self.notifier.revision,
+            'epoch': self.notifier.epoch,
+            'account': ident,
+            'spaces': summaries,
+            'space': active_summary,
+            'capabilities': caps,
+        }
+
+    def list_spaces(self) -> Dict[str, Any]:
+        ident = self.agent.call_json('crypto.get_public_identity')
+        ids = self.store.list_space_ids()
+        return {
+            'success': True,
+            'spaces': [self.store.build_space_summary(sid, ident, {}) for sid in ids],
+            'last_selected_space_id': ids[0] if ids else None,
+        }
+
+    def update_space_meta(self, space_id: str, **kwargs: Any) -> Dict[str, Any]:
+        res = self.store.update_space_meta(space_id, **kwargs)
+        self.notifier.bump()
+        return res
+
+
+_API_MODULES: Optional[Tuple[Any, Any]] = None
+
+
+def _load_api_modules() -> Tuple[Any, Any]:
+    global _API_MODULES
+    if _API_MODULES is not None:
+        return _API_MODULES
+    root = PROJECT_ROOT / 'plugins' / 'group-mesh' / 'backend'
+    chat_spec = importlib.util.spec_from_file_location('test_gm_chat_api_mod', str(root / 'chat_api.py'))
+    space_spec = importlib.util.spec_from_file_location('test_gm_space_api_mod', str(root / 'space_api.py'))
+    assert chat_spec is not None and chat_spec.loader is not None
+    assert space_spec is not None and space_spec.loader is not None
+    chat_mod = importlib.util.module_from_spec(chat_spec)
+    chat_spec.loader.exec_module(chat_mod)
+    space_mod = importlib.util.module_from_spec(space_spec)
+    space_spec.loader.exec_module(space_mod)
+    _API_MODULES = (chat_mod, space_mod)
+    return _API_MODULES
+
+
+def _make_api(store: SpaceStore, agent: FakeAgent, downloads_base: Path):
+    coord = FakeCoord(store, agent, downloads_base)
+    chat_mod, space_mod = _load_api_modules()
+    chat_api = chat_mod.ChatApi(coord, RULES)
+    space_api = space_mod.SpaceApi(coord, RULES)
+    return {
+        'coord': coord,
+        'chat_api': chat_api,
+        'space_api': space_api,
+        'store': store,
+        'agent': agent,
+        'notifier': coord.notifier,
+        'chat_store': chat_api.store,
+        'blobs': chat_api.blobs,
+        'sid': store.list_space_ids()[0],
+    }
+
+
+def _build_env(tmp: Path, label: str, subnet: str) -> Dict[str, Any]:
+    agent = FakeAgent(label)
+    store = SpaceStore(tmp / f'{label}-root', agent)
+    created = store.create_space(name='聊天空间', subnet=subnet)
+    env = _make_api(store, agent, tmp / 'downloads')
+    env['sid'] = created['space_id']
+    return env
+
+
+def _add_peer(
+    tmp: Path,
+    owner_env: Dict[str, Any],
+    label: str = 'peer',
+) -> Dict[str, Any]:
+    owner_store: SpaceStore = owner_env['store']
+    sid = owner_env['sid']
+    peer_agent = FakeAgent(label)
+    owner_store.approve_member_device(
+        sid,
+        peer_cert=peer_agent.device_cert,
+        member_name=label,
+    )
+    peer_store = SpaceStore(tmp / f'{label}-root', peer_agent)
+    peer_store.ingest_space_bundle(sid, owner_store.export_space_bundle(sid))
+    peer_env = _make_api(peer_store, peer_agent, tmp / 'downloads')
+    peer_env['sid'] = sid
+    owner_env['agent'].rpc_targets[peer_env['agent'].device_key] = peer_env['chat_store'].handle_inbound_rpc
+    peer_env['agent'].rpc_targets[owner_env['agent'].device_key] = owner_env['chat_store'].handle_inbound_rpc
+    return peer_env
+
+
+def _signed_message(
+    agent: FakeAgent,
+    space_id: str,
+    *,
+    channel_id: str = 'general',
+    stream_id: str = 'a1' * 16,
+    seq: int = 1,
+    body: str,
+    nonce: str,
+    created_at: Optional[int] = None,
+    reply_to: str = '',
+    attachments: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    draft = {
+        'schema': 'cubby.chat-message/1',
+        'space_id': space_id,
+        'channel_id': channel_id,
+        'kind': 'text',
+        'author_account': agent.identity['account_pub'],
+        'author_device': agent.identity['device_key'],
+        'stream_id': stream_id,
+        'seq': seq,
+        'prev_msg_id': '',
+        'client_nonce': nonce,
+        'created_at': int(time.time()) if created_at is None else int(created_at),
+        'reply_to': reply_to,
+        'body': body,
+        'attachments': attachments or [],
+    }
+    return agent.call_json('crypto.sign_chat_message', draft)['message']
+
+
+class ChatPersistenceTests(unittest.TestCase):
+    """本地持久化、幂等、崩溃恢复、同步向量、未读与分页。"""
+
+    def setUp(self) -> None:
+        self._tmp = Path(tempfile.mkdtemp(prefix='cubby-gm-chat-'))
+        self.addCleanup(shutil.rmtree, self._tmp, True)
+
+    def _env(self, label: str = 'owner', subnet: str = '100.111.10.0/24') -> Dict[str, Any]:
+        return _build_env(self._tmp / label, label, subnet)
+
+    def test_nonce_idempotency_clock_skew_pagination_unread_and_cross_space_total(self) -> None:
+        env = self._env('owner1', '100.111.10.0/24')
+        sid = env['sid']
+        chat_api = env['chat_api']
+        space_api = env['space_api']
+        chat_store = env['chat_store']
+        notifier = env['notifier']
+        peer_env = _add_peer(self._tmp, env, 'peer1')
+        peer_agent = peer_env['agent']
+        peer_key = peer_agent.device_key
+
+        nonce1 = '11' * 16
+        sent = chat_api.send_message(
+            {'space_id': sid, 'channel_id': 'general', 'body': 'hello', 'client_nonce': nonce1}
+        )
+        self.assertTrue(sent['success'], sent)
+        msg1 = sent['message']
+        self.assertEqual(msg1['seq'], 1)
+        self.assertEqual(len(msg1['stream_id']), 32)
+        self.assertIn('delivered_peers', sent)
+        self.assertIn('failed_peers', sent)
+
+        rev_after_send = notifier.revision
+        retry = chat_api.send_message(
+            {'space_id': sid, 'channel_id': 'general', 'body': 'hello', 'client_nonce': nonce1}
+        )
+        self.assertTrue(retry['success'], retry)
+        self.assertTrue(retry.get('idempotent'))
+        self.assertEqual(retry['message']['msg_id'], msg1['msg_id'])
+        self.assertEqual(notifier.revision, rev_after_send)
+        conflict = chat_api.send_message(
+            {'space_id': sid, 'channel_id': 'general', 'body': 'different', 'client_nonce': nonce1}
+        )
+        self.assertFalse(conflict['success'])
+        self.assertEqual(conflict['code'], 'nonce_conflict')
+
+        invalid_nonce = chat_api.send_message(
+            {'space_id': sid, 'channel_id': 'general', 'body': 'x', 'client_nonce': 'short'}
+        )
+        self.assertEqual(invalid_nonce['code'], 'bad_request')
+        too_large = chat_api.send_message(
+            {
+                'space_id': sid,
+                'channel_id': 'general',
+                'body': 'x' * 4001,
+                'client_nonce': '12' * 16,
+            }
+        )
+        self.assertEqual(too_large['code'], 'message_too_large')
+
+        for idx in range(5):
+            res = chat_api.send_message(
+                {
+                    'space_id': sid,
+                    'channel_id': 'general',
+                    'body': f'm{idx}',
+                    'client_nonce': f'{idx + 20:032x}',
+                }
+            )
+            self.assertTrue(res['success'], res)
+
+        # 入站消息：真实推送、clockskew、非法签名与重复幂等。
+        old_ts = int(time.time()) - 5000
+        peer_msg = _signed_message(
+            peer_agent,
+            sid,
+            stream_id='b2' * 16,
+            seq=1,
+            body='from-peer-old-ts',
+            nonce='31' * 16,
+            created_at=old_ts,
+        )
+        pushed = chat_store.handle_inbound_rpc(
+            'chat.push', sid, peer_key, {'channel_id': 'general', 'message': peer_msg}
+        )[0]
+        self.assertTrue(pushed['success'], pushed)
+        dup = chat_store.handle_inbound_rpc(
+            'chat.push', sid, peer_key, {'message': peer_msg}
+        )[0]
+        self.assertTrue(dup.get('duplicate'))
+        skew_msg = _signed_message(
+            peer_agent,
+            sid,
+            stream_id='b2' * 16,
+            seq=2,
+            body='future',
+            nonce='32' * 16,
+            created_at=int(time.time()) + 1000,
+        )
+        with self.assertRaises(MeshError) as ctx_skew:
+            chat_store.handle_inbound_rpc('chat.push', sid, peer_key, {'message': skew_msg})
+        self.assertEqual(ctx_skew.exception.code, 'clock_skew')
+        tampered = copy.deepcopy(peer_msg)
+        tampered['body'] = 'tampered'
+        with self.assertRaises(MeshError) as ctx_bad_sig:
+            chat_store.handle_inbound_rpc('chat.push', sid, peer_key, {'message': tampered})
+        self.assertEqual(ctx_bad_sig.exception.code, 'bad_request')
+        wrong_author = copy.deepcopy(peer_msg)
+        wrong_author['msg_id'] = '0' * 64
+        wrong_author['author_device'] = env['agent'].device_key
+        with self.assertRaises(MeshError) as ctx_wrong_author:
+            chat_store.handle_inbound_rpc(
+                'chat.push', sid, peer_key, {'message': wrong_author}
+            )
+        self.assertEqual(ctx_wrong_author.exception.code, 'forbidden')
+
+        # 未读按 arrival_seq 计数：旧 created_at 的新到消息计未读。
+        read_res = chat_api.list_channels({'space_id': sid})
+        self.assertTrue(read_res['success'], read_res)
+        general = next(ch for ch in read_res['channels'] if ch['channel_id'] == 'general')
+        self.assertEqual(general['unread_count'], 1)
+        self.assertGreaterEqual(notifier.revision, rev_after_send)
+
+        status = space_api.get_status({'space_id': sid})
+        self.assertTrue(status['success'], status)
+        self.assertEqual(status['unread_total'], 1)
+        summary = status['spaces'][0]
+        self.assertEqual(summary['unread_count'], 1)
+        self.assertIn('lan_discovery_enabled', summary)
+        self.assertIn('local_lan_opt_in', summary)
+        self.assertEqual(summary['lan_room_count'], 0)
+        spaces_res = space_api.list_spaces({})
+        self.assertEqual(spaces_res['unread_total'], 1)
+        self.assertEqual(spaces_res['spaces'][0]['unread_count'], 1)
+
+        before_mark = notifier.revision
+        marked = chat_api.mark_channel_read({'space_id': sid, 'channel_id': 'general'})
+        self.assertTrue(marked['success'], marked)
+        self.assertEqual(marked['unread_count'], 0)
+        self.assertEqual(marked['unread_total'], 0)
+        self.assertGreater(notifier.revision, before_mark)
+        bad_mark = chat_api.mark_channel_read(
+            {'space_id': sid, 'channel_id': 'general', 'through_arrival_seq': 99999}
+        )
+        self.assertEqual(bad_mark['code'], 'bad_request')
+
+        peer_msg2 = _signed_message(
+            peer_agent,
+            sid,
+            stream_id='b2' * 16,
+            seq=2,
+            body='second-old-ts',
+            nonce='33' * 16,
+            created_at=old_ts,
+        )
+        chat_store.handle_inbound_rpc('chat.push', sid, peer_key, {'message': peer_msg2})
+        self.assertEqual(chat_store.channel_unread_count(sid, 'general'), 1)
+
+        # 跨空间未读合计。
+        sid2 = env['store'].create_space(name='第二空间', subnet='100.111.11.0/24')['space_id']
+        env['store'].approve_member_device(sid2, peer_cert=peer_agent.device_cert, member_name='peer1')
+        msg_s2 = _signed_message(
+            peer_agent,
+            sid2,
+            stream_id='c3' * 16,
+            seq=1,
+            body='space2',
+            nonce='34' * 16,
+            created_at=old_ts,
+        )
+        chat_store.handle_inbound_rpc('chat.push', sid2, peer_key, {'message': msg_s2})
+        total_status = space_api.get_status({'space_id': sid})
+        self.assertEqual(total_status['unread_total'], 2)
+        per_space = {item['id']: item['unread_count'] for item in total_status['spaces']}
+        self.assertEqual(per_space[sid], 1)
+        self.assertEqual(per_space[sid2], 1)
+        mark_s1 = chat_api.mark_channel_read({'space_id': sid, 'channel_id': 'general'})
+        self.assertEqual(mark_s1['unread_total'], 1)
+
+        # 稳定分页：按 (created_at, msg_id) 升序，游标为不透明字符串。
+        page1 = chat_api.list_messages({'space_id': sid, 'channel_id': 'general', 'limit': 3})
+        self.assertTrue(page1['success'], page1)
+        self.assertEqual(len(page1['messages']), 3)
+        self.assertTrue(page1['has_more'])
+        self.assertIn('next_cursor', page1)
+        cursor = page1['next_cursor']
+        page2 = chat_api.list_messages(
+            {'space_id': sid, 'channel_id': 'general', 'limit': 3, 'before_cursor': cursor}
+        )
+        self.assertTrue(page2['success'], page2)
+        combined = page2['messages'] + page1['messages']
+        keys = [(m['created_at'], m['msg_id']) for m in combined]
+        self.assertEqual(keys, sorted(keys))
+        self.assertEqual(len({m['msg_id'] for m in combined}), len(combined))
+        self.assertIn('local', page1['messages'][0])
+        self.assertIn('arrival_seq', page1['messages'][0]['local'])
+        self.assertIn('attachment_state', page1['messages'][0]['local'])
+        bad_cursor = chat_api.list_messages(
+            {'space_id': sid, 'channel_id': 'general', 'before_cursor': 'not-a-cursor'}
+        )
+        self.assertEqual(bad_cursor['code'], 'bad_request')
+        bad_limit = chat_api.list_messages(
+            {'space_id': sid, 'channel_id': 'general', 'limit': 101}
+        )
+        self.assertEqual(bad_limit['code'], 'bad_request')
+        missing_channel = chat_api.list_messages(
+            {'space_id': sid, 'channel_id': 'missing', 'limit': 10}
+        )
+        self.assertEqual(missing_channel['code'], 'not_found')
+
+    def test_crash_recovery_reserved_intent_re_sign_commit_retire_and_corruption(self) -> None:
+        env = self._env('owner2', '100.111.20.0/24')
+        sid = env['sid']
+        chat_api = env['chat_api']
+        chat_store = env['chat_store']
+        agent = env['agent']
+        store = env['store']
+        state_path = chat_store.stream_state_path(sid, 'general')
+        messages_path = chat_store.messages_path(sid, 'general')
+
+        first = chat_api.send_message(
+            {'space_id': sid, 'channel_id': 'general', 'body': 'one', 'client_nonce': '41' * 16}
+        )
+        self.assertTrue(first['success'], first)
+        msg1 = first['message']
+        state = json.loads(state_path.read_text(encoding='utf-8'))
+        old_stream = state['stream_id']
+        self.assertEqual(state['pending']['state'], 'committed')
+        self.assertEqual(state['next_seq'], 2)
+
+        # 崩溃在签名前：reserved 且无消息 -> 以同 seq/msg_id/created_at 重新签名补写。
+        draft2 = {
+            'schema': 'cubby.chat-message/1',
+            'space_id': sid,
+            'channel_id': 'general',
+            'kind': 'text',
+            'author_account': agent.identity['account_pub'],
+            'author_device': agent.device_key,
+            'stream_id': old_stream,
+            'seq': 2,
+            'prev_msg_id': msg1['msg_id'],
+            'client_nonce': '42' * 16,
+            'created_at': int(time.time()),
+            'reply_to': '',
+            'body': 'two',
+            'attachments': [],
+        }
+        msg_id2 = agent.call_json('crypto.compute_chat_message_id', draft2)['msg_id']
+        state['pending'] = {
+            'stream_id': old_stream,
+            'seq': 2,
+            'msg_id': msg_id2,
+            'payload_hash': hashlib.sha256(b'two').hexdigest(),
+            'client_nonce': '42' * 16,
+            'created_at': draft2['created_at'],
+            'state': 'reserved',
+            'draft': draft2,
+            'attachment_refs': [],
+        }
+        state_path.write_text(json.dumps(state), encoding='utf-8')
+        recovered_store = ChatStore(store, agent, notifier=ChangeNotifier())
+        recovered_state = json.loads(state_path.read_text(encoding='utf-8'))
+        self.assertEqual(recovered_state['pending']['state'], 'committed')
+        self.assertEqual(recovered_state['next_seq'], 3)
+        self.assertEqual(recovered_state['last_signed_msg_id'], msg_id2)
+        records = recovered_store._load_channel_records(sid, 'general')
+        self.assertEqual(len(records), 2)
+        self.assertEqual(records[1]['message']['msg_id'], msg_id2)
+        self.assertEqual(records[1]['message']['seq'], 2)
+
+        # 崩溃在追加后、committed 前：消息已在但状态仍 reserved -> 只补标 committed，不重复追加。
+        draft3 = dict(draft2)
+        draft3.update({
+            'seq': 3,
+            'prev_msg_id': msg_id2,
+            'client_nonce': '43' * 16,
+            'created_at': int(time.time()) + 1,
+            'body': 'three',
+        })
+        signed3 = agent.call_json('crypto.sign_chat_message', draft3)['message']
+        msg_id3 = signed3['msg_id']
+        with open(messages_path, 'ab') as handle:
+            handle.write(
+                (json.dumps({
+                    'arrival_seq': 3,
+                    'received_at': int(time.time()),
+                    'source': 'local',
+                    'message': signed3,
+                }, ensure_ascii=False, separators=(',', ':')) + '\n').encode('utf-8')
+            )
+        state = json.loads(state_path.read_text(encoding='utf-8'))
+        state['pending'] = {
+            'stream_id': old_stream,
+            'seq': 3,
+            'msg_id': msg_id3,
+            'payload_hash': hashlib.sha256(b'three').hexdigest(),
+            'client_nonce': '43' * 16,
+            'created_at': draft3['created_at'],
+            'state': 'reserved',
+            'draft': draft3,
+            'attachment_refs': [],
+        }
+        state_path.write_text(json.dumps(state), encoding='utf-8')
+        recovered2 = ChatStore(store, agent, notifier=ChangeNotifier())
+        recovered2_state = json.loads(state_path.read_text(encoding='utf-8'))
+        self.assertEqual(recovered2_state['pending']['state'], 'committed')
+        self.assertEqual(recovered2_state['next_seq'], 4)
+        records = recovered2._load_channel_records(sid, 'general')
+        self.assertEqual(len(records), 3)
+        self.assertEqual(sum(1 for r in records if r['message']['msg_id'] == msg_id3), 1)
+
+        # 无法重建同一内容：reserved 退休旧流，从新 stream seq=1 开始，绝不复用旧流旧号。
+        state = json.loads(state_path.read_text(encoding='utf-8'))
+        state['pending'] = {
+            'stream_id': old_stream,
+            'seq': 4,
+            'msg_id': 'f' * 64,
+            'payload_hash': '0' * 64,
+            'client_nonce': '44' * 16,
+            'created_at': int(time.time()),
+            'state': 'reserved',
+            'draft': None,
+            'attachment_refs': [],
+        }
+        state_path.write_text(json.dumps(state), encoding='utf-8')
+        recovered3 = ChatStore(store, agent, notifier=ChangeNotifier())
+        retired_state = json.loads(state_path.read_text(encoding='utf-8'))
+        self.assertIsNone(retired_state['pending'])
+        self.assertNotEqual(retired_state['stream_id'], old_stream)
+        self.assertEqual(retired_state['next_seq'], 1)
+        self.assertTrue(any(item.get('stream_id') == old_stream for item in retired_state['retired_streams']))
+        self.assertEqual(len(recovered3._load_channel_records(sid, 'general')), 3)
+        new_send = recovered3.send_message(
+            sid,
+            channel_id='general',
+            body='after-retire',
+            client_nonce='45' * 16,
+        )
+        self.assertTrue(new_send['success'], new_send)
+        self.assertEqual(new_send['message']['seq'], 1)
+        self.assertEqual(new_send['message']['stream_id'], retired_state['stream_id'])
+        self.assertNotEqual(new_send['message']['stream_id'], old_stream)
+        self.assertEqual(len(recovered3._load_channel_records(sid, 'general')), 4)
+
+        # 损坏 state 文件：丢弃旧流状态，生成全新 stream_id 从 seq=1，不猜测日志 max(seq)+1。
+        state_path.write_text('{broken', encoding='utf-8')
+        recovered4 = ChatStore(store, agent, notifier=ChangeNotifier())
+        corrupt_send = recovered4.send_message(
+            sid,
+            channel_id='general',
+            body='after-corrupt',
+            client_nonce='46' * 16,
+        )
+        self.assertTrue(corrupt_send['success'], corrupt_send)
+        self.assertEqual(corrupt_send['message']['seq'], 1)
+        self.assertNotEqual(corrupt_send['message']['stream_id'], retired_state['stream_id'])
+        self.assertEqual(len(recovered4._load_channel_records(sid, 'general')), 5)
+
+    def test_equivocation_evidence_cap_and_stream_eviction_pinning(self) -> None:
+        env = self._env('owner3', '100.111.30.0/24')
+        sid = env['sid']
+        chat_store = env['chat_store']
+        peer_env = _add_peer(self._tmp, env, 'peer3')
+        peer_agent = peer_env['agent']
+        peer_key = peer_agent.device_key
+
+        stream_a = 'a1' * 16
+        msg_a = _signed_message(
+            peer_agent, sid, stream_id=stream_a, seq=1, body='A', nonce='51' * 16
+        )
+        res_a = chat_store.handle_inbound_rpc('chat.push', sid, peer_key, {'message': msg_a})[0]
+        self.assertTrue(res_a['success'], res_a)
+        msg_b = _signed_message(
+            peer_agent, sid, stream_id=stream_a, seq=1, body='B', nonce='52' * 16
+        )
+        res_b = chat_store.handle_inbound_rpc('chat.push', sid, peer_key, {'message': msg_b})[0]
+        self.assertTrue(res_b.get('equivocation'), res_b)
+        eq_file = chat_store.equivocations_path(sid)
+        lines = eq_file.read_text(encoding='utf-8').splitlines()
+        self.assertEqual(len(lines), 1)
+        entry = json.loads(lines[0])
+        self.assertEqual(entry['existing_msg_id'], msg_a['msg_id'])
+        self.assertEqual(entry['new_msg_id'], msg_b['msg_id'])
+        self.assertEqual(entry['existing_message']['body'], 'A')
+        self.assertEqual(entry['new_message']['body'], 'B')
+        repeat = chat_store.handle_inbound_rpc('chat.push', sid, peer_key, {'message': msg_b})[0]
+        self.assertTrue(repeat.get('equivocation'), repeat)
+        counts = json.loads(chat_store.equivocation_counts_path(sid).read_text(encoding='utf-8'))
+        self.assertEqual(counts['channels']['general']['written'], 1)
+        self.assertEqual(counts['channels']['general']['total'], 1)
+
+        for idx in range(205):
+            conflict = _signed_message(
+                peer_agent,
+                sid,
+                stream_id=stream_a,
+                seq=1,
+                body=f'conflict-{idx}',
+                nonce=f'{idx + 100:032x}',
+            )
+            chat_store.handle_inbound_rpc('chat.push', sid, peer_key, {'message': conflict})
+        lines = eq_file.read_text(encoding='utf-8').splitlines()
+        self.assertLessEqual(len(lines), 200)
+        counts = json.loads(chat_store.equivocation_counts_path(sid).read_text(encoding='utf-8'))
+        self.assertEqual(counts['channels']['general']['written'], 200)
+        self.assertGreaterEqual(counts['channels']['general']['overflow'], 1)
+
+        # 16 流上限：全部被留存消息引用时 pinned，不可淘汰，新流限速拒绝。
+        env2 = self._env('owner3b', '100.111.31.0/24')
+        sid2 = env2['sid']
+        chat2 = env2['chat_store']
+        peer2 = _add_peer(self._tmp, env2, 'peer3b')
+        agent2 = peer2['agent']
+        key2 = agent2.device_key
+        stream_ids = [f'{idx:032x}' for idx in range(1, 18)]
+        for idx in range(16):
+            msg = _signed_message(
+                agent2,
+                sid2,
+                stream_id=stream_ids[idx],
+                seq=1,
+                body=f'stream-{idx}',
+                nonce=f'{idx + 500:032x}',
+            )
+            res = chat2.handle_inbound_rpc('chat.push', sid2, key2, {'message': msg})[0]
+            self.assertTrue(res['success'], res)
+        msg17 = _signed_message(
+            agent2,
+            sid2,
+            stream_id=stream_ids[16],
+            seq=1,
+            body='stream-16',
+            nonce=f'{600:032x}',
+        )
+        with self.assertRaises(MeshError) as ctx:
+            chat2.handle_inbound_rpc('chat.push', sid2, key2, {'message': msg17})
+        self.assertEqual(ctx.exception.code, 'rate_limited')
+
+        import shell.groupmesh.chat_store as cs
+        old_limit = cs.MAX_RETAINED_MESSAGES
+        cs.MAX_RETAINED_MESSAGES = 1
+        try:
+            with chat2._channel_lock(sid2, 'general'):
+                trimmed = chat2._enforce_retention_locked(sid2, 'general')
+            self.assertGreaterEqual(trimmed['dropped'], 1)
+        finally:
+            cs.MAX_RETAINED_MESSAGES = old_limit
+        msg17_retry = _signed_message(
+            agent2,
+            sid2,
+            stream_id=stream_ids[16],
+            seq=1,
+            body='stream-16-again',
+            nonce=f'{601:032x}',
+        )
+        res17 = chat2.handle_inbound_rpc('chat.push', sid2, key2, {'message': msg17_retry})[0]
+        self.assertTrue(res17['success'], res17)
+        meta = json.loads(chat2.streams_meta_path(sid2, 'general').read_text(encoding='utf-8'))
+        author_streams = [v for v in meta['streams'].values() if v.get('author_device') == key2]
+        self.assertLessEqual(len(author_streams), 16)
+
+    def test_sync_vectors_discover_gaps_terminal_removed_fair_rotation_and_budget(self) -> None:
+        env = self._env('owner4', '100.111.40.0/24')
+        sid = env['sid']
+        chat_store = env['chat_store']
+        owner_key = env['agent'].device_key
+        peer_env = _add_peer(self._tmp, env, 'peer4')
+        peer_agent = peer_env['agent']
+        peer_key = peer_agent.device_key
+        stream = 'a4' * 16
+        seqs = [1, 2, 3, 4, 6, 7]
+        for idx, seq in enumerate(seqs):
+            msg = _signed_message(
+                peer_agent,
+                sid,
+                stream_id=stream,
+                seq=seq,
+                body=f'gap-{seq}',
+                nonce=f'{idx + 700:032x}',
+            )
+            res = chat_store.handle_inbound_rpc('chat.push', sid, peer_key, {'message': msg})[0]
+            self.assertTrue(res['success'], res)
+        state = chat_store.compute_stream_state(sid, 'general', peer_key, stream)
+        self.assertEqual(state['floor_seq'], 1)
+        self.assertEqual(state['contiguous_to'], 4)
+        self.assertEqual(state['gap_at'], 5)
+        self.assertEqual(state['gap_status'], 'missing')
+        self.assertFalse(state['removed'])
+
+        empty_discover = chat_store.handle_inbound_rpc(
+            'chat.sync',
+            sid,
+            owner_key,
+            {'channel_id': 'general', 'streams': {}, 'discover_streams': True},
+        )[0]
+        self.assertTrue(empty_discover['success'], empty_discover)
+        self.assertEqual(empty_discover['messages'], [])
+        found = [
+            item for item in empty_discover['available_streams']
+            if item['author_device'] == peer_key and item['stream_id'] == stream
+        ]
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]['contiguous_to'], 4)
+        self.assertFalse(found[0]['removed'])
+
+        key = f'{peer_key}:{stream}'
+        gap_resp = chat_store.handle_inbound_rpc(
+            'chat.sync',
+            sid,
+            owner_key,
+            {
+                'channel_id': 'general',
+                'streams': {key: {'contiguous_to': 4}},
+                'discover_streams': False,
+                'max_messages': 50,
+            },
+        )[0]
+        self.assertEqual(gap_resp['stream_states'][key]['contiguous_to'], 4)
+        self.assertEqual(gap_resp['stream_states'][key]['gap_at'], 5)
+        self.assertEqual(gap_resp['stream_states'][key]['gap_status'], 'missing')
+        self.assertEqual([m['seq'] for m in gap_resp['messages']], [6, 7])
+
+        # 请求方收到缺口后水位不推进；全部候选穷尽后进入 unrecoverable 终态。
+        reader_store = peer_env['store']
+        reader_agent = peer_env['agent']
+        reader_chat = ChatStore(reader_store, reader_agent, notifier=ChangeNotifier())
+        reader_chat.apply_sync_response(
+            sid,
+            'general',
+            gap_resp,
+            peer_device_key=owner_key,
+            online_peer_keys=[owner_key, 'other-online-peer'],
+        )
+        reader_state = reader_chat.compute_stream_state(sid, 'general', peer_key, stream)
+        self.assertEqual(reader_state['contiguous_to'], 4)
+        self.assertEqual(reader_state['gap_at'], 5)
+        self.assertEqual(reader_state['gap_status'], 'missing')
+        listed = reader_chat.list_messages(sid, 'general', limit=50)
+        self.assertEqual(sorted(m['seq'] for m in listed['messages']), sorted(seqs))
+        self.assertIn('floor_notice', listed)
+        self.assertTrue(listed['floor_notice']['missing_history'])
+
+        reader_chat.apply_sync_response(
+            sid,
+            'general',
+            gap_resp,
+            peer_device_key=owner_key,
+            online_peer_keys=[owner_key],
+        )
+        terminal_state = reader_chat.compute_stream_state(sid, 'general', peer_key, stream)
+        self.assertEqual(terminal_state['gap_status'], 'unrecoverable')
+
+        # 移除作者后：removed 终态、不转播消息，但本机历史保留只读。
+        env['store'].remove_device(sid, peer_key)
+        removed_resp = chat_store.handle_inbound_rpc(
+            'chat.sync',
+            sid,
+            owner_key,
+            {
+                'channel_id': 'general',
+                'streams': {key: {'contiguous_to': 0}},
+                'discover_streams': True,
+            },
+        )[0]
+        self.assertTrue(removed_resp['stream_states'][key]['removed'])
+        self.assertEqual(removed_resp['messages'], [])
+        self.assertFalse(any(
+            item['author_device'] == peer_key for item in removed_resp['available_streams']
+        ))
+        kept_history = chat_store.list_messages(sid, 'general', limit=50)
+        self.assertEqual(sorted(m['seq'] for m in kept_history['messages']), sorted(seqs))
+
+        # 公平轮转与响应字节预算。
+        env_fair = self._env('owner4b', '100.111.41.0/24')
+        sid_fair = env_fair['sid']
+        chat_fair = env_fair['chat_store']
+        peer_fair = _add_peer(self._tmp, env_fair, 'peer4b')
+        agent_fair = peer_fair['agent']
+        key_fair = agent_fair.device_key
+        streams = ['a5' * 16, 'b5' * 16, 'c5' * 16]
+        for s_idx, stream_id in enumerate(streams):
+            for seq in range(1, 6):
+                body = 'x' * 1000 if s_idx == 0 else f'body-{seq}'
+                msg = _signed_message(
+                    agent_fair,
+                    sid_fair,
+                    stream_id=stream_id,
+                    seq=seq,
+                    body=body,
+                    nonce=f'{s_idx * 100 + seq + 800:032x}',
+                )
+                res = chat_fair.handle_inbound_rpc(
+                    'chat.push', sid_fair, key_fair, {'message': msg}
+                )[0]
+                self.assertTrue(res['success'], res)
+        vec = {
+            f'{key_fair}:{streams[0]}': {'contiguous_to': 0},
+            f'{key_fair}:{streams[1]}': {'contiguous_to': 0},
+            f'{key_fair}:{streams[2]}': {'contiguous_to': 0},
+        }
+        fair_resp = chat_fair.handle_inbound_rpc(
+            'chat.sync',
+            sid_fair,
+            env_fair['agent'].device_key,
+            {
+                'channel_id': 'general',
+                'streams': vec,
+                'discover_streams': False,
+                'max_messages': 10,
+            },
+        )[0]
+        self.assertEqual(len(fair_resp['messages']), 10)
+        self.assertTrue(fair_resp['has_more'])
+        first_three = [m['stream_id'] for m in fair_resp['messages'][:3]]
+        self.assertEqual(first_three, streams)
+        counts = {sid_: 0 for sid_ in streams}
+        for msg in fair_resp['messages']:
+            counts[msg['stream_id']] += 1
+        self.assertEqual(sorted(counts.values()), [3, 3, 4])
+        self.assertLessEqual(len(_canonical(fair_resp)), 512 * 1024)
+
+        import shell.groupmesh.chat_store as cs
+        old_sync_bytes = cs.MAX_SYNC_BYTES
+        cs.MAX_SYNC_BYTES = 4500
+        try:
+            budget_resp = chat_fair.handle_inbound_rpc(
+                'chat.sync',
+                sid_fair,
+                env_fair['agent'].device_key,
+                {
+                    'channel_id': 'general',
+                    'streams': vec,
+                    'discover_streams': False,
+                    'max_messages': 50,
+                },
+            )[0]
+            self.assertLessEqual(len(_canonical(budget_resp)), 4500)
+            self.assertLess(len(budget_resp['messages']), 15)
+            self.assertTrue(budget_resp['has_more'])
+        finally:
+            cs.MAX_SYNC_BYTES = old_sync_bytes
+
+    def test_attachment_upload_state_machine_pinned_save_and_protected_paths(self) -> None:
+        env = self._env('owner5', '100.111.50.0/24')
+        sid = env['sid']
+        chat_api = env['chat_api']
+        blobs = env['blobs']
+        store = env['store']
+
+        data = b'\x89PNG\r\n\x1a\n' + b'p' * (300 * 1024)
+        sha = hashlib.sha256(data).hexdigest()
+        bad_name = chat_api.chat_begin_attachment_upload(
+            {
+                'space_id': sid,
+                'name': '../evil.png',
+                'mime': 'image/png',
+                'total_size': len(data),
+                'expected_sha256': sha,
+            }
+        )
+        self.assertEqual(bad_name['code'], 'bad_request')
+        bad_mime = chat_api.chat_begin_attachment_upload(
+            {
+                'space_id': sid,
+                'name': 'ok.png',
+                'mime': 'not-a-mime',
+                'total_size': len(data),
+                'expected_sha256': sha,
+            }
+        )
+        self.assertEqual(bad_mime['code'], 'bad_request')
+        too_big = chat_api.chat_begin_attachment_upload(
+            {
+                'space_id': sid,
+                'name': 'big.png',
+                'mime': 'image/png',
+                'total_size': 8 * 1024 * 1024 + 1,
+                'expected_sha256': sha,
+            }
+        )
+        self.assertEqual(too_big['code'], 'size_exceeded')
+
+        began = chat_api.chat_begin_attachment_upload(
+            {
+                'space_id': sid,
+                'name': 'map.png',
+                'mime': 'image/png',
+                'total_size': len(data),
+                'expected_sha256': sha,
+            }
+        )
+        self.assertTrue(began['success'], began)
+        upload_id = began['upload_id']
+        self.assertEqual(len(upload_id), 32)
+        self.assertEqual(began['chunk_size'], 262144)
+        self.assertEqual(began['state'], 'uploading')
+
+        first_chunk = data[:262144]
+        second_chunk = data[262144:]
+        wrong_offset = chat_api.chat_append_attachment_chunk(
+            {
+                'space_id': sid,
+                'upload_id': upload_id,
+                'offset': 10,
+                'data_b64': base64.b64encode(first_chunk).decode('ascii'),
+            }
+        )
+        self.assertEqual(wrong_offset['code'], 'invalid_offset')
+        oversized_chunk = chat_api.chat_append_attachment_chunk(
+            {
+                'space_id': sid,
+                'upload_id': upload_id,
+                'offset': 0,
+                'data_b64': base64.b64encode(b'z' * 262145).decode('ascii'),
+            }
+        )
+        self.assertEqual(oversized_chunk['code'], 'size_exceeded')
+        appended = chat_api.chat_append_attachment_chunk(
+            {
+                'space_id': sid,
+                'upload_id': upload_id,
+                'offset': 0,
+                'data_b64': base64.b64encode(first_chunk).decode('ascii'),
+            }
+        )
+        self.assertTrue(appended['success'], appended)
+        self.assertEqual(appended['received_bytes'], len(first_chunk))
+        duplicate = chat_api.chat_append_attachment_chunk(
+            {
+                'space_id': sid,
+                'upload_id': upload_id,
+                'offset': 0,
+                'data_b64': base64.b64encode(first_chunk).decode('ascii'),
+            }
+        )
+        self.assertTrue(duplicate['success'], duplicate)
+        self.assertEqual(duplicate['received_bytes'], len(first_chunk))
+        unfinished = chat_api.chat_finish_attachment_upload(
+            {'space_id': sid, 'upload_id': upload_id}
+        )
+        self.assertEqual(unfinished['code'], 'blob_mismatch')
+        appended2 = chat_api.chat_append_attachment_chunk(
+            {
+                'space_id': sid,
+                'upload_id': upload_id,
+                'offset': len(first_chunk),
+                'data_b64': base64.b64encode(second_chunk).decode('ascii'),
+            }
+        )
+        self.assertTrue(appended2['success'], appended2)
+        self.assertEqual(appended2['received_bytes'], len(data))
+        finished = chat_api.chat_finish_attachment_upload(
+            {'space_id': sid, 'upload_id': upload_id}
+        )
+        self.assertTrue(finished['success'], finished)
+        self.assertEqual(finished['state'], 'ready')
+        ref = finished['attachment_ref']
+        self.assertEqual(ref['kind'], 'image')
+        self.assertEqual(ref['size'], len(data))
+        self.assertEqual(ref['sha256'], sha)
+        second_finish = chat_api.chat_finish_attachment_upload(
+            {'space_id': sid, 'upload_id': upload_id}
+        )
+        self.assertFalse(second_finish['success'])
+
+        mismatch_begin = chat_api.chat_begin_attachment_upload(
+            {
+                'space_id': sid,
+                'name': 'wrong.bin',
+                'mime': 'application/octet-stream',
+                'total_size': 3,
+                'expected_sha256': hashlib.sha256(b'abc').hexdigest(),
+            }
+        )
+        mismatch_id = mismatch_begin['upload_id']
+        chat_api.chat_append_attachment_chunk(
+            {
+                'space_id': sid,
+                'upload_id': mismatch_id,
+                'offset': 0,
+                'data_b64': base64.b64encode(b'xyz').decode('ascii'),
+            }
+        )
+        mismatch_finish = chat_api.chat_finish_attachment_upload(
+            {'space_id': sid, 'upload_id': mismatch_id}
+        )
+        self.assertEqual(mismatch_finish['code'], 'blob_mismatch')
+        aborted = chat_api.chat_abort_attachment_upload(
+            {'space_id': sid, 'upload_id': mismatch_id}
+        )
+        self.assertTrue(aborted['success'], aborted)
+        aborted_again = chat_api.chat_abort_attachment_upload(
+            {'space_id': sid, 'upload_id': mismatch_id}
+        )
+        self.assertTrue(aborted_again['success'], aborted_again)
+
+        over_begin = chat_api.chat_begin_attachment_upload(
+            {
+                'space_id': sid,
+                'name': 'over.bin',
+                'mime': 'application/octet-stream',
+                'total_size': 2,
+                'expected_sha256': hashlib.sha256(b'12').hexdigest(),
+            }
+        )
+        over_id = over_begin['upload_id']
+        over_chunk = chat_api.chat_append_attachment_chunk(
+            {
+                'space_id': sid,
+                'upload_id': over_id,
+                'offset': 0,
+                'data_b64': base64.b64encode(b'123').decode('ascii'),
+            }
+        )
+        self.assertEqual(over_chunk['code'], 'size_exceeded')
+        after_abort = chat_api.chat_append_attachment_chunk(
+            {
+                'space_id': sid,
+                'upload_id': over_id,
+                'offset': 0,
+                'data_b64': base64.b64encode(b'12').decode('ascii'),
+            }
+        )
+        self.assertEqual(after_abort['code'], 'upload_not_found')
+
+        # 并发上传上限 8 与 staging 配额。
+        ids = []
+        for idx in range(8):
+            res = chat_api.chat_begin_attachment_upload(
+                {
+                    'space_id': sid,
+                    'name': f'f{idx}.bin',
+                    'mime': 'application/octet-stream',
+                    'total_size': 1,
+                    'expected_sha256': hashlib.sha256(b'a').hexdigest(),
+                }
+            )
+            self.assertTrue(res['success'], res)
+            ids.append(res['upload_id'])
+        ninth = chat_api.chat_begin_attachment_upload(
+            {
+                'space_id': sid,
+                'name': 'f9.bin',
+                'mime': 'application/octet-stream',
+                'total_size': 1,
+                'expected_sha256': hashlib.sha256(b'a').hexdigest(),
+            }
+        )
+        self.assertEqual(ninth['code'], 'rate_limited')
+        for uid in ids:
+            chat_api.chat_abort_attachment_upload({'space_id': sid, 'upload_id': uid})
+        import shell.groupmesh.chat_blobs as cb
+        old_staging = cb.MAX_STAGING_BYTES
+        cb.MAX_STAGING_BYTES = 10
+        try:
+            quota = chat_api.chat_begin_attachment_upload(
+                {
+                    'space_id': sid,
+                    'name': 'quota.bin',
+                    'mime': 'application/octet-stream',
+                    'total_size': 11,
+                    'expected_sha256': hashlib.sha256(b'a').hexdigest(),
+                }
+            )
+            self.assertEqual(quota['code'], 'chat_storage_full')
+        finally:
+            cb.MAX_STAGING_BYTES = old_staging
+
+        # 发送持有引用并转 pinned；相同 nonce 重试在上传元数据已清理后仍幂等。
+        sent = chat_api.send_message(
+            {
+                'space_id': sid,
+                'channel_id': 'general',
+                'body': 'see map',
+                'attachments': [{'upload_id': upload_id, 'sha256': sha}],
+                'client_nonce': 'f1' * 16,
+            }
+        )
+        self.assertTrue(sent['success'], sent)
+        pinned = store.space_dir(sid) / 'chat-blobs' / 'pinned' / sha
+        self.assertTrue(pinned.is_file())
+        self.assertEqual(pinned.read_bytes(), data)
+        self.assertFalse(blobs.ready_path(sid, upload_id).exists())
+        self.assertFalse(blobs.meta_path(sid, upload_id).exists())
+        listed = chat_api.list_messages({'space_id': sid, 'channel_id': 'general'})
+        att_state = listed['messages'][0]['local']['attachment_state']
+        self.assertEqual(att_state[sha], 'pinned')
+        idempotent = chat_api.send_message(
+            {
+                'space_id': sid,
+                'channel_id': 'general',
+                'body': 'see map',
+                'attachments': [{'upload_id': upload_id, 'sha256': sha}],
+                'client_nonce': 'f1' * 16,
+            }
+        )
+        self.assertTrue(idempotent['success'], idempotent)
+        self.assertEqual(idempotent['message']['msg_id'], sent['message']['msg_id'])
+
+        # save_chat_attachment 默认不覆盖 + 受保护路径 + 符号链接/相对路径拒绝。
+        saved = chat_api.save_chat_attachment({'space_id': sid, 'sha256': sha})
+        self.assertTrue(saved['success'], saved)
+        saved_path = Path(saved['local_path'])
+        self.assertTrue(saved_path.is_file())
+        self.assertEqual(saved_path.read_bytes(), data)
+        self.assertEqual(saved['bytes'], len(data))
+        saved2 = chat_api.save_chat_attachment({'space_id': sid, 'sha256': sha})
+        self.assertTrue(saved2['success'], saved2)
+        self.assertNotEqual(saved2['local_path'], saved['local_path'])
+        self.assertTrue(Path(saved2['local_path']).name.startswith('map ('))
+
+        dest_dir = self._tmp / 'save-dest'
+        dest_dir.mkdir()
+        explicit = chat_api.save_chat_attachment(
+            {'space_id': sid, 'sha256': sha, 'destination': str(dest_dir)}
+        )
+        self.assertTrue(explicit['success'], explicit)
+        target = Path(explicit['local_path'])
+        target.write_bytes(b'old')
+        overwrite_false = chat_api.save_chat_attachment(
+            {'space_id': sid, 'sha256': sha, 'destination': str(dest_dir)}
+        )
+        self.assertTrue(overwrite_false['success'], overwrite_false)
+        self.assertNotEqual(overwrite_false['local_path'], explicit['local_path'])
+        self.assertEqual(target.read_bytes(), b'old')
+        overwrite_true = chat_api.save_chat_attachment(
+            {
+                'space_id': sid,
+                'sha256': sha,
+                'destination': str(dest_dir),
+                'overwrite': True,
+            }
+        )
+        self.assertTrue(overwrite_true['success'], overwrite_true)
+        self.assertEqual(Path(overwrite_true['local_path']).read_bytes(), data)
+        protected_dest = store.space_dir(sid) / 'chat-blobs' / 'staging'
+        protected_dest.mkdir(parents=True, exist_ok=True)
+        denied = chat_api.save_chat_attachment(
+            {'space_id': sid, 'sha256': sha, 'destination': str(protected_dest)}
+        )
+        self.assertEqual(denied['code'], 'policy_permission_denied')
+        denied_file = chat_api.save_chat_attachment(
+            {
+                'space_id': sid,
+                'sha256': sha,
+                'destination': str(store.space_dir(sid) / 'auto-invites.json'),
+            }
+        )
+        self.assertEqual(denied_file['code'], 'policy_permission_denied')
+        relative = chat_api.save_chat_attachment(
+            {'space_id': sid, 'sha256': sha, 'destination': 'relative-dir'}
+        )
+        self.assertEqual(relative['code'], 'bad_request')
+        bad_overwrite = chat_api.save_chat_attachment(
+            {'space_id': sid, 'sha256': sha, 'overwrite': 'yes'}
+        )
+        self.assertEqual(bad_overwrite['code'], 'bad_request')
+
+        self.assertEqual(INLINE_IMAGE_MIME_WHITELIST, frozenset({
+            'image/png', 'image/jpeg', 'image/webp', 'image/gif',
+        }))
+        self.assertTrue(is_inline_preview_mime('image/webp'))
+        self.assertFalse(is_inline_preview_mime('image/svg+xml'))
+        inline_headers = response_headers_for_attachment('map.png', 'image/png')
+        self.assertEqual(inline_headers['X-Content-Type-Options'], 'nosniff')
+        self.assertEqual(inline_headers['Content-Type'], 'image/png')
+        file_headers = response_headers_for_attachment('x.svg', 'image/svg+xml')
+        self.assertEqual(file_headers['Content-Type'], 'application/octet-stream')
+        self.assertTrue(file_headers['Content-Disposition'].startswith('attachment'))
+
+        # 孤儿 staging 清理：过期未引用文件被移除。
+        orphan = blobs.staging_root(sid) / 'orphan.part'
+        orphan.parent.mkdir(parents=True, exist_ok=True)
+        orphan.write_bytes(b'old')
+        old_ts = time.time() - 1200
+        os.utime(orphan, (old_ts, old_ts))
+        cleaned = blobs.cleanup_orphans(sid)
+        self.assertGreaterEqual(cleaned, 1)
+        self.assertFalse(orphan.exists())
+
+    def test_background_fetch_fetch_blob_errors_pinned_demotion_cache_eviction_refetch(self) -> None:
+        env = self._env('owner6', '100.111.60.0/24')
+        sid = env['sid']
+        chat_api = env['chat_api']
+        chat_store = env['chat_store']
+        blobs = env['blobs']
+        store = env['store']
+        owner_agent = env['agent']
+        peer_env = _add_peer(self._tmp, env, 'peer6')
+        peer_agent = peer_env['agent']
+        peer_key = peer_agent.device_key
+        peer_store = peer_env['store']
+        peer_chat = peer_env['chat_store']
+
+        data = b'JPEGDATA' * 40000
+        sha = hashlib.sha256(data).hexdigest()
+        began = chat_api.chat_begin_attachment_upload(
+            {
+                'space_id': sid,
+                'name': 'photo.jpg',
+                'mime': 'image/jpeg',
+                'total_size': len(data),
+                'expected_sha256': sha,
+            }
+        )
+        upload_id = began['upload_id']
+        for offset in range(0, len(data), 262144):
+            chunk = data[offset: offset + 262144]
+            res = chat_api.chat_append_attachment_chunk(
+                {
+                    'space_id': sid,
+                    'upload_id': upload_id,
+                    'offset': offset,
+                    'data_b64': base64.b64encode(chunk).decode('ascii'),
+                }
+            )
+            self.assertTrue(res['success'], res)
+        finished = chat_api.chat_finish_attachment_upload(
+            {'space_id': sid, 'upload_id': upload_id}
+        )
+        self.assertTrue(finished['success'], finished)
+        sent = chat_api.send_message(
+            {
+                'space_id': sid,
+                'channel_id': 'general',
+                'body': 'photo',
+                'attachments': [{'upload_id': upload_id, 'sha256': sha}],
+                'client_nonce': 'f2' * 16,
+            }
+        )
+        self.assertTrue(sent['success'], sent)
+        signed_message = sent['message']
+
+        # 对端接收同一消息并持有 pinned blob，供本机后台拉取。
+        pushed_peer = peer_chat.handle_inbound_rpc(
+            'chat.push', sid, owner_agent.device_key, {'message': signed_message}
+        )[0]
+        self.assertTrue(pushed_peer['success'], pushed_peer)
+        peer_pinned = peer_store.space_dir(sid) / 'chat-blobs' / 'pinned' / sha
+        peer_pinned.parent.mkdir(parents=True, exist_ok=True)
+        peer_pinned.write_bytes(data)
+
+        # P2P fetch_blob 契约：成功、越界/非法长度、未引用与未授权。
+        ok_resp, first_raw = peer_chat.handle_inbound_rpc(
+            'chat.fetch_blob',
+            sid,
+            owner_agent.device_key,
+            {'sha256': sha, 'offset': 0, 'length': 262144},
+        )
+        self.assertTrue(ok_resp['success'], ok_resp)
+        self.assertEqual(first_raw, data[:262144])
+        self.assertFalse(ok_resp['eof'])
+        with self.assertRaises(MeshError) as ctx_size:
+            peer_env['chat_api'].handle_inbound_rpc(
+                'chat.fetch_blob',
+                sid,
+                owner_agent.device_key,
+                {'sha256': sha, 'offset': 0, 'length': 262145},
+            )
+        self.assertEqual(ctx_size.exception.code, 'size_exceeded')
+        with self.assertRaises(MeshError) as ctx_missing:
+            peer_env['chat_api'].handle_inbound_rpc(
+                'chat.fetch_blob',
+                sid,
+                owner_agent.device_key,
+                {'sha256': '0' * 64, 'offset': 0, 'length': 10},
+            )
+        self.assertEqual(ctx_missing.exception.code, 'not_found')
+        with self.assertRaises(MeshError) as ctx_outsider:
+            peer_env['chat_api'].handle_inbound_rpc(
+                'chat.fetch_blob',
+                sid,
+                'outsider-device',
+                {'sha256': sha, 'offset': 0, 'length': 10},
+            )
+        self.assertEqual(ctx_outsider.exception.code, 'forbidden')
+        peer_chat._peer_fetch_active[owner_agent.device_key] = 2
+        try:
+            with self.assertRaises(MeshError) as ctx_limited:
+                peer_env['chat_api'].handle_inbound_rpc(
+                    'chat.fetch_blob',
+                    sid,
+                    owner_agent.device_key,
+                    {'sha256': sha, 'offset': 0, 'length': 10},
+                )
+            self.assertEqual(ctx_limited.exception.code, 'rate_limited')
+        finally:
+            peer_chat._peer_fetch_active.pop(owner_agent.device_key, None)
+
+        # 本机删除本地副本后后台拉取。
+        owner_pinned = store.space_dir(sid) / 'chat-blobs' / 'pinned' / sha
+        owner_pinned.unlink()
+        rev_before_fetch = env['notifier'].revision
+        fetch_res = chat_api.fetch_chat_attachment(
+            {'space_id': sid, 'sha256': sha, 'peer_device_key': peer_key}
+        )
+        self.assertTrue(fetch_res['success'], fetch_res)
+        self.assertIn(fetch_res['state'], ('fetching', 'cached'))
+        status_res: Dict[str, Any] = {}
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            status_res = chat_api.get_chat_attachment_status({'space_id': sid, 'sha256': sha})
+            if status_res.get('state') in ('cached', 'failed'):
+                break
+            time.sleep(0.02)
+        self.assertEqual(status_res.get('state'), 'cached', status_res)
+        owner_cache = store.space_dir(sid) / 'chat-blobs' / 'cache' / sha
+        self.assertTrue(owner_cache.is_file())
+        self.assertEqual(owner_cache.read_bytes(), data)
+        self.assertGreater(env['notifier'].revision, rev_before_fetch)
+        cached_fetch = chat_api.fetch_chat_attachment(
+            {'space_id': sid, 'sha256': sha, 'peer_device_key': peer_key}
+        )
+        self.assertEqual(cached_fetch['state'], 'cached')
+        unreferenced_fetch = chat_api.fetch_chat_attachment(
+            {'space_id': sid, 'sha256': '1' * 64}
+        )
+        self.assertEqual(unreferenced_fetch['code'], 'not_found')
+
+        # pinned 在留存窗口滚出后降级到 cache；cache 驱逐后仍可重新拉取。
+        owner_pinned.write_bytes(data)
+        owner_cache.unlink()
+        import shell.groupmesh.chat_store as cs
+        old_retain = cs.MAX_RETAINED_MESSAGES
+        cs.MAX_RETAINED_MESSAGES = 0
+        try:
+            trigger = chat_api.send_message(
+                {
+                    'space_id': sid,
+                    'channel_id': 'general',
+                    'body': 'trim-trigger',
+                    'client_nonce': 'f3' * 16,
+                }
+            )
+            self.assertTrue(trigger['success'], trigger)
+        finally:
+            cs.MAX_RETAINED_MESSAGES = old_retain
+        self.assertFalse(owner_pinned.exists())
+        self.assertTrue(owner_cache.is_file())
+
+        import shell.groupmesh.chat_blobs as cb
+        old_cache_bytes = cb.MAX_CACHE_BYTES
+        cb.MAX_CACHE_BYTES = 1
+        try:
+            removed = blobs.enforce_cache_lru(sid)
+            self.assertGreaterEqual(removed, 1)
+        finally:
+            cb.MAX_CACHE_BYTES = old_cache_bytes
+        self.assertFalse(owner_cache.exists())
+        rev_refetch = env['notifier'].revision
+        refetch = chat_api.fetch_chat_attachment(
+            {'space_id': sid, 'sha256': sha, 'peer_device_key': peer_key}
+        )
+        self.assertTrue(refetch['success'], refetch)
+        deadline = time.monotonic() + 8.0
+        final_status: Dict[str, Any] = {}
+        while time.monotonic() < deadline:
+            final_status = chat_api.get_chat_attachment_status({'space_id': sid, 'sha256': sha})
+            if final_status.get('state') in ('cached', 'failed'):
+                break
+            time.sleep(0.02)
+        self.assertEqual(final_status.get('state'), 'cached', final_status)
+        self.assertTrue(owner_cache.is_file())
+        self.assertGreaterEqual(env['notifier'].revision, rev_refetch)
+
+    def test_channel_crud_permissions_status_and_notifier_bumps(self) -> None:
+        env = self._env('owner7', '100.111.70.0/24')
+        sid = env['sid']
+        chat_api = env['chat_api']
+        space_api = env['space_api']
+        store = env['store']
+        notifier = env['notifier']
+        owner_agent = env['agent']
+
+        listed = chat_api.list_channels({'space_id': sid})
+        self.assertTrue(listed['success'], listed)
+        self.assertTrue(listed['can_manage'])
+        self.assertEqual(len(listed['channels']), 1)
+        general = listed['channels'][0]
+        self.assertEqual(general['channel_id'], 'general')
+        self.assertEqual(general['kind'], 'text')
+        self.assertFalse(general['archived'])
+        self.assertEqual(general['unread_count'], 0)
+
+        self.assertEqual(chat_api.list_channels({})['code'], 'bad_request')
+        self.assertEqual(
+            chat_api.list_channels({'space_id': '0' * 32})['code'], 'not_found'
+        )
+        self.assertEqual(
+            chat_api.create_channel({'space_id': sid, 'name': 'x', 'channel_id': 'general'})['code'],
+            'bad_request',
+        )
+        self.assertEqual(
+            chat_api.create_channel({'space_id': sid, 'name': 'x', 'channel_id': '../escape'})['code'],
+            'bad_request',
+        )
+        self.assertEqual(
+            chat_api.create_channel({'space_id': sid, 'name': ''})['code'],
+            'bad_request',
+        )
+        self.assertEqual(
+            chat_api.create_channel({'space_id': sid, 'name': 'x', 'topic': 't' * 201})['code'],
+            'bad_request',
+        )
+        rev_before_create = notifier.revision
+        created = chat_api.create_channel(
+            {'space_id': sid, 'name': '闲聊', 'topic': '话题', 'channel_id': 'chat-room'}
+        )
+        self.assertTrue(created['success'], created)
+        self.assertGreater(notifier.revision, rev_before_create)
+        channel = created['channel']
+        self.assertEqual(channel['channel_id'], 'chat-room')
+        self.assertEqual(channel['kind'], 'text')
+        self.assertEqual(channel['name'], '闲聊')
+        self.assertEqual(channel['topic'], '话题')
+        self.assertFalse(channel['archived'])
+        self.assertIn('roster_id', created)
+        self.assertEqual(created['version'], 2)
+        dup = chat_api.create_channel(
+            {'space_id': sid, 'name': 'again', 'channel_id': 'chat-room'}
+        )
+        self.assertEqual(dup['code'], 'bad_request')
+        generated = chat_api.create_channel({'space_id': sid, 'name': '自动标识'})
+        self.assertTrue(generated['success'], generated)
+        self.assertRegex(generated['channel']['channel_id'], r'^ch_[0-9a-f]{12}$')
+        stale_create = chat_api.create_channel(
+            {'space_id': sid, 'name': 'stale', 'base_head_id': 'f' * 64}
+        )
+        self.assertEqual(stale_create['code'], 'stale_head')
+
+        # 16 频道上限。
+        for idx in range(13):
+            res = chat_api.create_channel({'space_id': sid, 'name': f'频道{idx}'})
+            self.assertTrue(res['success'], res)
+        limit = chat_api.create_channel({'space_id': sid, 'name': '超过上限'})
+        self.assertEqual(limit['code'], 'channel_limit')
+
+        rev_before_update = notifier.revision
+        updated = chat_api.update_channel(
+            {'space_id': sid, 'channel_id': 'chat-room', 'name': '改名', 'topic': '新话题'}
+        )
+        self.assertTrue(updated['success'], updated)
+        self.assertGreater(notifier.revision, rev_before_update)
+        self.assertEqual(updated['channel']['name'], '改名')
+        archived = chat_api.update_channel(
+            {'space_id': sid, 'channel_id': 'chat-room', 'archived': True}
+        )
+        self.assertTrue(archived['success'], archived)
+        self.assertTrue(archived['channel']['archived'])
+        archived_send = chat_api.send_message(
+            {
+                'space_id': sid,
+                'channel_id': 'chat-room',
+                'body': 'should fail',
+                'client_nonce': 'aa' * 16,
+            }
+        )
+        self.assertEqual(archived_send['code'], 'channel_archived')
+        unarchive = chat_api.update_channel(
+            {'space_id': sid, 'channel_id': 'chat-room', 'archived': False}
+        )
+        self.assertTrue(unarchive['success'], unarchive)
+        unarchived_send = chat_api.send_message(
+            {
+                'space_id': sid,
+                'channel_id': 'chat-room',
+                'body': 'works again',
+                'client_nonce': 'ab' * 16,
+            }
+        )
+        self.assertTrue(unarchived_send['success'], unarchived_send)
+        self.assertEqual(
+            chat_api.update_channel(
+                {'space_id': sid, 'channel_id': 'general', 'archived': True}
+            )['code'],
+            'bad_request',
+        )
+        self.assertEqual(
+            chat_api.update_channel(
+                {'space_id': sid, 'channel_id': 'chat-room', 'kind': 'voice'}
+            )['code'],
+            'bad_request',
+        )
+        self.assertEqual(
+            chat_api.update_channel(
+                {'space_id': sid, 'channel_id': 'chat-room', 'archived': 'yes'}
+            )['code'],
+            'bad_request',
+        )
+        self.assertEqual(
+            chat_api.update_channel(
+                {'space_id': sid, 'channel_id': 'missing', 'name': 'x'}
+            )['code'],
+            'not_found',
+        )
+        self.assertEqual(
+            chat_api.update_channel(
+                {
+                    'space_id': sid,
+                    'channel_id': 'chat-room',
+                    'name': 'stale',
+                    'base_head_id': 'e' * 64,
+                }
+            )['code'],
+            'stale_head',
+        )
+        listed_after = chat_api.list_channels({'space_id': sid})
+        self.assertEqual(listed_after['channels'][0]['channel_id'], 'general')
+
+        # 非管理员成员无频道/网络权限；授权后读写可用。
+        member_agent = FakeAgent('member7')
+        store.approve_member_device(
+            sid, peer_cert=member_agent.device_cert, member_name='member7'
+        )
+        member_store = SpaceStore(self._tmp / 'member7-root', member_agent)
+        member_store.ingest_space_bundle(sid, store.export_space_bundle(sid))
+        member_env = _make_api(member_store, member_agent, self._tmp / 'downloads')
+        member_env['sid'] = sid
+        member_chat = member_env['chat_api']
+        member_space = member_env['space_api']
+        member_channels = member_chat.list_channels({'space_id': sid})
+        self.assertTrue(member_channels['success'], member_channels)
+        self.assertFalse(member_channels['can_manage'])
+        self.assertEqual(
+            member_chat.create_channel({'space_id': sid, 'name': 'no'})['code'],
+            'policy_permission_denied',
+        )
+        self.assertEqual(
+            member_chat.update_channel(
+                {'space_id': sid, 'channel_id': 'chat-room', 'name': 'no'}
+            )['code'],
+            'policy_permission_denied',
+        )
+        self.assertEqual(
+            member_space.update_space_meta(
+                {'space_id': sid, 'lan_discovery_enabled': True}
+            )['code'],
+            'policy_permission_denied',
+        )
+        owner_lan = space_api.update_space_meta(
+            {'space_id': sid, 'lan_discovery_enabled': True}
+        )
+        self.assertTrue(owner_lan['success'], owner_lan)
+        self.assertIn('roster_id', owner_lan)
+        self.assertEqual(space_api.get_status({'space_id': sid})['spaces'][0]['lan_discovery_enabled'], True)
+        bad_bool = space_api.update_space_meta(
+            {'space_id': sid, 'lan_discovery_enabled': 'yes'}
+        )
+        self.assertEqual(bad_bool['code'], 'bad_request')
+
+        owner_grant = env['store'].set_space_admins(
+            sid,
+            [
+                {'account_pub': owner_agent.account_pub, 'permissions': ['announcement']},
+                {
+                    'account_pub': member_agent.account_pub,
+                    'permissions': ['manage_channels', 'manage_network'],
+                },
+            ],
+        )
+        self.assertTrue(owner_grant['success'], owner_grant)
+        member_store.ingest_space_bundle(sid, store.export_space_bundle(sid))
+        granted_channels = member_chat.list_channels({'space_id': sid})
+        self.assertTrue(granted_channels['can_manage'])
+        member_created = member_chat.create_channel({'space_id': sid, 'name': '管理员频道'})
+        self.assertTrue(member_created['success'], member_created)
+        member_lan = member_space.update_space_meta(
+            {'space_id': sid, 'lan_discovery_enabled': False}
+        )
+        self.assertTrue(member_lan['success'], member_lan)
+        store.ingest_space_bundle(sid, member_store.export_space_bundle(sid))
+        self.assertEqual(space_api.get_status({'space_id': sid})['spaces'][0]['lan_discovery_enabled'], False)
+
+
+if __name__ == '__main__':
+    unittest.main()

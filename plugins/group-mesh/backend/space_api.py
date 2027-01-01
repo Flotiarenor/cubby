@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+from shell.groupmesh.agent_bridge import MeshError
+from shell.groupmesh.chat_store import get_chat_store
 from shell.groupmesh.coordinator import MeshCoordinator
 
 
@@ -13,14 +15,42 @@ class SpaceApi:
     def __init__(self, coord: MeshCoordinator, rules: Any) -> None:
         self._coord = coord
         self._rules = rules
+        self._chat = get_chat_store(coord)
+
+    def _decorate_summary(self, summary: Dict[str, Any], per_space: Dict[str, int]) -> None:
+        sid = str(summary.get('id') or '')
+        if not sid:
+            return
+        summary['unread_count'] = int(per_space.get(sid, 0))
+        summary['lan_discovery_enabled'] = bool(summary.get('lan_discovery_enabled'))
+        opted_in = getattr(self._coord, 'is_local_lan_opted_in', None)
+        summary['local_lan_opt_in'] = bool(opted_in(sid)) if callable(opted_in) else False
+        summary['lan_room_count'] = int(self._chat.space_summary_lan_room_count(sid))
+
+    def _decorate_spaces_response(self, res: Dict[str, Any]) -> Dict[str, Any]:
+        total, per_space = self._chat.unread_totals()
+        spaces = res.get('spaces')
+        if isinstance(spaces, list):
+            for item in spaces:
+                if isinstance(item, dict):
+                    self._decorate_summary(item, per_space)
+        active = res.get('space')
+        if isinstance(active, dict):
+            self._decorate_summary(active, per_space)
+        res['unread_total'] = int(total)
+        return res
 
     def get_status(self, opts: Any = None, space_id: str = '') -> Dict[str, Any]:
         o = self._rules.opts(opts)
         sid = str(o.get('space_id') or space_id or '').strip()
-        return self._rules.run(lambda: self._coord.get_status(space_id=sid))
+        return self._rules.run(
+            lambda: self._decorate_spaces_response(self._coord.get_status(space_id=sid))
+        )
 
     def list_spaces(self, _opts: Any = None) -> Dict[str, Any]:
-        return self._rules.run(self._coord.list_spaces)
+        return self._rules.run(
+            lambda: self._decorate_spaces_response(self._coord.list_spaces())
+        )
 
     def create_space(
         self,
@@ -186,7 +216,47 @@ class SpaceApi:
             ):
                 if k in o:
                     allowed[k] = o[k]
+            if 'lan_discovery_enabled' in allowed and not isinstance(allowed['lan_discovery_enabled'], bool):
+                raise MeshError('bad_request', 'lan_discovery_enabled 必须是布尔值')
             return self._coord.update_space_meta(sid, **allowed)
+
+        return self._rules.run(_act)
+
+    def list_channels(self, opts: Any = None) -> Dict[str, Any]:
+        o = self._rules.opts(opts)
+        return self._rules.run(
+            lambda: self._chat.list_channels(self._rules.require_space_id(o))
+        )
+
+    def create_channel(self, opts: Any = None) -> Dict[str, Any]:
+        o = self._rules.opts(opts)
+
+        def _act() -> Dict[str, Any]:
+            sid = self._rules.require_space_id(o)
+            return self._chat.create_channel(
+                sid,
+                name=o.get('name'),
+                topic=o.get('topic', ''),
+                channel_id=o.get('channel_id'),
+                base_head_id=o.get('base_head_id'),
+            )
+
+        return self._rules.run(_act)
+
+    def update_channel(self, opts: Any = None) -> Dict[str, Any]:
+        o = self._rules.opts(opts)
+
+        def _act() -> Dict[str, Any]:
+            sid = self._rules.require_space_id(o)
+            return self._chat.update_channel(
+                sid,
+                channel_id=o.get('channel_id'),
+                name=o.get('name') if 'name' in o else None,
+                topic=o.get('topic') if 'topic' in o else None,
+                archived=o.get('archived') if 'archived' in o else None,
+                base_head_id=o.get('base_head_id'),
+                kind=o.get('kind') if 'kind' in o else None,
+            )
 
         return self._rules.run(_act)
 
