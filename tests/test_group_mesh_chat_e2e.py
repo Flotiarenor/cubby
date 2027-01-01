@@ -67,7 +67,7 @@ def shell_injection() -> str:
         path = SHELL_PUBLIC / name
         if path.is_file():
             parts.append(f'<style>\n{path.read_text(encoding="utf-8")}\n</style>')
-    for js_name in ('icons.generated.js', 'toast.js', 'chrome-client.js'):
+    for js_name in ('icons.generated.js', 'toast.js', 'base.js', 'dialogs.js', 'lightbox.js', 'chrome-client.js'):
         path = SHELL_PUBLIC / js_name
         if path.is_file():
             parts.append(f'<script>\n{path.read_text(encoding="utf-8")}\n</script>')
@@ -241,10 +241,14 @@ def make_message(
 STUB_JS = r"""
 (function () {
   var T = window.__TEST;
+  var _origUrl = window.Bridge && typeof window.Bridge.originalUrl === 'function'
+    ? window.Bridge.originalUrl
+    : function (p) { return String(p || ''); };
   window.__CALLS = [];
   window.__CHROME_POSTS = [];
   window.__TEST = T;
   window.Bridge = {
+    originalUrl: _origUrl,
     call: function (method, args) {
       args = args || {};
       window.__CALLS.push({ method: method, args: JSON.parse(JSON.stringify(args)) });
@@ -988,12 +992,17 @@ class GroupMeshChatE2ETest(unittest.TestCase):
             ),
         )
 
-        # 切到同网段可见：显式警告 + 设置以 lan/不共享子网落盘
+        # 切到同网段可见：确认警告弹窗 + 设置以 lan/不共享子网落盘
         self.driver.execute_script(
             "var sel = document.querySelector('[data-lan-scope]');"
             "sel.value = 'lan';"
             "sel.dispatchEvent(new Event('change', {bubbles: true}));"
         )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var ok = document.querySelector('.modal.active [data-act=\"ok\"]');"
+            "if (ok) { ok.click(); return true; }"
+            "return false;"
+        )), '切换到同网段可见未弹出警告确认弹窗')
         self.assertTrue(wait_until(lambda: bool(self.driver.execute_script(
             "return (window.__TEST.localLanCalls || []).some(function (c) {"
             "  return c.announce_scope === 'lan' && c.lan_share_to_subnet === false;"
@@ -1013,6 +1022,11 @@ class GroupMeshChatE2ETest(unittest.TestCase):
             "c.checked = true;"
             "c.dispatchEvent(new Event('change', {bubbles: true}));"
         )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var ok = document.querySelector('.modal.active [data-act=\"ok\"]');"
+            "if (ok) { ok.click(); return true; }"
+            "return false;"
+        )), '开启同网段转发未弹出二次警告确认弹窗')
         self.assertTrue(wait_until(lambda: bool(self.driver.execute_script(
             "return (window.__TEST.localLanCalls || []).some(function (c) {"
             "  return c.announce_scope === 'lan' && c.lan_share_to_subnet === true;"
@@ -1065,8 +1079,9 @@ class GroupMeshChatE2ETest(unittest.TestCase):
         self.assertTrue(info['emojiHasSvg'])
         self.assertTrue(info['attachHasSvg'])
 
-        # 表情按钮打开弹层并在光标处插入 Emoji
+        # 表情按钮打开分类式 Emoji + 表情包双 Tab 弹层，并在光标处插入 Emoji + 写入最近使用
         self.driver.execute_script(
+            "try { localStorage.removeItem('gm_recent_emojis_v1'); } catch (e) {}"
             "var input = document.getElementById('chat-input');"
             "input.value = '你好世界';"
             "input.setSelectionRange(2, 2);"
@@ -1076,6 +1091,41 @@ class GroupMeshChatE2ETest(unittest.TestCase):
             "var p = document.getElementById('chat-emoji-popover');"
             "return Boolean(p && !p.hidden && p.querySelector('[data-chat-insert-emoji]'));"
         )), '点击表情按钮未打开插入表情弹层')
+        ep_info = self.driver.execute_script(
+            "var p = document.getElementById('chat-emoji-popover');"
+            "var tabs = Array.from(p.querySelectorAll('.gm-ep-tab')).map(function (t) { return t.textContent.trim(); });"
+            "var cats = p.querySelectorAll('.gm-ep-cat-btn').length;"
+            "var emojiCount = p.querySelectorAll('[data-chat-insert-emoji]').length;"
+            "return { tabs: tabs, cats: cats, emojiCount: emojiCount };"
+        )
+        self.assertEqual(ep_info['tabs'], ['Emoji', '表情包'], f'顶 Tab 应为 Emoji | 表情包：{ep_info}')
+        self.assertEqual(ep_info['cats'], 7, '应包含 7 大表情分类')
+        self.assertGreaterEqual(ep_info['emojiCount'], 200, f'常用 Emoji 应 >= 200 个：{ep_info}')
+
+        # 切换到「表情包」Tab 验证 Telegram 风格骨架与底部表情包组横轨
+        self.driver.execute_script(
+            "document.querySelector('#chat-emoji-popover [data-ep-tab=\"stickers\"]').click();"
+        )
+        sticker_info = self.driver.execute_script(
+            "var p = document.getElementById('chat-emoji-popover');"
+            "return {"
+            "  text: p.textContent,"
+            "  hasRail: Boolean(p.querySelector('.gm-ep-pack-rail')),"
+            "  slots: p.querySelectorAll('.gm-ep-pack-slot').length"
+            "};"
+        )
+        self.assertIn('表情包组支持导入本地图片/GIF 文件夹，即将接入', sticker_info['text'])
+        self.assertTrue(sticker_info['hasRail'])
+        self.assertGreater(sticker_info['slots'], 0)
+
+        # 切回 Emoji Tab，点选底部「符号与物品」分类并点击表情插入
+        self.driver.execute_script(
+            "document.querySelector('#chat-emoji-popover [data-ep-tab=\"emoji\"]').click();"
+            "document.querySelector('#chat-emoji-popover [data-ep-cat=\"symbols\"]').click();"
+        )
+        self.assertTrue(self.driver.execute_script(
+            "return document.querySelector('#chat-emoji-popover [data-ep-cat=\"symbols\"]').classList.contains('is-active');"
+        ))
         self.driver.execute_script(
             "document.querySelector('#chat-emoji-popover [data-chat-insert-emoji]').click();"
         )
@@ -1083,9 +1133,34 @@ class GroupMeshChatE2ETest(unittest.TestCase):
         self.assertTrue(val.startswith('你好') and val.endswith('世界') and len(val) > 4,
                         f'Emoji 未正确插入到光标处：{val!r}')
         self.assertTrue(self.driver.execute_script(
+            "var list = JSON.parse(localStorage.getItem('gm_recent_emojis_v1') || '[]');"
+            "return Array.isArray(list) && list.length === 1;"
+        ), '点击表情后未记入 localStorage 最近常用')
+        self.assertTrue(self.driver.execute_script(
             "return document.getElementById('chat-send-btn') ? false : "
             "document.getElementById('btn-chat-send').classList.contains('has-content');"
         ))
+
+        # 重开验证「最近使用」已包含刚才的表情；消息快捷回应默认停在 Emoji
+        self.driver.execute_script("document.getElementById('btn-chat-emoji').click();")
+        self.assertEqual(
+            self.driver.execute_script(
+                "return document.querySelectorAll('#chat-emoji-popover [data-ep-section=\"recent\"] [data-chat-insert-emoji]').length;"
+            ),
+            1,
+            '最近使用分类未展示刚用过的表情',
+        )
+        self.driver.execute_script("document.getElementById('btn-chat-emoji').click();")
+        self.driver.execute_script(
+            "var btn = document.querySelector('[data-chat-emoji-menu]'); if (btn) btn.click();"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var p = document.getElementById('chat-emoji-popover');"
+            "return Boolean(p && !p.hidden && p.querySelector('.gm-ep-tab.is-active').textContent.trim() === 'Emoji');"
+        )), '消息快捷回应打开时应默认停在 Emoji Tab')
+        self.driver.execute_script(
+            "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));"
+        )
 
         # + 按钮打开轻量分类菜单（图片或视频 / 文件与压缩包）
         self.driver.execute_script("document.getElementById('btn-chat-attach').click();")
@@ -1159,6 +1234,7 @@ class GroupMeshChatE2ETest(unittest.TestCase):
             'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
         )
         sha_t1 = '1' * 64
+        sha_t1_b = '6' * 64
         sha_t2_vid = '2' * 64
         sha_t2_big = '3' * 64
         sha_t3_zip = '4' * 64
@@ -1167,6 +1243,7 @@ class GroupMeshChatE2ETest(unittest.TestCase):
         data = self._base_data(sid)
         data['fetchBySha'] = {
             sha_t1: {'success': True, 'state': 'cached', 'bytes_done': 1024, 'total_bytes': 1024, 'url': tiny_png},
+            sha_t1_b: {'success': True, 'state': 'cached', 'bytes_done': 2048, 'total_bytes': 2048, 'url': tiny_png},
             sha_t2_vid: {
                 'success': True,
                 'state': 'cached',
@@ -1186,6 +1263,7 @@ class GroupMeshChatE2ETest(unittest.TestCase):
                 '三级展示测试',
                 attachments=[
                     {'kind': 'image', 'name': 'small.png', 'mime': 'image/png', 'size': 1024, 'sha256': sha_t1},
+                    {'kind': 'image', 'name': 'second.png', 'mime': 'image/png', 'size': 2048, 'sha256': sha_t1_b},
                     {
                         'kind': 'video',
                         'name': 'raid.mp4',
@@ -1247,29 +1325,120 @@ class GroupMeshChatE2ETest(unittest.TestCase):
         self.assertEqual(card_check['svgTier'], '3')
         self.assertEqual(card_check['svgImgCount'], 0, 'SVG 不得渲染为 <img>')
 
-        # 点击 Tier 1 图片打开灯箱，按 Esc 关闭
+        # 点击 Tier 1 图片打开壳共享 createLightbox（不出现旧 #chat-lightbox）
+        self.assertIsNone(
+            self.driver.execute_script("return document.getElementById('chat-lightbox');"),
+            'index.html 不应再包含旧版 #chat-lightbox 节点',
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "return Boolean(document.querySelector('[data-attachment-sha=\"" + sha_t1_b + "\"] img.gm-media-img'));"
+        )), '第二张 Tier 1 小图未自动拉取并渲染内联图')
         self.driver.execute_script(
             "document.querySelector('[data-chat-lightbox=\"" + sha_t1 + "\"]').click();"
         )
         self.assertTrue(wait_until(lambda: self.driver.execute_script(
-            "return !document.getElementById('chat-lightbox').hidden;"
-        )), '点击内联图片未打开灯箱查看器')
+            "var lb = document.querySelector('.lightbox.gm-chat-lightbox');"
+            "return Boolean(lb && lb.classList.contains('active'));"
+        )), '点击内联图片未打开共享 createLightbox')
+        lb_state = self.driver.execute_script(
+            "var lb = document.querySelector('.lightbox.gm-chat-lightbox');"
+            "var img = lb.querySelector('#lightbox-img');"
+            "return {"
+            "  src: img.getAttribute('src') || '',"
+            "  info: lb.querySelector('.lightbox-info').textContent,"
+            "  counter: lb.querySelector('.lightbox-counter').textContent.trim(),"
+            "  hasSave: Boolean(lb.querySelector('.gm-lightbox-save-btn[data-chat-save]'))"
+            "};"
+        )
+        self.assertTrue(lb_state['src'].startswith('data:image/png;base64,'), f'灯箱 src 不应被误包装为 /file：{lb_state}')
+        self.assertIn('small.png', lb_state['info'])
+        self.assertIn('1.0 KiB', lb_state['info'])
+        self.assertEqual(lb_state['counter'], '1 / 2')
+        self.assertTrue(lb_state['hasSave'])
+
+        # 滚轮缩放
+        self.driver.execute_script(
+            "var img = document.querySelector('.lightbox.gm-chat-lightbox #lightbox-img');"
+            "img.dispatchEvent(new WheelEvent('wheel', {deltaY: -100, bubbles: true, cancelable: true}));"
+        )
+        transform = self.driver.execute_script(
+            "return document.querySelector('.lightbox.gm-chat-lightbox #lightbox-img').style.transform;"
+        )
+        self.assertIn('scale(1.1)', transform, f'滚轮缩放未生效：{transform!r}')
+
+        # 右键翻看本频道第二张已缓存图片，左键翻回
+        self.driver.execute_script(
+            "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowRight', bubbles: true}));"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var lb = document.querySelector('.lightbox.gm-chat-lightbox');"
+            "return lb.querySelector('.lightbox-counter').textContent.trim() === '2 / 2'"
+            "  && lb.querySelector('.lightbox-info').textContent.indexOf('second.png') >= 0;"
+        )), 'ArrowRight 未翻到频道第二张图片或未更新底部 info')
+        # 在灯箱内点击保存原图
+        self.driver.execute_script(
+            "document.querySelector('.lightbox.gm-chat-lightbox .gm-lightbox-save-btn').click();"
+        )
+        self.assertTrue(wait_until(lambda: any(
+            c['args'].get('sha256') == sha_t1_b for c in self._calls('save_chat_attachment')
+        )), '灯箱内保存原图未调用 save_chat_attachment')
+        # Esc 关闭共享灯箱
         self.driver.execute_script(
             "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));"
         )
-        self.assertTrue(self.driver.execute_script(
-            "return document.getElementById('chat-lightbox').hidden;"
-        ), '按 Esc 未关闭灯箱查看器')
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var lb = document.querySelector('.lightbox.gm-chat-lightbox');"
+            "return Boolean(lb && !lb.classList.contains('active'));"
+        )), '按 Esc 未关闭共享灯箱')
 
-        # 点击 Tier 2 视频卡片触发手动下载并渲染原生 <video controls>
+        # 点击 Tier 2 视频卡片触发手动下载并渲染自绘磨砂玻璃播放器（无原生 controls 属性）
         self.driver.execute_script(
             "document.querySelector('[data-attachment-sha=\"" + sha_t2_vid + "\"] .gm-media-card').click();"
         )
         self.assertTrue(wait_until(lambda: self.driver.execute_script(
-            "return Boolean(document.querySelector('[data-attachment-sha=\"" + sha_t2_vid + "\"] video[controls]'));"
-        )), '点击视频卡片缓存完成后未渲染原生 <video controls>')
+            "return Boolean(document.querySelector('[data-attachment-sha=\"" + sha_t2_vid + "\"] .gm-vplayer video'));"
+        )), '点击视频卡片缓存完成后未渲染自绘视频播放器')
+        vp_check = self.driver.execute_script(
+            "var wrap = document.querySelector('[data-attachment-sha=\"" + sha_t2_vid + "\"] .gm-vplayer');"
+            "var v = wrap.querySelector('video');"
+            "return {"
+            "  hasNativeControls: v.hasAttribute('controls'),"
+            "  hasBar: Boolean(wrap.querySelector('.gm-vp-controls')),"
+            "  hasPlay: Boolean(wrap.querySelector('.gm-vp-play-btn svg use')),"
+            "  hasSeek: Boolean(wrap.querySelector('.gm-vp-seek .gm-vp-buffered')),"
+            "  hasTime: Boolean(wrap.querySelector('.gm-vp-time')),"
+            "  hasVol: Boolean(wrap.querySelector('.gm-vp-volume')),"
+            "  hasSpeed: Boolean(wrap.querySelector('.gm-vp-speed-btn')),"
+            "  hasFs: Boolean(wrap.querySelector('.gm-vp-fs-btn')),"
+            "  hasSave: Boolean(wrap.querySelector('.gm-vp-save-btn[data-chat-save]')),"
+            "  speeds: Array.from(wrap.querySelectorAll('[data-vp-speed]')).map(function (b) { return b.textContent.trim(); })"
+            "};"
+        )
+        self.assertFalse(vp_check['hasNativeControls'], '自绘视频播放器不得保留原生 controls 属性')
+        self.assertTrue(vp_check['hasBar'])
+        self.assertTrue(vp_check['hasPlay'])
+        self.assertTrue(vp_check['hasSeek'])
+        self.assertTrue(vp_check['hasTime'])
+        self.assertTrue(vp_check['hasVol'])
+        self.assertTrue(vp_check['hasSpeed'])
+        self.assertTrue(vp_check['hasFs'])
+        self.assertTrue(vp_check['hasSave'])
+        self.assertEqual(vp_check['speeds'], ['0.75x', '1x', '1.25x', '1.5x', '2x'])
 
-        # 点击 Tier 3 压缩包下载按钮 -> 完成后显示保存到本地
+        # 切换倍速至 1.5x
+        self.driver.execute_script(
+            "var wrap = document.querySelector('[data-attachment-sha=\"" + sha_t2_vid + "\"] .gm-vplayer');"
+            "wrap.querySelector('.gm-vp-speed-btn').click();"
+            "wrap.querySelector('[data-vp-speed=\"1.5\"]').click();"
+        )
+        rate_check = self.driver.execute_script(
+            "var wrap = document.querySelector('[data-attachment-sha=\"" + sha_t2_vid + "\"] .gm-vplayer');"
+            "return { rate: wrap.querySelector('video').playbackRate, label: wrap.querySelector('.gm-vp-speed-btn').textContent.trim() };"
+        )
+        self.assertEqual(rate_check['rate'], 1.5)
+        self.assertEqual(rate_check['label'], '1.5x')
+
+        # Tier 3 压缩包下载按钮 -> 完成后显示保存到本地
         self.driver.execute_script(
             "document.querySelector('[data-attachment-sha=\"" + sha_t3_zip + "\"] [data-chat-fetch]').click();"
         )

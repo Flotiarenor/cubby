@@ -273,29 +273,6 @@
       </button>
     </div>
 
-    <!-- 内置全屏大图查看器（支持 Esc / 点击遮罩关闭与保存原图） -->
-    <div id="chat-lightbox" class="gm-lightbox" role="dialog" aria-modal="true" aria-label="图片预览" hidden>
-      <div class="gm-lightbox-backdrop" data-lightbox-close="true"></div>
-      <div class="gm-lightbox-toolbar">
-        <div class="gm-lightbox-meta">
-          <span id="chat-lightbox-name" class="gm-lightbox-name"></span>
-          <span id="chat-lightbox-size" class="gm-lightbox-size"></span>
-        </div>
-        <div class="gm-lightbox-actions">
-          <button type="button" class="gm-lightbox-btn" id="btn-chat-lightbox-save" title="保存到本地" aria-label="保存到本地">
-            <svg class="obx-icon" aria-hidden="true"><use href="#download"></use></svg>
-            <span>保存原图</span>
-          </button>
-          <button type="button" class="gm-lightbox-btn gm-lightbox-close" id="btn-chat-lightbox-close" title="关闭 (Esc)" aria-label="关闭">
-            <svg class="obx-icon" aria-hidden="true"><use href="#x"></use></svg>
-          </button>
-        </div>
-      </div>
-      <div class="gm-lightbox-stage" data-lightbox-close="true">
-        <img id="chat-lightbox-img" class="gm-lightbox-img" src="" alt="">
-      </div>
-    </div>
-
     <!-- 弹窗 1：创建或加入空间（由左侧空间图标轨底部 + 按钮触发） -->
     <div id="space-hub-modal" class="modal">
       <div class="modal-box gm-modal-box obx-anim-scale">

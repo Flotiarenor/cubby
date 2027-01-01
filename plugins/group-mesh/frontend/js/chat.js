@@ -42,27 +42,102 @@
   var THUMB_MAX_DIM = 320;
   var THUMB_MAX_BYTES = 24 * 1024;
   var VIDEO_META_TIMEOUT_MS = 6000;
+  var VIDEO_SPEEDS = [0.75, 1, 1.25, 1.5, 2];
+  var VIDEO_CONTROLS_HIDE_MS = 2500;
+  var RECENT_EMOJIS_KEY = 'gm_recent_emojis_v1';
+  var MAX_RECENT_EMOJIS = 24;
   var MAX_ATTACHMENTS = 4;
   var MAX_BODY_CHARS = 4000;
   var MAX_BODY_BYTES = 16384;
   var DEFAULT_CHUNK_SIZE = 262144;
   var GROUP_WINDOW_SECONDS = 300;
-  var QUICK_REACTIONS = [
+  function cpsToEmojis(list) {
+    return list.map(function (cps) { return String.fromCodePoint.apply(null, cps); });
+  }
+  var QUICK_REACTIONS = cpsToEmojis([
     [0x1F44D], [0x2764, 0xFE0F], [0x1F602], [0x1F525], [0x1F440]
-  ].map(function (cps) { return String.fromCodePoint.apply(null, cps); });
-  var EMOJI_PALETTE = [
-    [0x1F44D], [0x2764, 0xFE0F], [0x1F602], [0x1F525], [0x1F440], [0x1F389],
-    [0x1F44F], [0x1F62E], [0x1F622], [0x1F914], [0x1F4AF], [0x2705],
-    [0x2728], [0x1F64F], [0x1F923], [0x1F973], [0x1F60E], [0x1F91D],
-    [0x1F64C], [0x1F480], [0x1FAE1], [0x1F3AE], [0x26A1], [0x1F319]
-  ].map(function (cps) { return String.fromCodePoint.apply(null, cps); });
+  ]);
+  var EMOJI_CATEGORIES = [
+    { id: 'recent', label: '最近使用', icon: 'clock', emojis: [] },
+    {
+      id: 'smileys', label: '笑脸与表情', icon: 'smile',
+      emojis: cpsToEmojis([
+        [0x1F600], [0x1F603], [0x1F604], [0x1F601], [0x1F606], [0x1F605], [0x1F923], [0x1F602],
+        [0x1F642], [0x1F643], [0x1F609], [0x1F60A], [0x1F607], [0x1F970], [0x1F60D], [0x1F929],
+        [0x1F618], [0x1F617], [0x1F61A], [0x1F60B], [0x1F61B], [0x1F61C], [0x1F92A], [0x1F61D],
+        [0x1F911], [0x1F917], [0x1F92D], [0x1F92B], [0x1F914], [0x1F910], [0x1F928], [0x1F610],
+        [0x1F611], [0x1F636], [0x1F60F], [0x1F612], [0x1F644], [0x1F62C], [0x1F60C], [0x1F614],
+        [0x1F62A], [0x1F924], [0x1F634], [0x1F637], [0x1F912], [0x1F975], [0x1F976], [0x1F635],
+        [0x1F92F], [0x1F973], [0x1F60E], [0x1F913], [0x1F615], [0x1F62E], [0x1F632], [0x1F633],
+        [0x1F97A], [0x1F622], [0x1F62D], [0x1F621]
+      ])
+    },
+    {
+      id: 'people', label: '手势与人物', icon: 'user',
+      emojis: cpsToEmojis([
+        [0x1F44D], [0x1F44E], [0x1F44F], [0x1F64C], [0x1F450], [0x1F932], [0x1F91D], [0x1F64F],
+        [0x270C, 0xFE0F], [0x1F91E], [0x1F91F], [0x1F918], [0x1F44C], [0x1F90F], [0x1F448], [0x1F449],
+        [0x1F446], [0x1F447], [0x261D, 0xFE0F], [0x270B], [0x1F44B], [0x1F919], [0x1F4AA], [0x1F440],
+        [0x1F441, 0xFE0F], [0x1F442], [0x1F443], [0x1F444], [0x1F48B], [0x1F47B], [0x1F480], [0x1F47D],
+        [0x1F916], [0x1F4A9], [0x1FAE1], [0x1F921], [0x1F648], [0x1F649], [0x1F64A], [0x1F64B]
+      ])
+    },
+    {
+      id: 'nature', label: '动物与自然', icon: 'sun',
+      emojis: cpsToEmojis([
+        [0x1F436], [0x1F431], [0x1F42D], [0x1F439], [0x1F430], [0x1F98A], [0x1F43B], [0x1F43C],
+        [0x1F428], [0x1F42F], [0x1F981], [0x1F42E], [0x1F437], [0x1F438], [0x1F435], [0x1F427],
+        [0x1F424], [0x1F986], [0x1F989], [0x1F98B], [0x1F422], [0x1F419], [0x1F42C], [0x1F433],
+        [0x1F338], [0x1F339], [0x1F33B], [0x1F337], [0x1F340], [0x1F33F], [0x1F341], [0x1F334],
+        [0x2600, 0xFE0F], [0x1F319], [0x1F308], [0x2744, 0xFE0F]
+      ])
+    },
+    {
+      id: 'food', label: '食物与饮品', icon: 'star',
+      emojis: cpsToEmojis([
+        [0x1F34E], [0x1F34A], [0x1F34B], [0x1F34C], [0x1F349], [0x1F347], [0x1F353], [0x1F351],
+        [0x1F352], [0x1F96D], [0x1F34D], [0x1F951], [0x1F35E], [0x1F950], [0x1F355], [0x1F354],
+        [0x1F35F], [0x1F32D], [0x1F35C], [0x1F35B], [0x1F363], [0x1F371], [0x1F35A], [0x1F95F],
+        [0x1F366], [0x1F370], [0x1F382], [0x1F369], [0x1F36A], [0x2615], [0x1F375], [0x1F9CB]
+      ])
+    },
+    {
+      id: 'activities', label: '游戏与活动', icon: 'rocket',
+      emojis: cpsToEmojis([
+        [0x1F3AE], [0x1F579, 0xFE0F], [0x1F3B2], [0x1F9E9], [0x265F, 0xFE0F], [0x1F3AF], [0x1F3C6], [0x1F947],
+        [0x1F948], [0x1F949], [0x26BD], [0x1F3C0], [0x1F3C8], [0x26BE], [0x1F3BE], [0x1F3D0],
+        [0x1F3D3], [0x1F3B8], [0x1F3B9], [0x1F3A7], [0x1F3A4], [0x1F3B5], [0x1F3AC], [0x1F3A8],
+        [0x1F389], [0x1F38A], [0x1F388], [0x1F381], [0x1F380], [0x1F680], [0x2708, 0xFE0F], [0x1F3D5, 0xFE0F]
+      ])
+    },
+    {
+      id: 'symbols', label: '符号与物品', icon: 'heart',
+      emojis: cpsToEmojis([
+        [0x2764, 0xFE0F], [0x1F9E1], [0x1F49B], [0x1F49A], [0x1F499], [0x1F49C], [0x1F90D], [0x1F5A4],
+        [0x1F494], [0x1F495], [0x1F496], [0x1F525], [0x2728], [0x2B50], [0x1F31F], [0x26A1],
+        [0x1F4AF], [0x1F4A5], [0x1F4AB], [0x1F4A4], [0x1F4A1], [0x1F4CC], [0x1F514], [0x1F4AC],
+        [0x1F4AD], [0x2705], [0x274C], [0x26A0, 0xFE0F], [0x2753], [0x2757], [0x1F4BB], [0x1F4F1],
+        [0x1F4F7], [0x1F512], [0x1F511], [0x1F4DA], [0x1F4DD], [0x1F4CE], [0x1F4E6], [0x1F6E0, 0xFE0F]
+      ])
+    }
+  ];
 
   var deps = null;
   var bound = false;
   var emojiPopoverMsgId = '';
   var emojiPopoverMode = 'react';
+  var emojiPopoverTab = 'emoji';
+  var emojiActiveCat = 'smileys';
+  var emojiScrollLockUntil = 0;
+  var stickerPacks = [];
   var dragCounter = 0;
   var lightboxSha = '';
+  var sharedLightbox = null;
+  var sharedLightboxOverlay = null;
+  var sharedLightboxItems = [];
+  var sharedLightboxSaveBtn = null;
+  var origBridgeOriginalUrl = null;
+  var fallbackLightboxEl = null;
   var state = {
     spaceId: '',
     channels: [],
@@ -121,6 +196,9 @@
   function iconSvg(name, extraClass) {
     var clean = String(name || '').replace(/^icon:/, '');
     if (!clean) { return ''; }
+    if (typeof window !== 'undefined' && window.Icons && typeof window.Icons.html === 'function') {
+      return window.Icons.html('icon:' + clean, extraClass || '');
+    }
     var cls = extraClass ? ('obx-icon ' + escapeHtml(extraClass)) : 'obx-icon';
     return '<svg class="' + cls + '" aria-hidden="true"><use href="#' + escapeHtml(clean) + '"></use></svg>';
   }
@@ -425,6 +503,97 @@
     return pad2(mins) + ':' + pad2(secs);
   }
 
+  function formatTimeSec(sec) {
+    var value = Number(sec);
+    if (!isFinite(value) || value < 0) { return '00:00'; }
+    var totalSec = Math.floor(value);
+    var hours = Math.floor(totalSec / 3600);
+    var mins = Math.floor((totalSec % 3600) / 60);
+    var secs = totalSec % 60;
+    if (hours > 0) {
+      return hours + ':' + pad2(mins) + ':' + pad2(secs);
+    }
+    return pad2(mins) + ':' + pad2(secs);
+  }
+
+  function renderVideoPlayerHtml(videoUrl, thumbUrl, name, sha, durationText) {
+    var totalLabel = durationText || '00:00';
+    var speedItems = VIDEO_SPEEDS.map(function (spd) {
+      var label = spd + 'x';
+      var activeCls = spd === 1 ? ' is-active' : '';
+      return '<button type="button" class="gm-vp-speed-opt' + activeCls + '"' +
+        ' data-vp-speed="' + escapeHtml(String(spd)) + '" role="menuitemradio"' +
+        ' aria-checked="' + (spd === 1 ? 'true' : 'false') + '">' + escapeHtml(label) + '</button>';
+    }).join('');
+    return (
+      '<div class="gm-media-video-wrap gm-vplayer" data-vp-sha="' + escapeHtml(sha) + '"' +
+        ' aria-label="视频播放器：' + escapeHtml(name) + '">' +
+        '<video class="gm-chat-video gm-vplayer-video" playsinline preload="metadata"' +
+          ' src="' + escapeHtml(videoUrl) + '"' +
+          (thumbUrl ? (' poster="' + escapeHtml(thumbUrl) + '"') : '') + '></video>' +
+        (sha
+          ? '<div class="gm-vp-top-actions">' +
+              '<button type="button" class="gm-vp-save-btn" data-chat-save="' + escapeHtml(sha) + '"' +
+                ' title="保存到本地" aria-label="保存到本地">' +
+                iconSvg('download') + '<span>保存</span>' +
+              '</button>' +
+            '</div>'
+          : '') +
+        '<button type="button" class="gm-vp-center-btn" data-vp-action="toggle"' +
+          ' title="播放" aria-label="播放">' +
+          '<span class="gm-vp-center-play">' + iconSvg('play', 'gm-media-play-glyph') + '</span>' +
+          '<span class="gm-vp-center-replay">' + iconSvg('rotate-cw') + '</span>' +
+        '</button>' +
+        '<div class="gm-vp-controls">' +
+          '<div class="gm-vp-seek" role="slider" tabindex="0" aria-label="播放进度"' +
+            ' aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">' +
+            '<div class="gm-vp-seek-track">' +
+              '<div class="gm-vp-buffered" style="width:0%"></div>' +
+              '<div class="gm-vp-played" style="width:0%"></div>' +
+            '</div>' +
+            '<div class="gm-vp-seek-thumb" style="left:0%"></div>' +
+          '</div>' +
+          '<div class="gm-vp-bar-row">' +
+            '<div class="gm-vp-left">' +
+              '<button type="button" class="gm-vp-btn gm-vp-play-btn" data-vp-action="toggle"' +
+                ' title="播放" aria-label="播放">' +
+                '<span class="gm-vp-ic-play">' + iconSvg('play') + '</span>' +
+                '<span class="gm-vp-ic-pause">' + iconSvg('pause') + '</span>' +
+                '<span class="gm-vp-ic-replay">' + iconSvg('rotate-cw') + '</span>' +
+              '</button>' +
+              '<span class="gm-vp-time">' +
+                '<span class="gm-vp-cur">00:00</span>' +
+                '<span class="gm-vp-sep">/</span>' +
+                '<span class="gm-vp-dur">' + escapeHtml(totalLabel) + '</span>' +
+              '</span>' +
+            '</div>' +
+            '<div class="gm-vp-right">' +
+              '<div class="gm-vp-vol-wrap">' +
+                '<button type="button" class="gm-vp-btn gm-vp-mute-btn" data-vp-action="mute"' +
+                  ' title="静音" aria-label="静音">' +
+                  '<span class="gm-vp-ic-vol-high">' + iconSvg('volume-2') + '</span>' +
+                  '<span class="gm-vp-ic-vol-low">' + iconSvg('volume-1') + '</span>' +
+                  '<span class="gm-vp-ic-vol-mute">' + iconSvg('volume-x') + '</span>' +
+                '</button>' +
+                '<input type="range" class="gm-vp-volume" min="0" max="1" step="0.05" value="1"' +
+                  ' style="--range-val:100%" aria-label="音量">' +
+              '</div>' +
+              '<div class="gm-vp-speed-wrap">' +
+                '<button type="button" class="gm-vp-btn gm-vp-speed-btn" data-vp-action="speed-menu"' +
+                  ' title="播放倍速" aria-label="播放倍速" aria-haspopup="menu" aria-expanded="false">1x</button>' +
+                '<div class="gm-vp-speed-menu" role="menu" aria-label="倍速选择" hidden>' +
+                  speedItems +
+                '</div>' +
+              '</div>' +
+              '<button type="button" class="gm-vp-btn gm-vp-fs-btn" data-vp-action="fullscreen"' +
+                ' title="全屏" aria-label="全屏">' + iconSvg('maximize-2') + '</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
   function classifyAttachment(att) {
     var mime = String(att && att.mime ? att.mime : '').toLowerCase().split(';')[0].trim();
     var name = String(att && att.name ? att.name : '');
@@ -575,11 +744,7 @@
           if (videoUrl) {
             return (
               '<div class="gm-media-tier2 is-cached" data-attachment-sha="' + escapeHtml(sha) + '" data-tier="2">' +
-                '<div class="gm-media-video-wrap">' +
-                  '<video class="gm-chat-video" controls playsinline preload="metadata"' +
-                    ' src="' + escapeHtml(videoUrl) + '"' +
-                    (thumbUrl ? (' poster="' + escapeHtml(thumbUrl) + '"') : '') + '></video>' +
-                '</div>' +
+                renderVideoPlayerHtml(videoUrl, thumbUrl, name, sha, durationText) +
                 '<div class="gm-media-caption">' +
                   '<span class="gm-media-caption-name">' + escapeHtml(name) + '</span>' +
                   '<span class="gm-hint-inline">' +
@@ -1134,7 +1299,319 @@
     });
     parts.push('</div>');
     box.innerHTML = parts.join('');
+    initVideoPlayers(box);
     scheduleMediaTasks();
+  }
+
+  function initVideoPlayers(root) {
+    if (!root || typeof root.querySelectorAll !== 'function') { return; }
+    var players = root.querySelectorAll('.gm-vplayer');
+    Array.prototype.forEach.call(players, function (player) {
+      if (player.getAttribute('data-vp-bound') === '1') { return; }
+      player.setAttribute('data-vp-bound', '1');
+      var video = player.querySelector('.gm-vplayer-video');
+      if (!video) { return; }
+      var seekEl = player.querySelector('.gm-vp-seek');
+      var bufferedEl = player.querySelector('.gm-vp-buffered');
+      var playedEl = player.querySelector('.gm-vp-played');
+      var thumbEl = player.querySelector('.gm-vp-seek-thumb');
+      var curEl = player.querySelector('.gm-vp-cur');
+      var durEl = player.querySelector('.gm-vp-dur');
+      var volEl = player.querySelector('.gm-vp-volume');
+      var speedBtn = player.querySelector('.gm-vp-speed-btn');
+      var speedMenu = player.querySelector('.gm-vp-speed-menu');
+      var playBtn = player.querySelector('.gm-vp-play-btn');
+      var centerBtn = player.querySelector('.gm-vp-center-btn');
+      var hideTimer = null;
+      var clickTimer = null;
+      var seeking = false;
+
+      function clearHideTimer() {
+        if (hideTimer) {
+          clearTimeout(hideTimer);
+          hideTimer = null;
+        }
+      }
+
+      function revealControls() {
+        player.classList.remove('is-controls-hidden');
+        clearHideTimer();
+        if (!video.paused && !video.ended && (!speedMenu || speedMenu.hidden)) {
+          hideTimer = setTimeout(function () {
+            if (!player.isConnected) { return; }
+            if (!video.paused && !video.ended && !seeking && (!speedMenu || speedMenu.hidden)) {
+              player.classList.add('is-controls-hidden');
+            }
+          }, VIDEO_CONTROLS_HIDE_MS);
+        }
+      }
+
+      function closeSpeedMenu() {
+        if (speedMenu) { speedMenu.hidden = true; }
+        if (speedBtn) { speedBtn.setAttribute('aria-expanded', 'false'); }
+      }
+
+      function syncPlayState() {
+        var ended = Boolean(video.ended);
+        var playing = !video.paused && !ended;
+        player.classList.toggle('is-playing', playing);
+        player.classList.toggle('is-ended', ended);
+        var label = ended ? '重播' : (playing ? '暂停' : '播放');
+        if (playBtn) {
+          playBtn.title = label;
+          playBtn.setAttribute('aria-label', label);
+        }
+        if (centerBtn) {
+          centerBtn.title = label;
+          centerBtn.setAttribute('aria-label', label);
+        }
+        if (playing) {
+          revealControls();
+        } else {
+          clearHideTimer();
+          player.classList.remove('is-controls-hidden');
+        }
+      }
+
+      function syncVolumeState() {
+        var muted = Boolean(video.muted || video.volume <= 0);
+        var low = !muted && video.volume < 0.5;
+        player.classList.toggle('is-muted', muted);
+        player.classList.toggle('is-vol-low', low);
+        var pct = muted ? 0 : Math.round(Math.max(0, Math.min(1, Number(video.volume))) * 100);
+        if (volEl) {
+          volEl.value = muted ? '0' : String(video.volume);
+          volEl.style.setProperty('--range-val', pct + '%');
+        }
+      }
+
+      function syncTimeState() {
+        var dur = Number(video.duration);
+        var cur = Number(video.currentTime || 0);
+        if (curEl) { curEl.textContent = formatTimeSec(cur); }
+        if (isFinite(dur) && dur > 0) {
+          if (durEl) { durEl.textContent = formatTimeSec(dur); }
+          var pct = Math.max(0, Math.min(100, (cur / dur) * 100));
+          if (playedEl) { playedEl.style.width = pct + '%'; }
+          if (thumbEl) { thumbEl.style.left = pct + '%'; }
+          if (seekEl) {
+            seekEl.setAttribute('aria-valuemax', String(Math.round(dur)));
+            seekEl.setAttribute('aria-valuenow', String(Math.round(cur)));
+          }
+        }
+      }
+
+      function syncBuffered() {
+        var dur = Number(video.duration);
+        if (!bufferedEl || !isFinite(dur) || dur <= 0 || !video.buffered || !video.buffered.length) {
+          return;
+        }
+        var end = video.buffered.end(video.buffered.length - 1);
+        var pct = Math.max(0, Math.min(100, (end / dur) * 100));
+        bufferedEl.style.width = pct + '%';
+      }
+
+      function syncRateState() {
+        var rate = Number(video.playbackRate || 1);
+        if (speedBtn) { speedBtn.textContent = rate + 'x'; }
+        if (speedMenu) {
+          Array.prototype.forEach.call(speedMenu.querySelectorAll('[data-vp-speed]'), function (opt) {
+            var active = Math.abs(Number(opt.getAttribute('data-vp-speed')) - rate) < 0.01;
+            opt.classList.toggle('is-active', active);
+            opt.setAttribute('aria-checked', active ? 'true' : 'false');
+          });
+        }
+      }
+
+      function togglePlay() {
+        if (video.ended) {
+          try { video.currentTime = 0; } catch (_e) { /* 忽略 seek 失败 */ }
+        }
+        if (video.paused || video.ended) {
+          var p = video.play();
+          if (p && typeof p.catch === 'function') { p.catch(function () {}); }
+        } else {
+          video.pause();
+        }
+        syncPlayState();
+      }
+
+      function toggleFullscreen() {
+        var fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+        if (fsEl === player) {
+          var exit = document.exitFullscreen || document.webkitExitFullscreen;
+          if (typeof exit === 'function') { exit.call(document); }
+        } else {
+          var req = player.requestFullscreen || player.webkitRequestFullscreen || video.requestFullscreen;
+          if (typeof req === 'function') {
+            try { req.call(req === video.requestFullscreen ? video : player); } catch (_e) { /* 忽略不支持全屏 */ }
+          }
+        }
+      }
+
+      function seekFromClientX(clientX) {
+        if (!seekEl || !isFinite(video.duration) || video.duration <= 0) { return; }
+        var rect = seekEl.getBoundingClientRect();
+        if (!rect.width) { return; }
+        var ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+        video.currentTime = ratio * video.duration;
+        syncTimeState();
+      }
+
+      video.addEventListener('loadedmetadata', function () { syncTimeState(); syncBuffered(); });
+      video.addEventListener('durationchange', syncTimeState);
+      video.addEventListener('timeupdate', syncTimeState);
+      video.addEventListener('progress', syncBuffered);
+      video.addEventListener('play', syncPlayState);
+      video.addEventListener('pause', syncPlayState);
+      video.addEventListener('ended', syncPlayState);
+      video.addEventListener('volumechange', syncVolumeState);
+      video.addEventListener('ratechange', syncRateState);
+
+      video.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        closeSpeedMenu();
+        if (clickTimer) {
+          clearTimeout(clickTimer);
+          clickTimer = null;
+          return;
+        }
+        clickTimer = setTimeout(function () {
+          clickTimer = null;
+          togglePlay();
+        }, 200);
+      });
+      video.addEventListener('dblclick', function (ev) {
+        ev.stopPropagation();
+        if (clickTimer) {
+          clearTimeout(clickTimer);
+          clickTimer = null;
+        }
+        toggleFullscreen();
+      });
+
+      player.addEventListener('mouseenter', revealControls);
+      player.addEventListener('mousemove', revealControls);
+      player.addEventListener('mouseleave', function () {
+        closeSpeedMenu();
+        if (!video.paused && !video.ended && !seeking) {
+          clearHideTimer();
+          player.classList.add('is-controls-hidden');
+        }
+      });
+      player.addEventListener('fullscreenchange', function () {
+        player.classList.toggle('is-fullscreen', document.fullscreenElement === player);
+        revealControls();
+      });
+
+      player.addEventListener('click', function (ev) {
+        var target = ev.target;
+        if (!target || typeof target.closest !== 'function') { return; }
+        var speedOpt = target.closest('[data-vp-speed]');
+        if (speedOpt) {
+          ev.stopPropagation();
+          var nextRate = Number(speedOpt.getAttribute('data-vp-speed'));
+          if (isFinite(nextRate) && nextRate > 0) {
+            video.playbackRate = nextRate;
+            syncRateState();
+          }
+          closeSpeedMenu();
+          revealControls();
+          return;
+        }
+        var actBtn = target.closest('[data-vp-action]');
+        if (!actBtn) { return; }
+        ev.stopPropagation();
+        var action = actBtn.getAttribute('data-vp-action');
+        if (action === 'toggle') {
+          closeSpeedMenu();
+          togglePlay();
+        } else if (action === 'mute') {
+          if (video.muted || video.volume <= 0) {
+            video.muted = false;
+            if (video.volume <= 0) { video.volume = 1; }
+          } else {
+            video.muted = true;
+          }
+          syncVolumeState();
+          revealControls();
+        } else if (action === 'speed-menu') {
+          if (speedMenu) {
+            var willOpen = speedMenu.hidden;
+            speedMenu.hidden = !willOpen;
+            speedBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+            revealControls();
+          }
+        } else if (action === 'fullscreen') {
+          closeSpeedMenu();
+          toggleFullscreen();
+        }
+      });
+
+      if (volEl) {
+        volEl.addEventListener('input', function (ev) {
+          ev.stopPropagation();
+          var v = Number(volEl.value);
+          video.volume = isFinite(v) ? Math.max(0, Math.min(1, v)) : 1;
+          video.muted = video.volume <= 0;
+          syncVolumeState();
+          revealControls();
+        });
+        volEl.addEventListener('click', function (ev) { ev.stopPropagation(); });
+      }
+
+      if (seekEl) {
+        seekEl.addEventListener('pointerdown', function (ev) {
+          ev.stopPropagation();
+          seeking = true;
+          if (typeof seekEl.setPointerCapture === 'function') {
+            try { seekEl.setPointerCapture(ev.pointerId); } catch (_e) { /* 忽略捕获失败 */ }
+          }
+          seekFromClientX(ev.clientX);
+          revealControls();
+        });
+        seekEl.addEventListener('pointermove', function (ev) {
+          if (!seeking) { return; }
+          seekFromClientX(ev.clientX);
+        });
+        seekEl.addEventListener('pointerup', function (ev) {
+          if (!seeking) { return; }
+          seeking = false;
+          seekFromClientX(ev.clientX);
+          revealControls();
+        });
+        seekEl.addEventListener('pointercancel', function () {
+          seeking = false;
+          revealControls();
+        });
+        seekEl.addEventListener('keydown', function (ev) {
+          if (!isFinite(video.duration) || video.duration <= 0) { return; }
+          if (ev.key === 'ArrowLeft') {
+            ev.preventDefault();
+            video.currentTime = Math.max(0, video.currentTime - 5);
+            syncTimeState();
+          } else if (ev.key === 'ArrowRight') {
+            ev.preventDefault();
+            video.currentTime = Math.min(video.duration, video.currentTime + 5);
+            syncTimeState();
+          }
+        });
+        seekEl.addEventListener('click', function (ev) { ev.stopPropagation(); });
+      }
+
+      var saveBtn = player.querySelector('.gm-vp-save-btn');
+      if (saveBtn) {
+        saveBtn.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          var sha = saveBtn.getAttribute('data-chat-save') || '';
+          if (sha) { saveAttachment(sha); }
+        });
+      }
+
+      syncVolumeState();
+      syncRateState();
+      syncPlayState();
+    });
   }
 
   function scrollToBottom() {
@@ -1892,6 +2369,33 @@
     }, 1800);
   }
 
+  function readRecentEmojis() {
+    try {
+      if (typeof window === 'undefined' || !window.localStorage) { return []; }
+      var raw = window.localStorage.getItem(RECENT_EMOJIS_KEY);
+      if (!raw) { return []; }
+      var parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) { return []; }
+      return parsed.filter(function (item) {
+        return typeof item === 'string' && item.length > 0;
+      }).slice(0, MAX_RECENT_EMOJIS);
+    } catch (_e) {
+      return [];
+    }
+  }
+
+  function recordRecentEmoji(emoji) {
+    if (!emoji) { return; }
+    try {
+      if (typeof window === 'undefined' || !window.localStorage) { return; }
+      var list = readRecentEmojis().filter(function (item) { return item !== emoji; });
+      list.unshift(emoji);
+      window.localStorage.setItem(RECENT_EMOJIS_KEY, JSON.stringify(list.slice(0, MAX_RECENT_EMOJIS)));
+    } catch (_e) {
+      /* 忽略 localStorage 不可用或配额限制 */
+    }
+  }
+
   function hideEmojiPopover() {
     emojiPopoverMsgId = '';
     emojiPopoverMode = 'react';
@@ -1904,8 +2408,8 @@
   function positionPopoverNear(pop, anchorEl, estWidth, estHeight) {
     if (!pop || !anchorEl || typeof anchorEl.getBoundingClientRect !== 'function') { return; }
     var rect = anchorEl.getBoundingClientRect();
-    var pw = pop.offsetWidth || estWidth || 248;
-    var ph = pop.offsetHeight || estHeight || 168;
+    var pw = pop.offsetWidth || estWidth || 348;
+    var ph = pop.offsetHeight || estHeight || 372;
     var left = Math.min(window.innerWidth - pw - 12, Math.max(12, rect.right - pw));
     var top = rect.bottom + 6;
     if (top + ph > window.innerHeight - 12) {
@@ -1913,6 +2417,174 @@
     }
     pop.style.left = Math.round(left) + 'px';
     pop.style.top = Math.round(top) + 'px';
+  }
+
+  function renderEmojiTabContent(pop) {
+    var recent = readRecentEmojis();
+    var isInsert = emojiPopoverMode === 'insert';
+    var sectionsHtml = EMOJI_CATEGORIES.map(function (cat) {
+      var list = cat.id === 'recent' ? recent : cat.emojis;
+      if (cat.id === 'recent' && !list.length) {
+        return (
+          '<section class="gm-ep-section" data-ep-section="recent">' +
+            '<div class="gm-ep-section-title">' + escapeHtml(cat.label) + '</div>' +
+            '<div class="gm-ep-empty-hint">点击常用表情后会自动记入这里</div>' +
+          '</section>'
+        );
+      }
+      var btns = list.map(function (emoji) {
+        if (isInsert) {
+          return '<button type="button" class="gm-emoji-pick-btn"' +
+            ' data-chat-insert-emoji="' + escapeHtml(emoji) + '"' +
+            ' aria-label="插入 ' + escapeHtml(emoji) + '">' +
+            escapeHtml(emoji) +
+          '</button>';
+        }
+        return '<button type="button" class="gm-emoji-pick-btn"' +
+          ' data-chat-react="' + escapeHtml(emoji) + '"' +
+          ' data-chat-react-msg="' + escapeHtml(emojiPopoverMsgId) + '"' +
+          ' aria-label="回应 ' + escapeHtml(emoji) + '">' +
+          escapeHtml(emoji) +
+        '</button>';
+      }).join('');
+      return (
+        '<section class="gm-ep-section" data-ep-section="' + escapeHtml(cat.id) + '">' +
+          '<div class="gm-ep-section-title">' + escapeHtml(cat.label) + '</div>' +
+          '<div class="gm-ep-grid">' + btns + '</div>' +
+        '</section>'
+      );
+    }).join('');
+    var defaultCat = recent.length ? 'recent' : 'smileys';
+    emojiActiveCat = defaultCat;
+    var catBtns = EMOJI_CATEGORIES.map(function (cat) {
+      var cls = 'gm-ep-cat-btn' + (cat.id === defaultCat ? ' is-active' : '');
+      return '<button type="button" class="' + cls + '" data-ep-cat="' + escapeHtml(cat.id) + '"' +
+        ' title="' + escapeHtml(cat.label) + '" aria-label="' + escapeHtml(cat.label) + '">' +
+        iconSvg(cat.icon) +
+      '</button>';
+    }).join('');
+    return (
+      '<div class="gm-ep-body gm-ep-body--emoji">' +
+        '<div class="gm-ep-scroll obx-scroll">' + sectionsHtml + '</div>' +
+        '<div class="gm-ep-cats" role="tablist" aria-label="表情分类">' + catBtns + '</div>' +
+      '</div>'
+    );
+  }
+
+  function renderStickerTabContent() {
+    var skeletonCount = 15;
+    var bodyHtml = '';
+    if (stickerPacks.length > 0) {
+      bodyHtml = stickerPacks.map(function (pack) {
+        var items = Array.isArray(pack.items) ? pack.items : [];
+        return (
+          '<section class="gm-ep-section" data-ep-pack="' + escapeHtml(String(pack.id || '')) + '">' +
+            '<div class="gm-ep-section-title">' + escapeHtml(String(pack.name || '表情包')) + '</div>' +
+            '<div class="gm-ep-sticker-grid">' +
+              items.map(function (st) {
+                var safe = sanitizePreviewUrl(st && st.url);
+                if (!safe) { return ''; }
+                return '<button type="button" class="gm-ep-sticker-item"' +
+                  ' data-chat-sticker="' + escapeHtml(String(st.id || '')) + '"' +
+                  ' title="' + escapeHtml(String(st.name || '表情')) + '">' +
+                  '<img src="' + escapeHtml(safe) + '" alt="' + escapeHtml(String(st.name || '')) + '" loading="lazy">' +
+                '</button>';
+              }).join('') +
+            '</div>' +
+          '</section>'
+        );
+      }).join('');
+    } else {
+      var slots = '';
+      for (var i = 0; i < skeletonCount; i += 1) {
+        slots += '<div class="gm-ep-sticker-skeleton" aria-hidden="true"></div>';
+      }
+      bodyHtml =
+        '<div class="gm-ep-stickers-placeholder">' +
+          '<div class="gm-ep-sticker-grid gm-ep-sticker-grid--skeleton" aria-hidden="true">' + slots + '</div>' +
+          '<div class="gm-ep-sticker-notice">' +
+            '<div class="gm-ep-sticker-notice-icon">' + iconSvg('images') + '</div>' +
+            '<div class="gm-ep-sticker-notice-text">表情包组支持导入本地图片/GIF 文件夹，即将接入</div>' +
+          '</div>' +
+        '</div>';
+    }
+    var railItems = stickerPacks.length > 0
+      ? stickerPacks.map(function (pack, idx) {
+          var iconUrl = sanitizePreviewUrl(pack && pack.cover_url);
+          return '<button type="button" class="gm-ep-pack-btn' + (idx === 0 ? ' is-active' : '') + '"' +
+            ' data-ep-pack-jump="' + escapeHtml(String(pack.id || '')) + '"' +
+            ' title="' + escapeHtml(String(pack.name || '表情包')) + '">' +
+            (iconUrl ? ('<img src="' + escapeHtml(iconUrl) + '" alt="">') : iconSvg('images')) +
+          '</button>';
+        }).join('')
+      : (
+          '<span class="gm-ep-pack-slot" aria-hidden="true"></span>' +
+          '<span class="gm-ep-pack-slot" aria-hidden="true"></span>' +
+          '<span class="gm-ep-pack-slot" aria-hidden="true"></span>' +
+          '<span class="gm-ep-pack-slot" aria-hidden="true"></span>' +
+          '<span class="gm-ep-pack-slot" aria-hidden="true"></span>' +
+          '<span class="gm-ep-pack-slot" aria-hidden="true"></span>'
+        );
+    return (
+      '<div class="gm-ep-body gm-ep-body--stickers">' +
+        '<div class="gm-ep-scroll obx-scroll gm-ep-stickers-scroll">' + bodyHtml + '</div>' +
+        '<div class="gm-ep-pack-rail" aria-label="表情包组">' +
+          '<button type="button" class="gm-ep-pack-manage" disabled' +
+            ' title="管理表情包组（即将接入）" aria-label="管理表情包组（即将接入）">' +
+            iconSvg('settings') +
+          '</button>' +
+          '<div class="gm-ep-pack-list">' + railItems + '</div>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  function renderEmojiPopoverContent() {
+    var pop = el('chat-emoji-popover');
+    if (!pop) { return; }
+    var isInsert = emojiPopoverMode === 'insert';
+    if (!isInsert) { emojiPopoverTab = 'emoji'; }
+    var tabsHtml = (
+      '<div class="gm-ep-tabs" role="tablist" aria-label="面板切换">' +
+        '<button type="button" class="gm-ep-tab' + (emojiPopoverTab === 'emoji' ? ' is-active' : '') + '"' +
+          ' role="tab" data-ep-tab="emoji" aria-selected="' + (emojiPopoverTab === 'emoji' ? 'true' : 'false') + '">Emoji</button>' +
+        (isInsert
+          ? '<button type="button" class="gm-ep-tab' + (emojiPopoverTab === 'stickers' ? ' is-active' : '') + '"' +
+              ' role="tab" data-ep-tab="stickers" aria-selected="' + (emojiPopoverTab === 'stickers' ? 'true' : 'false') + '">表情包</button>'
+          : '') +
+      '</div>'
+    );
+    var bodyHtml = emojiPopoverTab === 'stickers'
+      ? renderStickerTabContent(pop)
+      : renderEmojiTabContent(pop);
+    pop.classList.toggle('is-react-mode', !isInsert);
+    pop.innerHTML = tabsHtml + bodyHtml;
+    var scrollEl = pop.querySelector('.gm-ep-scroll');
+    if (scrollEl && emojiPopoverTab === 'emoji') {
+      scrollEl.addEventListener('scroll', function () {
+        if (Date.now() < emojiScrollLockUntil) { return; }
+        var sections = scrollEl.querySelectorAll('[data-ep-section]');
+        var top = scrollEl.scrollTop + 28;
+        var atBottom = scrollEl.scrollHeight > 0 &&
+          (scrollEl.scrollTop + scrollEl.clientHeight >= scrollEl.scrollHeight - 4);
+        var current = emojiActiveCat;
+        if (atBottom && sections.length) {
+          current = sections[sections.length - 1].getAttribute('data-ep-section') || current;
+        } else {
+          Array.prototype.forEach.call(sections, function (sec) {
+            if (sec.offsetTop <= top) {
+              current = sec.getAttribute('data-ep-section') || current;
+            }
+          });
+        }
+        if (current !== emojiActiveCat) {
+          emojiActiveCat = current;
+          Array.prototype.forEach.call(pop.querySelectorAll('[data-ep-cat]'), function (btn) {
+            btn.classList.toggle('is-active', btn.getAttribute('data-ep-cat') === current);
+          });
+        }
+      });
+    }
   }
 
   function openEmojiPopover(msgId, anchorEl) {
@@ -1924,18 +2596,12 @@
       return;
     }
     emojiPopoverMode = 'react';
+    emojiPopoverTab = 'emoji';
     emojiPopoverMsgId = msgId;
     pop.setAttribute('aria-label', '选择表情回应');
-    pop.innerHTML = EMOJI_PALETTE.map(function (emoji) {
-      return '<button type="button" class="gm-emoji-pick-btn"' +
-        ' data-chat-react="' + escapeHtml(emoji) + '"' +
-        ' data-chat-react-msg="' + escapeHtml(msgId) + '"' +
-        ' aria-label="回应 ' + escapeHtml(emoji) + '">' +
-        escapeHtml(emoji) +
-      '</button>';
-    }).join('');
+    renderEmojiPopoverContent();
     pop.hidden = false;
-    positionPopoverNear(pop, anchorEl, 248, 168);
+    positionPopoverNear(pop, anchorEl, 348, 360);
   }
 
   function openComposerEmojiPopover(anchorEl) {
@@ -1947,24 +2613,28 @@
       return;
     }
     emojiPopoverMode = 'insert';
+    emojiPopoverTab = 'emoji';
     emojiPopoverMsgId = '';
-    pop.setAttribute('aria-label', '插入表情');
-    pop.innerHTML = EMOJI_PALETTE.map(function (emoji) {
-      return '<button type="button" class="gm-emoji-pick-btn"' +
-        ' data-chat-insert-emoji="' + escapeHtml(emoji) + '"' +
-        ' aria-label="插入 ' + escapeHtml(emoji) + '">' +
-        escapeHtml(emoji) +
-      '</button>';
-    }).join('');
+    pop.setAttribute('aria-label', '插入表情或表情包');
+    renderEmojiPopoverContent();
     pop.hidden = false;
     var btn = el('btn-chat-emoji');
     if (btn) { btn.setAttribute('aria-expanded', 'true'); }
-    positionPopoverNear(pop, anchorEl, 248, 168);
+    positionPopoverNear(pop, anchorEl, 348, 372);
+  }
+
+  function setStickerPacks(packs) {
+    stickerPacks = Array.isArray(packs) ? packs.slice() : [];
+    var pop = el('chat-emoji-popover');
+    if (pop && !pop.hidden && emojiPopoverTab === 'stickers') {
+      renderEmojiPopoverContent();
+    }
   }
 
   function insertEmojiAtCursor(emoji) {
     var input = el('chat-input');
     if (!input || input.disabled || !emoji) { return; }
+    recordRecentEmoji(emoji);
     var value = String(input.value || '');
     var start = typeof input.selectionStart === 'number' ? input.selectionStart : value.length;
     var end = typeof input.selectionEnd === 'number' ? input.selectionEnd : value.length;
@@ -2017,32 +2687,241 @@
     return null;
   }
 
+  function collectChannelImages() {
+    var items = [];
+    var seen = {};
+    state.messages.forEach(function (msg) {
+      if (!msg || !Array.isArray(msg.attachments)) { return; }
+      msg.attachments.forEach(function (att) {
+        if (!att || !att.sha256) { return; }
+        var sha = String(att.sha256);
+        if (seen[sha]) { return; }
+        var info = classifyAttachment(att);
+        if (info.category !== 'image' && info.category !== 'large-image') { return; }
+        var entry = attachmentStateOf(msg, att, state.attachmentStates);
+        if (!entry || entry.state !== 'cached') { return; }
+        var url = sanitizePreviewUrl(entry.url);
+        if (!url) { return; }
+        seen[sha] = true;
+        items.push({
+          sha256: sha,
+          name: att.name ? String(att.name) : '图片',
+          size: Number(att.size || 0),
+          url: url
+        });
+      });
+    });
+    return items;
+  }
+
+  function isDirectPreviewUrl(raw) {
+    var value = String(raw || '');
+    if (/^data:image\/(png|jpeg|webp|gif);base64,/i.test(value)) { return true; }
+    if (/^https?:\/\//i.test(value) || /^blob:/i.test(value)) { return true; }
+    if (value.charAt(0) === '/' && value.charAt(1) !== '/' && value.indexOf('/file?') !== 0) {
+      return true;
+    }
+    return false;
+  }
+
+  function installBridgeUrlPassthrough() {
+    if (typeof window === 'undefined' || !window.Bridge || origBridgeOriginalUrl !== null) {
+      return;
+    }
+    origBridgeOriginalUrl = typeof window.Bridge.originalUrl === 'function'
+      ? window.Bridge.originalUrl
+      : false;
+    window.Bridge.originalUrl = function (path) {
+      if (isDirectPreviewUrl(path)) { return String(path); }
+      if (origBridgeOriginalUrl) {
+        return origBridgeOriginalUrl.call(window.Bridge, path);
+      }
+      return String(path || '');
+    };
+  }
+
+  function restoreBridgeUrlPassthrough() {
+    if (origBridgeOriginalUrl === null) { return; }
+    if (typeof window !== 'undefined' && window.Bridge) {
+      if (origBridgeOriginalUrl) {
+        window.Bridge.originalUrl = origBridgeOriginalUrl;
+      } else {
+        delete window.Bridge.originalUrl;
+      }
+    }
+    origBridgeOriginalUrl = null;
+  }
+
+  function syncLightboxSaveBtn() {
+    if (!sharedLightboxSaveBtn || !sharedLightbox) { return; }
+    var idx = sharedLightbox.getIndex();
+    var item = sharedLightboxItems[idx];
+    var sha = item ? item.sha256 : '';
+    sharedLightboxSaveBtn.setAttribute('data-chat-save', sha);
+    sharedLightboxSaveBtn.hidden = !sha;
+  }
+
+  function ensureSharedLightbox() {
+    if (sharedLightbox) { return sharedLightbox; }
+    if (typeof window === 'undefined' || typeof window.createLightbox !== 'function') {
+      return null;
+    }
+    try {
+      var prevCount = document.body.querySelectorAll('.lightbox').length;
+      sharedLightbox = window.createLightbox({
+        counter: true,
+        labels: {
+          dialog: '聊天图片查看器',
+          image: '聊天图片',
+          previous: '上一张',
+          next: '下一张',
+          close: '关闭',
+          counter: '{current} / {total}'
+        },
+        getImageUrl: function (item) { return item ? item.url : ''; },
+        infoProvider: function (item) {
+          if (!item) { return ''; }
+          syncLightboxSaveBtn();
+          lightboxSha = item.sha256 || '';
+          var parts = [item.name || '图片'];
+          if (item.size > 0) { parts.push(formatSize(item.size)); }
+          return parts;
+        },
+        onClose: function () {
+          lightboxSha = '';
+          sharedLightboxItems = [];
+          restoreBridgeUrlPassthrough();
+        }
+      });
+      var overlays = document.body.querySelectorAll('.lightbox');
+      sharedLightboxOverlay = overlays.length > prevCount
+        ? overlays[overlays.length - 1]
+        : (overlays[0] || null);
+      if (sharedLightboxOverlay) {
+        sharedLightboxOverlay.classList.add('gm-chat-lightbox');
+        var saveBtn = document.createElement('button');
+        saveBtn.type = 'button';
+        saveBtn.className = 'gm-lightbox-save-btn';
+        saveBtn.title = '保存原图到本地';
+        saveBtn.setAttribute('aria-label', '保存原图');
+        saveBtn.innerHTML = iconSvg('download') + '<span>保存原图</span>';
+        saveBtn.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          var sha = saveBtn.getAttribute('data-chat-save') || lightboxSha;
+          if (sha) { saveAttachment(sha); }
+        });
+        sharedLightboxOverlay.appendChild(saveBtn);
+        sharedLightboxSaveBtn = saveBtn;
+      }
+      return sharedLightbox;
+    } catch (_e) {
+      sharedLightbox = null;
+      sharedLightboxOverlay = null;
+      sharedLightboxSaveBtn = null;
+      return null;
+    }
+  }
+
+  function ensureFallbackLightbox() {
+    if (fallbackLightboxEl) { return fallbackLightboxEl; }
+    var box = document.createElement('div');
+    box.id = 'chat-lightbox';
+    box.className = 'gm-lightbox';
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-modal', 'true');
+    box.setAttribute('aria-label', '图片预览');
+    box.hidden = true;
+    box.innerHTML =
+      '<div class="gm-lightbox-backdrop" data-lightbox-close="true"></div>' +
+      '<div class="gm-lightbox-toolbar">' +
+        '<div class="gm-lightbox-meta">' +
+          '<span id="chat-lightbox-name" class="gm-lightbox-name"></span>' +
+          '<span id="chat-lightbox-size" class="gm-lightbox-size"></span>' +
+        '</div>' +
+        '<div class="gm-lightbox-actions">' +
+          '<button type="button" class="gm-lightbox-btn" id="btn-chat-lightbox-save" title="保存到本地" aria-label="保存到本地">' +
+            iconSvg('download') + '<span>保存原图</span>' +
+          '</button>' +
+          '<button type="button" class="gm-lightbox-btn gm-lightbox-close" id="btn-chat-lightbox-close" title="关闭 (Esc)" aria-label="关闭">' +
+            iconSvg('x') +
+          '</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="gm-lightbox-stage" data-lightbox-close="true">' +
+        '<img id="chat-lightbox-img" class="gm-lightbox-img" src="" alt="">' +
+      '</div>';
+    box.addEventListener('click', function (ev) {
+      var target = ev.target;
+      if (!target || typeof target.closest !== 'function') { return; }
+      if (target.closest('#btn-chat-lightbox-save')) {
+        if (lightboxSha) { saveAttachment(lightboxSha); }
+        return;
+      }
+      if (target.closest('#btn-chat-lightbox-close') || target.getAttribute('data-lightbox-close') === 'true') {
+        closeLightbox();
+      }
+    });
+    document.body.appendChild(box);
+    fallbackLightboxEl = box;
+    return box;
+  }
+
   function openLightbox(sha) {
     var target = String(sha || '');
     if (!target) { return; }
-    var entry = state.attachmentStates[target];
-    var url = entry ? sanitizePreviewUrl(entry.url) : '';
-    if (!url) { return; }
-    var att = findAttachmentMeta(target);
-    var box = el('chat-lightbox');
-    var img = el('chat-lightbox-img');
-    var nameEl = el('chat-lightbox-name');
-    var sizeEl = el('chat-lightbox-size');
-    if (!box || !img) { return; }
-    lightboxSha = target;
-    img.src = url;
-    img.alt = att && att.name ? String(att.name) : '图片预览';
-    if (nameEl) { nameEl.textContent = att && att.name ? String(att.name) : '图片'; }
-    if (sizeEl) { sizeEl.textContent = att && att.size ? formatSize(att.size) : ''; }
+    var items = collectChannelImages();
+    var idx = -1;
+    for (var i = 0; i < items.length; i += 1) {
+      if (items[i].sha256 === target) { idx = i; break; }
+    }
+    if (idx < 0) {
+      var entry = state.attachmentStates[target];
+      var fallbackUrl = entry ? sanitizePreviewUrl(entry.url) : '';
+      if (!fallbackUrl) { return; }
+      var att = findAttachmentMeta(target);
+      items = [{
+        sha256: target,
+        name: att && att.name ? String(att.name) : '图片',
+        size: att && att.size ? Number(att.size) : 0,
+        url: fallbackUrl
+      }];
+      idx = 0;
+    }
+    var lb = ensureSharedLightbox();
+    if (lb) {
+      sharedLightboxItems = items;
+      lightboxSha = items[idx].sha256;
+      installBridgeUrlPassthrough();
+      lb.show(items, idx);
+      syncLightboxSaveBtn();
+      return;
+    }
+    var cur = items[idx];
+    var box = ensureFallbackLightbox();
+    var img = box.querySelector('#chat-lightbox-img');
+    var nameEl = box.querySelector('#chat-lightbox-name');
+    var sizeEl = box.querySelector('#chat-lightbox-size');
+    if (!img) { return; }
+    lightboxSha = cur.sha256;
+    img.src = cur.url;
+    img.alt = cur.name || '图片预览';
+    if (nameEl) { nameEl.textContent = cur.name || '图片'; }
+    if (sizeEl) { sizeEl.textContent = cur.size > 0 ? formatSize(cur.size) : ''; }
     box.hidden = false;
   }
 
   function closeLightbox() {
     lightboxSha = '';
-    var box = el('chat-lightbox');
-    var img = el('chat-lightbox-img');
-    if (box) { box.hidden = true; }
-    if (img) { img.removeAttribute('src'); }
+    if (sharedLightbox && typeof sharedLightbox.isOpen === 'function' && sharedLightbox.isOpen()) {
+      sharedLightbox.hide();
+    } else {
+      restoreBridgeUrlPassthrough();
+    }
+    if (fallbackLightboxEl) {
+      fallbackLightboxEl.hidden = true;
+      var img = fallbackLightboxEl.querySelector('#chat-lightbox-img');
+      if (img) { img.removeAttribute('src'); }
+    }
   }
 
   function applyOptimisticReaction(msg, emoji, me) {
@@ -2071,6 +2950,7 @@
 
   function toggleReaction(msgId, emoji) {
     if (!state.spaceId || !state.activeChannelId || !msgId || !emoji || !deps) { return; }
+    recordRecentEmoji(emoji);
     hideEmojiPopover();
     var msg = findMessageById(msgId);
     if (!msg) { return; }
@@ -2969,6 +3849,47 @@
       emojiPop.addEventListener('click', function (ev) {
         var target = ev.target;
         if (!target || typeof target.closest !== 'function') { return; }
+        var tabBtn = target.closest('[data-ep-tab]');
+        if (tabBtn) {
+          ev.stopPropagation();
+          var nextTab = tabBtn.getAttribute('data-ep-tab');
+          if (nextTab === 'stickers' && emojiPopoverMode !== 'insert') { return; }
+          if (nextTab === 'emoji' || nextTab === 'stickers') {
+            emojiPopoverTab = nextTab;
+            renderEmojiPopoverContent();
+          }
+          return;
+        }
+        var catBtn = target.closest('[data-ep-cat]');
+        if (catBtn) {
+          ev.stopPropagation();
+          var catId = catBtn.getAttribute('data-ep-cat') || '';
+          emojiActiveCat = catId;
+          emojiScrollLockUntil = Date.now() + 250;
+          Array.prototype.forEach.call(emojiPop.querySelectorAll('[data-ep-cat]'), function (btn) {
+            btn.classList.toggle('is-active', btn.getAttribute('data-ep-cat') === catId);
+          });
+          var scrollEl = emojiPop.querySelector('.gm-ep-scroll');
+          var sec = scrollEl && scrollEl.querySelector('[data-ep-section="' + catId.replace(/"/g, '\\"') + '"]');
+          if (scrollEl && sec) {
+            scrollEl.scrollTop = Math.max(0, sec.offsetTop - 4);
+          }
+          return;
+        }
+        var packBtn = target.closest('[data-ep-pack-jump]');
+        if (packBtn) {
+          ev.stopPropagation();
+          var pid = packBtn.getAttribute('data-ep-pack-jump') || '';
+          var pScroll = emojiPop.querySelector('.gm-ep-stickers-scroll');
+          var pSec = pScroll && pScroll.querySelector('[data-ep-pack="' + pid.replace(/"/g, '\\"') + '"]');
+          if (pScroll && pSec) {
+            pScroll.scrollTop = Math.max(0, pSec.offsetTop - 4);
+          }
+          Array.prototype.forEach.call(emojiPop.querySelectorAll('[data-ep-pack-jump]'), function (btn) {
+            btn.classList.toggle('is-active', btn.getAttribute('data-ep-pack-jump') === pid);
+          });
+          return;
+        }
         var insertBtn = target.closest('[data-chat-insert-emoji]');
         if (insertBtn) {
           insertEmojiAtCursor(insertBtn.getAttribute('data-chat-insert-emoji') || '');
@@ -2980,20 +3901,6 @@
             reactBtn.getAttribute('data-chat-react-msg') || '',
             reactBtn.getAttribute('data-chat-react') || ''
           );
-        }
-      });
-    }
-    var lightbox = el('chat-lightbox');
-    if (lightbox) {
-      lightbox.addEventListener('click', function (ev) {
-        var target = ev.target;
-        if (!target || typeof target.closest !== 'function') { return; }
-        if (target.closest('#btn-chat-lightbox-save')) {
-          if (lightboxSha) { saveAttachment(lightboxSha); }
-          return;
-        }
-        if (target.closest('#btn-chat-lightbox-close') || target.getAttribute('data-lightbox-close') === 'true') {
-          closeLightbox();
         }
       });
     }
@@ -3019,7 +3926,10 @@
     });
     document.addEventListener('keydown', function (ev) {
       if (ev.key === 'Escape') {
-        if (lightboxSha) {
+        if (sharedLightbox && typeof sharedLightbox.isOpen === 'function' && sharedLightbox.isOpen()) {
+          return;
+        }
+        if (fallbackLightboxEl && !fallbackLightboxEl.hidden) {
           closeLightbox();
           ev.stopPropagation();
           return;
@@ -3146,6 +4056,10 @@
     renderMessage: renderMessage,
     renderMessageHtml: renderMessage,
     isImagePreviewMime: isImagePreviewMime,
-    isVideoPreviewMime: isVideoPreviewMime
+    isVideoPreviewMime: isVideoPreviewMime,
+    setStickerPacks: setStickerPacks,
+    getEmojiCount: function () {
+      return EMOJI_CATEGORIES.reduce(function (sum, cat) { return sum + cat.emojis.length; }, 0);
+    }
   };
 })();
