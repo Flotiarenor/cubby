@@ -38,14 +38,32 @@ function check(name, fn) {
 
 // ---------------------------------------------------------------- 归一化
 
-check('默认值是深色 + 上次离开的页面', () => {
+check('默认值是深色 + 上次离开的页面 + 导航栏展开', () => {
   const prefs = model.normalizePrefs(undefined, model.DEFAULT_PREFS);
   assert.equal(prefs.theme, 'dark');
   assert.equal(prefs.startup.page, 'last');
   assert.equal(prefs.startup.fullscreen, false);
   assert.equal(prefs.startup.openDrawerOnLaunch, false);
+  assert.deepEqual(prefs.nav, { collapsed: false, plugins: {} });
   assert.equal(prefs.last_route, '');
   assert.deepEqual(prefs.colors, {});
+});
+
+check('nav 归一化与补丁合并：过滤非法插件名与 inherit，并按插件合并', () => {
+  const prefs = model.normalizePrefs({
+    nav: {
+      collapsed: true,
+      plugins: { 'group-mesh': 'collapsed', 'image-viewer': 'inherit', 'bad name!': 'expanded', foo: 'bogus' },
+    },
+  }, model.DEFAULT_PREFS);
+  assert.deepEqual(prefs.nav, { collapsed: true, plugins: { 'group-mesh': 'collapsed' } });
+  const merged = model.mergePatch(
+    { nav: { collapsed: false, plugins: { 'group-mesh': 'collapsed' } } },
+    { nav: { plugins: { 'media-player': 'expanded' } } });
+  assert.deepEqual(merged.nav, {
+    collapsed: false,
+    plugins: { 'group-mesh': 'collapsed', 'media-player': 'expanded' },
+  });
 });
 
 check('注入状态缺字段时逐项回退，不让整份作废', () => {
@@ -139,7 +157,7 @@ check('显示方式与启动页取值与后端一致', () => {
 });
 
 check('后端也认后端自己的默认偏好键集', () => {
-  for (const key of ['theme', 'colors', 'background', 'startup', 'last_route']) {
+  for (const key of ['theme', 'colors', 'background', 'startup', 'nav', 'last_route']) {
     assert.ok(backend.includes(`'${key}'`), `后端默认偏好缺少 ${key}`);
     assert.ok(key in model.DEFAULT_PREFS, `前端默认偏好缺少 ${key}`);
   }

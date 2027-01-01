@@ -65,6 +65,7 @@
   --shell-bg-image: none;
   --glass-blur: 18px;
   --glass-alpha: 84%;
+  --plugin-bg-alpha: var(--glass-alpha);
 }
 
 /* ===== 暗色主题（深邃炭黑） ===== */

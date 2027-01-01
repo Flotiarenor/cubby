@@ -17,7 +17,11 @@ body {
    iframe 内的 backdrop-filter 看不到父文档的背景图。要让插件页也有模糊，只能由壳
    把图片铺进每个 iframe（位图 × 存活 frame 数），属于另一档实现。 */
 html[data-shell-glass="on"] body,
-html[data-shell-glass="on"] #app {
+html[data-shell-glass="on"] #app,
+html.has-bg-image body,
+html.has-bg-image #app,
+html.has-bg-image .view-body,
+html.has-bg-image .view-content {
   background: transparent;
 }
 
@@ -25,11 +29,21 @@ html[data-shell-glass="on"] #app {
    插件自己写死的面板底色（`background: var(--bg-surface)`）不在其中 —— 愿意一起透的
    插件给自己的容器加 effects.css 的 `.obx-glass` 即可，不需要壳逐插件去改。 */
 html[data-shell-glass="on"] .view-toolbar,
-html[data-shell-glass="on"] .view-content,
 html[data-shell-glass="on"] .view-sub-sidebar,
 html[data-shell-glass="on"] .modal-box,
-html[data-shell-glass="on"] .search-input {
+html[data-shell-glass="on"] .search-input,
+html.has-bg-image .view-toolbar,
+html.has-bg-image .view-sub-sidebar,
+html.has-bg-image .modal-box,
+html.has-bg-image .search-input {
   background: color-mix(in srgb, var(--bg-surface) var(--plugin-bg-alpha, var(--glass-alpha)), transparent);
+}
+
+html.has-bg-image .view-toolbar,
+html.has-bg-image .view-sub-sidebar,
+html.has-bg-image .modal-box {
+  backdrop-filter: blur(var(--glass-blur));
+  -webkit-backdrop-filter: blur(var(--glass-blur));
 }
 
 /* / 按插件的背景不透明度：壳在 iframe load 后经 cubby:appearance 下发。
@@ -41,10 +55,13 @@ html[data-plugin-bg="on"] #app {
 }
 
 html[data-plugin-bg="on"] .view-toolbar,
-html[data-plugin-bg="on"] .view-content,
 html[data-plugin-bg="on"] .view-sub-sidebar,
 html[data-plugin-bg="on"] .modal-box,
 html[data-plugin-bg="on"] .search-input {
+  background: color-mix(in srgb, var(--bg-surface) var(--plugin-bg-alpha, var(--glass-alpha)), transparent);
+}
+
+html[data-plugin-bg="on"]:not(.has-bg-image) .view-content {
   background: color-mix(in srgb, var(--bg-surface) var(--plugin-bg-alpha, var(--glass-alpha)), transparent);
 }
 

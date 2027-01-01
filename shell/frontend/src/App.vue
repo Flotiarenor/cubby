@@ -31,8 +31,8 @@ import { escapeHtml as escapeHtmlText } from '@vue/shared'
 import { rememberLastRoute, resolveStartRoute } from './core/preferences'
 import { isPluginPageUrl } from './core/plugin-url'
 import { isValidVarName, isValidVarValue, setAppearanceVar } from './core/appearance'
-import { flushShellPrefs, onShellPrefsChanged, pluginAlpha, setPluginAlpha, setShellPrefsNotifier, shellPrefs } from './core/shell-prefs'
-import { getGlass } from './core/background'
+import { flushShellPrefs, getShellNavPluginMode, onShellPrefsChanged, pluginAlpha, setPluginAlpha, setShellNavCollapsed, setShellPrefsNotifier, shellPrefs } from './core/shell-prefs'
+import { getBackground, getGlass } from './core/background'
 import {
   applyNativeContentZoom,
   createNativeShellState,
@@ -48,7 +48,35 @@ const bridge = useBridge()
 const isReady = ref(false)
 const error = ref('')
 const navHidden = ref(false)
+const navCollapsed = ref(shellPrefs().nav?.collapsed === true)
 const nativeShell = isNativeShell()
+const isDesktopWindow = ref(typeof window !== 'undefined' && Boolean((window as any).pywebview))
+const isMaximized = ref(false)
+
+function toggleNavCollapsed(): void {
+  navCollapsed.value = !navCollapsed.value
+  setShellNavCollapsed(navCollapsed.value)
+}
+
+function onPywebviewReady(): void {
+  isDesktopWindow.value = Boolean((window as any).pywebview)
+}
+
+async function minimizeWindow(): Promise<void> {
+  try { await bridge.call('system_minimize_window') } catch { /* 非桌面模式 */ }
+}
+
+async function toggleMaximizeWindow(): Promise<void> {
+  try {
+    const result = await bridge.call('system_toggle_maximize_window')
+    if (result && typeof result.maximized === 'boolean') isMaximized.value = result.maximized
+    else isMaximized.value = !isMaximized.value
+  } catch { /* 非桌面模式 */ }
+}
+
+async function closeWindow(): Promise<void> {
+  try { await bridge.call('system_close_window') } catch { /* 非桌面模式 */ }
+}
 
 const visitedPlugins = reactive<Record<string, boolean>>({})
 const activePlugin = ref<string | null>(null)
@@ -111,6 +139,15 @@ const transientPlugins = computed(() => pluginGroups.value.transient)
 const currentPlugin = computed(() => route.meta.pluginName as string || '')
 const isSettings = computed(() => route.path === '/settings')
 const isStatus = computed(() => route.path === '/status')
+const activeChromeModalOpen = computed(() => {
+  const name = activePlugin.value
+  return Boolean(name && chromeStates[name]?.modalOpen)
+})
+
+function closeActivePluginModal(): void {
+  const name = activePlugin.value
+  if (name) onChromeAction(name, 'chrome:modal-close')
+}
 
 const nativeState = computed(() => createNativeShellState({
   ready: isReady.value,
@@ -252,6 +289,8 @@ function postAppearance(name: string): void {
     alpha: pluginAlphaFor(name),
     follow: pluginAlpha(name) === null,
     shellAlpha: getGlass().alpha,
+    blur: getGlass().blur,
+    hasBgImage: Boolean(getBackground().path),
   })
 }
 
@@ -649,6 +688,7 @@ onMounted(async () => {
   window.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('beforeunload', onPageHide)
   window.addEventListener('pagehide', onPageHide)
+  window.addEventListener('pywebviewready', onPywebviewReady)
   // 壳页面自己拖分隔条时（导航栏），splitter.js 走这个回调而不是 postMessage
   ;(window as any).__obxVarCommit = commitAppearanceVar
 })
@@ -663,6 +703,7 @@ onUnmounted(() => {
   window.removeEventListener('visibilitychange', onVisibilityChange)
   window.removeEventListener('beforeunload', onPageHide)
   window.removeEventListener('pagehide', onPageHide)
+  window.removeEventListener('pywebviewready', onPywebviewReady)
   delete (window as any).__obxVarCommit
 })
 
@@ -672,6 +713,9 @@ watch(
     if (name && typeof name === 'string') {
       visitedPlugins[name] = true
       activePlugin.value = name
+      const pluginMode = getShellNavPluginMode(name)
+      if (pluginMode === 'expanded') navCollapsed.value = false
+      else if (pluginMode === 'collapsed') navCollapsed.value = true
       if (nativePanel.value && nativePanel.value.host !== name) nativePanel.value = null
       if (settingsPanel.value && settingsPanel.value.host !== name) settingsPanel.value = null
       // 上次加载出错后重新进入：清除错误记录并强制重载 iframe，
@@ -713,22 +757,87 @@ watch(
 </script>
 
 <template>
-  <div class="app-shell" :class="{ 'native-shell': nativeShell }">
+  <div class="app-shell" :class="{ 'native-shell': nativeShell, 'has-titlebar': isDesktopWindow && !nativeShell }">
+    <header v-if="isDesktopWindow && !nativeShell" class="shell-titlebar">
+      <div class="shell-titlebar-drag pywebview-drag-region" @dblclick="toggleMaximizeWindow">
+        <img class="shell-titlebar-icon" :src="'/res/brand/png/cubby-blue-64.png'" alt="" />
+        <span class="shell-titlebar-title">格子铺</span>
+      </div>
+      <div class="shell-titlebar-controls">
+        <button
+          type="button"
+          class="shell-titlebar-btn"
+          title="最小化"
+          aria-label="最小化"
+          @click="minimizeWindow"
+        >
+          <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true">
+            <line x1="2" y1="6" x2="10" y2="6" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          class="shell-titlebar-btn"
+          :title="isMaximized ? '还原' : '最大化'"
+          :aria-label="isMaximized ? '还原' : '最大化'"
+          @click="toggleMaximizeWindow"
+        >
+          <svg v-if="!isMaximized" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true">
+            <rect x="2" y="2" width="8" height="8" rx="0.5" />
+          </svg>
+          <svg v-else viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.1" aria-hidden="true">
+            <rect x="2" y="3.5" width="6.5" height="6.5" rx="0.5" />
+            <path d="M4 3.5V2h6v6h-1.5" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          class="shell-titlebar-btn shell-titlebar-btn--close"
+          title="关闭"
+          aria-label="关闭"
+          @click="closeWindow"
+        >
+          <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true">
+            <line x1="2.2" y1="2.2" x2="9.8" y2="9.8" />
+            <line x1="9.8" y1="2.2" x2="2.2" y2="9.8" />
+          </svg>
+        </button>
+      </div>
+    </header>
+    <div class="shell-body">
     <!-- 拖动分隔条：目标变量与设置页「导航栏宽度」是同一支 token，两者天然同源。
          min/max 与设置页滑块的 160-320 保持一致。 -->
     <aside
-      class="nav-sidebar" :class="{ 'nav-hidden': navHidden }"
+      class="nav-sidebar" :class="{ 'nav-hidden': navHidden, 'nav-collapsed': navCollapsed }"
       data-obx-splitter="--nav-width"
       data-obx-splitter-min="160"
       data-obx-splitter-max="320"
       data-obx-splitter-default="200"
     >
-      <div class="logo">格子铺</div>
+      <div class="logo">
+        <span class="logo-text">格子铺</span>
+        <button
+          type="button"
+          class="nav-collapse-btn"
+          :title="navCollapsed ? '展开导航栏' : '折叠导航栏'"
+          :aria-label="navCollapsed ? '展开导航栏' : '折叠导航栏'"
+          :aria-expanded="!navCollapsed"
+          @click="toggleNavCollapsed"
+        >
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="2.5" width="12" height="11" rx="2" />
+            <line x1="6" y1="2.5" x2="6" y2="13.5" />
+            <path v-if="navCollapsed" d="M8.5 6.5l1.8 1.5-1.8 1.5" />
+            <path v-else d="M10.3 6.5L8.5 8l1.8 1.5" />
+          </svg>
+        </button>
+      </div>
       <nav v-if="isReady">
         <template v-if="plugins.length > 0">
           <div
             v-for="p in plugins" :key="p.name"
             class="nav-item" :class="{ active: currentPlugin === p.name }"
+            :title="navCollapsed ? p.displayName : undefined"
             @click="router.push(p.route)"
           >
             <Icon :name="p.icon" class="icon" />
@@ -740,12 +849,14 @@ watch(
         <div class="nav-divider"></div>
         <div
           class="nav-item" :class="{ active: isSettings }"
+          :title="navCollapsed ? '设置' : undefined"
           @click="router.push('/settings')"
         >
           <Icon name="icon:settings" class="icon" />
           <span class="text">设置</span>
         </div>
       </nav>
+      <div v-if="activeChromeModalOpen" class="shell-modal-dim" aria-hidden="true" @click="closeActivePluginModal"></div>
     </aside>
     <main class="main-view">
       <template v-if="isReady">
@@ -857,6 +968,7 @@ watch(
       <div v-else-if="error" class="loading">插件加载失败: {{ error }}</div>
       <div v-else class="loading">框架加载中...</div>
     </main>
+    </div>
     <PluginSettingsModal
       v-if="settingsPanel"
       :plugin="settingsPanel.plugin"

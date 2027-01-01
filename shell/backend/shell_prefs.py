@@ -55,6 +55,9 @@ PREFS_KEY = 'prefs'
 THEMES = ('light', 'dark')
 START_PAGES = ('last', 'first', 'settings', 'plugin')
 FITS = ('cover', 'contain', 'fill', 'none', 'free')
+NAV_PLUGIN_MODES = ('inherit', 'expanded', 'collapsed')
+_PLUGIN_NAME_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,63}$')
+_MAX_NAV_PLUGINS = 64
 
 #: CSS 自定义属性名：与前端 appearance.ts 的 VAR_NAME_RE 同一个正则。
 _VAR_NAME_RE = re.compile(r'^--[a-z0-9-]{1,40}$')
@@ -249,6 +252,41 @@ def _normalize_startup(value: Any, current: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+def _normalize_nav(value: Any, current: Dict[str, Any]) -> Dict[str, Any]:
+    """左侧插件目录折叠偏好：全局折叠态 + 按插件覆写表。"""
+    if not isinstance(value, dict):
+        _log_bad('nav', value, '必须是 JSON 对象')
+        return copy.deepcopy(current)
+    out = copy.deepcopy(current)
+    if 'collapsed' in value:
+        out['collapsed'] = _bool_or(
+            bool(current.get('collapsed')), value['collapsed'], 'nav.collapsed')
+    if 'plugins' in value:
+        raw_plugins = value['plugins']
+        if not isinstance(raw_plugins, dict):
+            _log_bad('nav.plugins', raw_plugins, '必须是 JSON 对象')
+        else:
+            merged_plugins = copy.deepcopy(current.get('plugins') or {})
+            for name, mode in raw_plugins.items():
+                if not isinstance(name, str) or not _PLUGIN_NAME_RE.match(name):
+                    _log_bad(f'nav.plugins.{name}', mode, '非法插件名')
+                    continue
+                if mode is None or mode == 'inherit':
+                    merged_plugins.pop(name, None)
+                elif mode in NAV_PLUGIN_MODES:
+                    merged_plugins[name] = mode
+                else:
+                    _log_bad(f'nav.plugins.{name}', mode,
+                             f'只接受 {" / ".join(NAV_PLUGIN_MODES)}')
+            if len(merged_plugins) > _MAX_NAV_PLUGINS:
+                merged_plugins = dict(list(merged_plugins.items())[:_MAX_NAV_PLUGINS])
+            out['plugins'] = merged_plugins
+    for key in value:
+        if key not in ('collapsed', 'plugins'):
+            _log_bad(f'nav.{key}', value[key], '不是已知的导航栏偏好字段')
+    return out
+
+
 def default_prefs() -> Dict[str, Any]:
     """首次运行（或 `prefs` 段整段损坏）时的默认偏好。"""
     return {
@@ -257,6 +295,7 @@ def default_prefs() -> Dict[str, Any]:
         'background': {'path': '', 'version': 0, 'fit': 'cover',
                        'posX': 50, 'posY': 50, 'zoom': 100, 'flipX': False, 'flipY': False},
         'startup': {'page': 'last', 'route': '', 'fullscreen': False, 'openDrawerOnLaunch': False},
+        'nav': {'collapsed': False, 'plugins': {}},
         'last_route': '',
     }
 
@@ -319,6 +358,8 @@ class ShellPrefs:
         prefs['background'] = _normalize_background(
             stored.get('background'), prefs['background'])
         prefs['startup'] = _normalize_startup(stored.get('startup'), prefs['startup'])
+        if 'nav' in stored:
+            prefs['nav'] = _normalize_nav(stored.get('nav'), prefs['nav'])
         route = stored.get('last_route')
         if isinstance(route, str) and len(route) <= _MAX_ROUTE_LEN:
             prefs['last_route'] = route
@@ -389,13 +430,15 @@ class ShellPrefs:
                 patch['background'], merged['background'])
         if 'startup' in patch:
             merged['startup'] = _normalize_startup(patch['startup'], merged['startup'])
+        if 'nav' in patch:
+            merged['nav'] = _normalize_nav(patch['nav'], merged.get('nav') or {'collapsed': False, 'plugins': {}})
         if 'theme' in patch:
             merged['theme'] = _normalize_theme(patch['theme'], merged['theme'])
         # `last_route` **不在这里写**：它只记安全退出的值，前端上报时进内存
         # （apply_patch 末尾调 set_last_route），落盘只由 commit_last_route 完成。
         # 在这里顺手写一次就等于"每次切路由都落盘"，强杀留下的会是最后那次路由。
         for key in patch:
-            if key not in ('colors', 'vars', 'background', 'startup', 'theme', 'last_route'):
+            if key not in ('colors', 'vars', 'background', 'startup', 'nav', 'theme', 'last_route'):
                 _log_bad(key, patch[key], '不是已知的偏好字段')
         return merged
 

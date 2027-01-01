@@ -6,27 +6,79 @@
 .hidden { display: none !important; }
 
 .plugin-page {
+  position: relative;
   display: flex;
   width: 100%;
   height: 100%;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: color-mix(in srgb, var(--bg-app) var(--plugin-glass-alpha, var(--glass-alpha)), transparent);
+  background: var(--bg-app);
+}
+
+/* 有壁纸时：根舞台与 iframe 容器完全透明，避免三层半透明白雾叠加；
+   仅侧栏、空间轨、顶栏、底部停靠条使用单层可控毛玻璃。 */
+html.has-bg-image .plugin-page,
+html[data-shell-glass="on"] .plugin-page,
+html.has-bg-image .plugin-frame-wrap,
+html[data-shell-glass="on"] .plugin-frame-wrap,
+html.has-bg-image .plugin-content,
+html[data-shell-glass="on"] .plugin-content {
+  background: transparent;
+}
+
+html.has-bg-image .plugin-rail,
+html[data-shell-glass="on"] .plugin-rail {
+  background: color-mix(in srgb, var(--bg-sidebar, var(--bg-sub-sidebar)) var(--plugin-glass-alpha, var(--glass-alpha)), transparent);
+  backdrop-filter: blur(var(--glass-blur));
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+}
+
+html.has-bg-image .plugin-chrome-sidebar,
+html[data-shell-glass="on"] .plugin-chrome-sidebar {
+  background: color-mix(in srgb, var(--bg-sub-sidebar) var(--plugin-glass-alpha, var(--glass-alpha)), transparent);
+  backdrop-filter: blur(var(--glass-blur));
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+}
+
+html.has-bg-image .plugin-toolbar,
+html[data-shell-glass="on"] .plugin-toolbar {
+  background: color-mix(in srgb, var(--bg-surface) var(--plugin-glass-alpha, var(--glass-alpha)), transparent);
+  backdrop-filter: blur(var(--glass-blur));
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+}
+
+html.has-bg-image .plugin-page--has-rail .plugin-status--rich,
+html[data-shell-glass="on"] .plugin-page--has-rail .plugin-status--rich {
+  background: color-mix(in srgb, var(--bg-surface) var(--plugin-glass-alpha, var(--glass-alpha)), transparent);
+  backdrop-filter: blur(var(--glass-blur));
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+}
+
+/* 弹窗打开时的壳骨架联动暗化遮罩：仅盖住空间轨、侧栏与顶栏，不遮挡内容 iframe */
+.plugin-chrome-dim {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  background: var(--bg-overlay);
+  cursor: pointer;
+  transition: opacity var(--transition-fast, 0.15s ease);
 }
 
 .plugin-chrome-sidebar {
+  position: relative;
   width: var(--sub-sidebar-width, 240px);
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: color-mix(in srgb, var(--bg-sub-sidebar) var(--plugin-glass-alpha, var(--glass-alpha)), transparent);
+  background: var(--bg-sub-sidebar);
   border-right: 1px solid var(--border);
 }
 
 /* 第二侧栏（空间/集合图标轨，`chrome.rail: true` 时启用，60px 纵向轨） */
 .plugin-rail {
+  position: relative;
   width: 60px;
   flex: 0 0 auto;
   display: flex;
@@ -35,7 +87,7 @@
   padding: 12px 0;
   gap: 8px;
   overflow: hidden;
-  background: color-mix(in srgb, var(--bg-sidebar, var(--bg-sub-sidebar)) var(--plugin-glass-alpha, var(--glass-alpha)), transparent);
+  background: var(--bg-sidebar, var(--bg-sub-sidebar));
   border-right: 1px solid var(--border);
   user-select: none;
 }
@@ -639,7 +691,7 @@
   gap: 12px;
   padding: 6px 16px;
   flex-wrap: nowrap;
-  background: color-mix(in srgb, var(--bg-surface) var(--plugin-glass-alpha, var(--glass-alpha)), transparent);
+  background: var(--bg-surface);
   border-bottom: 1px solid var(--border);
 }
 

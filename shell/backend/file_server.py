@@ -137,10 +137,12 @@ _PLUGIN_BOOTSTRAP_SCRIPT = (
     # 插件侧不写代码；据此让出底色的规则在 base.css。
     'var sg = pd.getAttribute("data-shell-glass") || "off";'
     'document.documentElement.setAttribute("data-shell-glass", sg);'
+    'document.documentElement.classList.toggle("has-bg-image", pd.classList.contains("has-bg-image") || sg === "on");'
     'new MutationObserver(function(){'
     'var nsg = pd.getAttribute("data-shell-glass") || "off";'
     'document.documentElement.setAttribute("data-shell-glass", nsg);'
-    '}).observe(pd, {attributes:true,attributeFilter:["data-shell-glass"]});'
+    'document.documentElement.classList.toggle("has-bg-image", pd.classList.contains("has-bg-image") || nsg === "on");'
+    '}).observe(pd, {attributes:true,attributeFilter:["data-shell-glass","class"]});'
     # 壳的外观变量：写进本页根元素，并**记住写下过哪些键**。
     # 记住是为了能在下一次广播里清掉不再出现的键 —— 只写不清的话，设置页"恢复默认"
     # 清掉的变量会一直挂在插件页根元素上，压住 variables.css 的默认值。

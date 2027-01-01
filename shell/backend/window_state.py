@@ -115,6 +115,56 @@ def toggle_fullscreen() -> Dict[str, Any]:
     return set_fullscreen(not current.get('fullscreen', False))
 
 
+_last_maximized = False
+
+
+def minimize_window() -> Dict[str, Any]:
+    """最小化当前桌面窗口（无边框集成顶栏使用）。"""
+    window = _first_window()
+    if window is None:
+        return {'success': False, 'error': NO_WINDOW_ERROR, 'desktop': False}
+    try:
+        window.minimize()
+    except Exception as e:
+        log.error(f'[WindowState] 最小化窗口失败: {e}')
+        return {'success': False, 'error': f'最小化窗口失败: {e}', 'desktop': True}
+    return {'success': True, 'desktop': True}
+
+
+def toggle_maximize_window() -> Dict[str, Any]:
+    """在最大化与还原之间切换桌面窗口。"""
+    global _last_maximized
+    window = _first_window()
+    if window is None:
+        return {'success': False, 'error': NO_WINDOW_ERROR, 'desktop': False}
+    try:
+        with _state_lock:
+            target = not _last_maximized
+        if target:
+            window.maximize()
+        else:
+            window.restore()
+        with _state_lock:
+            _last_maximized = target
+        return {'success': True, 'maximized': target, 'desktop': True}
+    except Exception as e:
+        log.error(f'[WindowState] 切换最大化失败: {e}')
+        return {'success': False, 'error': f'切换最大化失败: {e}', 'desktop': True}
+
+
+def close_window() -> Dict[str, Any]:
+    """关闭当前桌面窗口。"""
+    window = _first_window()
+    if window is None:
+        return {'success': False, 'error': NO_WINDOW_ERROR, 'desktop': False}
+    try:
+        window.destroy()
+    except Exception as e:
+        log.error(f'[WindowState] 关闭窗口失败: {e}')
+        return {'success': False, 'error': f'关闭窗口失败: {e}', 'desktop': True}
+    return {'success': True, 'desktop': True}
+
+
 def _needs_toggle(window: Any, enabled: bool) -> bool:
     """目标态与当前态不一致时才需要切。
 

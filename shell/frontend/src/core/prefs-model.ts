@@ -8,12 +8,24 @@
 export type Theme = 'light' | 'dark'
 export type StartPage = 'last' | 'first' | 'settings' | 'plugin'
 export type BackgroundFit = 'cover' | 'contain' | 'fill' | 'none' | 'free'
+export type NavPluginMode = 'inherit' | 'expanded' | 'collapsed'
 
 /** 显示方式的取值集合（落盘校验与归一的唯一来源；界面文案在 background.ts）。 */
 export const BACKGROUND_FIT_VALUES: BackgroundFit[] =
   ['cover', 'contain', 'fill', 'none', 'free']
 
 export const START_PAGE_VALUES: StartPage[] = ['last', 'first', 'settings', 'plugin']
+export const NAV_PLUGIN_MODES: NavPluginMode[] = ['inherit', 'expanded', 'collapsed']
+
+const PLUGIN_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
+const MAX_NAV_PLUGINS = 64
+
+export interface NavPrefs {
+  /** 壳最左侧插件导航栏是否折叠为图标轨 */
+  collapsed: boolean
+  /** 进入某插件时的导航栏偏好（缺省或 inherit 表示跟随当前状态） */
+  plugins: Record<string, NavPluginMode>
+}
 
 export interface StartupPrefs {
   /** 启动时打开：上次离开的页面 / 第一个插件 / 设置页 / 指定插件 */
@@ -51,6 +63,7 @@ export interface ShellPrefs {
   colors: Record<string, string>
   background: BackgroundPrefs
   startup: StartupPrefs
+  nav: NavPrefs
   /** 上一次**安全退出**时所在的页面（本次会话内的上报只在内存） */
   last_route: string
 }
@@ -61,6 +74,7 @@ export const DEFAULT_PREFS: ShellPrefs = {
   background: { path: '', version: 0, fit: 'cover', posX: 50, posY: 50, zoom: 100,
                 flipX: false, flipY: false },
   startup: { page: 'last', route: '', fullscreen: false, openDrawerOnLaunch: false },
+  nav: { collapsed: false, plugins: {} },
   last_route: '',
 }
 
@@ -123,6 +137,30 @@ function pickStartup(value: unknown, base: StartupPrefs): StartupPrefs {
   }
 }
 
+function pickNav(value: unknown, base: NavPrefs): NavPrefs {
+  const source = (value && typeof value === 'object' && !Array.isArray(value)
+    ? value : {}) as Partial<NavPrefs>
+  const plugins: Record<string, NavPluginMode> = {}
+  const rawPlugins = source.plugins && typeof source.plugins === 'object' && !Array.isArray(source.plugins)
+    ? source.plugins as Record<string, unknown>
+    : null
+  if (rawPlugins) {
+    let count = 0
+    for (const [name, mode] of Object.entries(rawPlugins)) {
+      if (count >= MAX_NAV_PLUGINS) break
+      if (!PLUGIN_NAME_RE.test(name)) continue
+      if (mode === 'expanded' || mode === 'collapsed') {
+        plugins[name] = mode
+        count += 1
+      }
+    }
+  }
+  return {
+    collapsed: typeof source.collapsed === 'boolean' ? source.collapsed : base.collapsed,
+    plugins,
+  }
+}
+
 /** 把任意来源（注入的 JSON、旧 localStorage、后端返回值）收敛成完整偏好。 */
 export function normalizePrefs(value: unknown, base: ShellPrefs): ShellPrefs {
   const source = (value && typeof value === 'object' ? value : {}) as Partial<ShellPrefs>
@@ -132,6 +170,7 @@ export function normalizePrefs(value: unknown, base: ShellPrefs): ShellPrefs {
     colors: pickStringMap(source.colors),
     background: pickBackground(source.background, base.background),
     startup: pickStartup(source.startup, base.startup),
+    nav: pickNav(source.nav, base.nav),
     last_route: typeof source.last_route === 'string' ? source.last_route : base.last_route,
   }
 }
@@ -146,6 +185,18 @@ export function mergePatch(target: Record<string, unknown>,
   const next = { ...target, ...patch }
   if (target.colors || patch.colors) {
     next.colors = { ...(target.colors as object || {}), ...(patch.colors as object || {}) }
+  }
+  if (target.nav || patch.nav) {
+    const tNav = (target.nav && typeof target.nav === 'object' ? target.nav : {}) as Record<string, unknown>
+    const pNav = (patch.nav && typeof patch.nav === 'object' ? patch.nav : {}) as Record<string, unknown>
+    const mergedNav: Record<string, unknown> = { ...tNav, ...pNav }
+    if (tNav.plugins || pNav.plugins) {
+      mergedNav.plugins = {
+        ...((tNav.plugins && typeof tNav.plugins === 'object' ? tNav.plugins : {}) as object),
+        ...((pNav.plugins && typeof pNav.plugins === 'object' ? pNav.plugins : {}) as object),
+      }
+    }
+    next.nav = mergedNav
   }
   return next
 }

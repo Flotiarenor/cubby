@@ -53,7 +53,13 @@ from shell.backend.plugin_manager import PluginManager
 from shell.backend.shell_info import ShellInfo, stored_log_level
 from shell.backend.shell_prefs import ShellPrefs
 from shell.backend.window_state import (
+    close_window as close_desktop_window,
+)
+from shell.backend.window_state import (
     get_state as window_fullscreen_state,
+)
+from shell.backend.window_state import (
+    minimize_window as minimize_desktop_window,
 )
 from shell.backend.window_state import (
     register_window as register_desktop_window,
@@ -63,6 +69,9 @@ from shell.backend.window_state import (
 )
 from shell.backend.window_state import (
     toggle_fullscreen as toggle_window_fullscreen,
+)
+from shell.backend.window_state import (
+    toggle_maximize_window as toggle_maximize_desktop_window,
 )
 
 if TYPE_CHECKING:
@@ -893,6 +902,9 @@ def _run_app(config, manager, web_only: bool | None = None, fallback_reason: str
         # （切换是相对量，窗口已经是全屏时会把用户切出去）
         'system_set_window_fullscreen': set_window_fullscreen,
         'system_get_window_fullscreen': window_fullscreen_state,
+        'system_minimize_window': minimize_desktop_window,
+        'system_toggle_maximize_window': toggle_maximize_desktop_window,
+        'system_close_window': close_desktop_window,
         # 插件设置弹窗的目录选择器（shell/base.js 的 type:"directory"）用它列盘符/子目录；
         # 桌面模式下 js_api 只拿到这张表，所以必须在这里也注册一次（web 模式在 file_server）
         'system_browse_dir': lambda path='': list_subdirectories(path),
@@ -947,7 +959,16 @@ def _run_desktop_window(config, manager, api, host, port):
         return
 
     log.info(f"[Cubby] 窗口后端: {_window_backend_label(platform.system())}")
-    window = webview.create_window('格子铺', f'http://{host}:{port}', js_api=api, width=1400, height=900, text_select=True)
+    window = webview.create_window(
+        '格子铺',
+        f'http://{host}:{port}',
+        js_api=api,
+        width=1400,
+        height=900,
+        text_select=True,
+        frameless=True,
+        easy_drag=False,
+    )
     # 窗口已建：此后 system_*_window_fullscreen 才有对象可操作（--web-only 不会走到这里，
     # 那条通道因此继续给出"没有桌面窗口"的明确拒绝）
     register_desktop_window()

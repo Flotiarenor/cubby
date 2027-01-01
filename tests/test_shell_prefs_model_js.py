@@ -73,7 +73,7 @@ class ShellPrefsModelContractTest(unittest.TestCase):
         from shell.backend.shell_prefs import default_prefs
 
         keys = set(json.loads(json.dumps(default_prefs())))
-        self.assertEqual(keys, {'theme', 'colors', 'background', 'startup', 'last_route'})
+        self.assertEqual(keys, {'theme', 'colors', 'background', 'startup', 'nav', 'last_route'})
 
 
 if __name__ == '__main__':   # pragma: no cover

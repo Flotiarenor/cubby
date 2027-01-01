@@ -10,6 +10,7 @@ html, body {
 
 .app-shell {
   display: flex;
+  flex-direction: column;
   height: 100vh;
   width: 100vw;
   /* 背景图不画在这个元素上（见下面的 ::before）：显示方式要支持缩放与翻转，而
@@ -24,6 +25,97 @@ html, body {
      html/body 的底色后面，整张背景图看不见。 */
   position: relative;
   isolation: isolate;
+}
+
+.shell-body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+  position: relative;
+}
+
+/* ===== 桌面端无边框集成标题栏（仅 pywebview 桌面窗口渲染） ===== */
+.shell-titlebar {
+  position: relative;
+  z-index: 50;
+  flex: 0 0 32px;
+  height: 32px;
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  background: var(--bg-sidebar);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  color: var(--text-secondary);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.shell-titlebar-drag {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  cursor: default;
+}
+
+.shell-titlebar-icon {
+  width: 15px;
+  height: 15px;
+  border-radius: 3px;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+.shell-titlebar-title {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+.shell-titlebar-controls {
+  display: flex;
+  align-items: stretch;
+  flex-shrink: 0;
+}
+
+.shell-titlebar-btn {
+  width: 44px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.shell-titlebar-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.shell-titlebar-btn--close:hover {
+  background: #e81123;
+  color: #ffffff;
+}
+
+.shell-titlebar-btn svg {
+  width: 12px;
+  height: 12px;
+  pointer-events: none;
 }
 
 /* ===== 自定义背景图 =====
@@ -64,6 +156,7 @@ html, body {
    `.settings-nav` 与插件的 `.view-sub-sidebar` 都写了不收缩，这里对齐它们。
    宽度过渡来自 splitter.css 的 `--obx-splitter-motion`，拖动期间由 splitter 停掉。 */
 .nav-sidebar {
+  position: relative;
   flex: 0 0 auto;
   width: var(--nav-width, 200px);
   background: var(--bg-sidebar);
@@ -74,6 +167,7 @@ html, body {
   padding: 0 8px 12px;
   box-sizing: border-box;
   overflow-y: auto;
+  overflow-x: hidden;
   scrollbar-width: none;
   -ms-overflow-style: none;
   transition: width var(--obx-splitter-motion, 120ms) ease;
@@ -81,14 +175,83 @@ html, body {
 .nav-sidebar::-webkit-scrollbar { display: none; }
 .nav-sidebar.nav-hidden { display: none; }
 
+/* 折叠为紧凑图标轨（~52px），隐藏文案与拖动把手 */
+.nav-sidebar.nav-collapsed {
+  width: 52px !important;
+  padding: 0 6px 12px;
+}
+.nav-sidebar.nav-collapsed + .obx-splitter {
+  display: none !important;
+  pointer-events: none;
+}
+
 .logo {
-  padding: 20px 12px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 16px 8px 14px 12px;
   margin-bottom: 6px;
   font-size: 18px;
   font-weight: 700;
   letter-spacing: 0.5px;
   border-bottom: 1px solid var(--border);
   color: var(--text-primary);
+  min-height: 52px;
+  box-sizing: border-box;
+}
+.logo-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.nav-collapse-btn {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+.nav-collapse-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.nav-collapse-btn svg {
+  width: 16px;
+  height: 16px;
+  pointer-events: none;
+}
+
+.nav-sidebar.nav-collapsed .logo {
+  justify-content: center;
+  padding: 12px 0;
+}
+.nav-sidebar.nav-collapsed .logo-text,
+.nav-sidebar.nav-collapsed .nav-item .text {
+  display: none;
+}
+.nav-sidebar.nav-collapsed .nav-item {
+  justify-content: center;
+  padding: 9px 0;
+  gap: 0;
+}
+
+/* 壳联动弹窗暗化遮罩：插件 iframe 打开弹窗时平滑暗化外层导航与顶栏 */
+.shell-modal-dim {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  background: var(--bg-overlay);
+  cursor: pointer;
+  transition: opacity var(--transition-fast);
 }
 
 .nav-item {
@@ -142,8 +305,9 @@ html, body {
   /* 原生壳调整网页缩放时，内容布局视口会变矮，按倒数补回物理可用高度。 */
   height: calc(100dvh * var(--native-content-inverse, 1));
 }
-.native-shell > .nav-sidebar { display: none; }
-.native-shell > .main-view {
+.native-shell .shell-body { display: block; height: 100%; }
+.native-shell .shell-body > .nav-sidebar { display: none; }
+.native-shell .shell-body > .main-view {
   display: block;
   width: 100%;
   height: 100%;
@@ -272,11 +436,20 @@ html, body {
 /* ===== 玻璃壳 =====
    `html[data-shell-glass="on"]` 由 src/core/background.ts 写入（同一个属性也是插件页
    的开关）。只在开启且已设置背景图时命中，所以默认外观与改动前逐值相同。 */
-html[data-shell-glass="on"] .main-view {
+html[data-shell-glass="on"] .main-view,
+html.has-bg-image .main-view {
   background-color: transparent;
 }
 
-html[data-shell-glass="on"] .nav-sidebar {
+html[data-shell-glass="on"] .shell-titlebar,
+html.has-bg-image .shell-titlebar {
+  background: color-mix(in srgb, var(--bg-sidebar) var(--glass-alpha), transparent);
+  backdrop-filter: blur(var(--glass-blur));
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+}
+
+html[data-shell-glass="on"] .nav-sidebar,
+html.has-bg-image .nav-sidebar {
   /* 玻璃开启时让导航栏按 --glass-alpha 透出 .app-shell::before 背景图并启用模糊。 */
   background: color-mix(in srgb, var(--bg-sidebar) var(--glass-alpha), transparent);
   backdrop-filter: blur(var(--glass-blur));
@@ -284,7 +457,9 @@ html[data-shell-glass="on"] .nav-sidebar {
 }
 
 html[data-shell-glass="on"] .settings-nav,
-html[data-shell-glass="on"] .settings-card {
+html[data-shell-glass="on"] .settings-card,
+html.has-bg-image .settings-nav,
+html.has-bg-image .settings-card {
   background: color-mix(in srgb, var(--bg-surface) var(--glass-alpha), transparent);
   backdrop-filter: blur(var(--glass-blur));
   -webkit-backdrop-filter: blur(var(--glass-blur));

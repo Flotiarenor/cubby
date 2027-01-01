@@ -303,5 +303,8 @@ export function mergeChromeState(state, data) {
   if (Array.isArray(data.statusItems)) {
     next.statusItems = data.statusItems
   }
+  if (typeof data.modalOpen === 'boolean') {
+    next.modalOpen = data.modalOpen
+  }
   return next
 }

@@ -92,6 +92,10 @@ function onRailFooter(): void {
   const footer = railFooter.value
   emit('action', 'chrome:rail-footer', { id: footer?.id || 'add' })
 }
+
+function onModalDimClick(): void {
+  emit('action', 'chrome:modal-close')
+}
 const ui = computed<PluginChromeState>(() => props.state || {
   title: brand.value.title || props.plugin.displayName,
   subtitle: brand.value.subtitle || '',
@@ -752,6 +756,7 @@ onBeforeUnmount(() => {
           <span v-else aria-hidden="true">+</span>
         </button>
       </template>
+      <div v-if="ui.modalOpen" class="plugin-chrome-dim" aria-hidden="true" @click="onModalDimClick"></div>
     </aside>
 
     <aside
@@ -889,6 +894,7 @@ onBeforeUnmount(() => {
           <span class="plugin-status-text" :title="ui.status.text">{{ ui.status.text }}</span>
         </template>
       </div>
+      <div v-if="ui.modalOpen" class="plugin-chrome-dim" aria-hidden="true" @click="onModalDimClick"></div>
     </aside>
 
     <div class="plugin-main">
@@ -1042,6 +1048,7 @@ onBeforeUnmount(() => {
             </div>
           </template>
         </div>
+        <div v-if="ui.modalOpen" class="plugin-chrome-dim" aria-hidden="true" @click="onModalDimClick"></div>
       </div>
       <div
         ref="measureRef"

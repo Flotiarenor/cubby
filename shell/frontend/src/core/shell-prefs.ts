@@ -16,14 +16,15 @@ import { useBridge } from './bridge'
 import { isStorableVarValue, isValidVarName } from './var-rules'
 import {
   clampGlassValue, DEFAULT_PREFS, GLASS_LIMITS, mergePatch, normalizePrefs,
-  type BackgroundFit, type BackgroundPrefs, type ShellPrefs, type StartPage,
-  type StartupPrefs, type Theme,
+  type BackgroundFit, type BackgroundPrefs, type NavPluginMode, type NavPrefs,
+  type ShellPrefs, type StartPage, type StartupPrefs, type Theme,
 } from './prefs-model'
 
 export {
-  BACKGROUND_FIT_VALUES, clampGlassValue, DEFAULT_PREFS, GLASS_LIMITS, SIDEBAR_WIDTH,
-  type BackgroundFit, type BackgroundPrefs, type ShellPrefs, type StartPage,
-  type StartupPrefs, type Theme,
+  BACKGROUND_FIT_VALUES, clampGlassValue, DEFAULT_PREFS, GLASS_LIMITS, NAV_PLUGIN_MODES,
+  SIDEBAR_WIDTH,
+  type BackgroundFit, type BackgroundPrefs, type NavPluginMode, type NavPrefs,
+  type ShellPrefs, type StartPage, type StartupPrefs, type Theme,
 } from './prefs-model'
 
 /** 后端返回的、在 index.html 里注入的首屏状态。 */
@@ -311,6 +312,29 @@ export function setShellBackground(patch: Partial<BackgroundPrefs>): void {
 export function setShellStartup(patch: Partial<StartupPrefs>): void {
   state.startup = { ...state.startup, ...patch }
   patchShellPrefs({ startup: patch })
+}
+
+export function setShellNavCollapsed(collapsed: boolean): void {
+  const next = collapsed === true
+  state.nav = { ...state.nav, collapsed: next }
+  patchShellPrefs({ nav: { collapsed: next } })
+}
+
+export function getShellNavPluginMode(plugin: string): NavPluginMode {
+  const mode = state.nav.plugins[plugin]
+  return mode === 'expanded' || mode === 'collapsed' ? mode : 'inherit'
+}
+
+export function setShellNavPluginMode(plugin: string, mode: NavPluginMode): void {
+  if (!plugin) return
+  const nextPlugins = { ...state.nav.plugins }
+  if (mode === 'inherit') {
+    delete nextPlugins[plugin]
+  } else {
+    nextPlugins[plugin] = mode
+  }
+  state.nav = { ...state.nav, plugins: nextPlugins }
+  patchShellPrefs({ nav: { plugins: { [plugin]: mode } } })
 }
 
 /** 上报当前所在页面：后端只放内存，安全退出（或空闲兜底）时才提交到 `last_route`。 */

@@ -88,17 +88,13 @@
                      data-sub="成员私密签名文字频道">
               <div class="gm-chat-stage">
                 <div class="gm-chat-surface">
-                  <div class="gm-chat-head">
-                    <div class="gm-chat-head-left">
-                      <span class="gm-chat-hash" aria-hidden="true">#</span>
-                      <h2 id="chat-channel-name">综合</h2>
-                      <span class="gm-chat-head-sep" aria-hidden="true"></span>
-                      <div id="chat-channel-topic" class="gm-chat-topic"></div>
-                    </div>
-                    <div class="gm-actions">
-                      <button type="button" class="btn btn-sm" id="btn-chat-archived" hidden>已归档</button>
-                      <button type="button" class="btn btn-sm" id="btn-chat-manage" hidden>频道管理</button>
-                    </div>
+                  <div class="gm-sr-only" aria-hidden="true">
+                    <h2 id="chat-channel-name">综合</h2>
+                    <div id="chat-channel-topic"></div>
+                  </div>
+                  <div class="gm-chat-corner-actions">
+                    <button type="button" class="btn btn-sm" id="btn-chat-archived" hidden>已归档</button>
+                    <button type="button" class="btn btn-sm" id="btn-chat-manage" hidden>频道管理</button>
                   </div>
                   <div id="chat-notices" class="gm-chat-notices" role="status" aria-live="polite" hidden></div>
                   <div id="chat-messages" class="gm-chat-messages obx-scroll" aria-live="polite"></div>

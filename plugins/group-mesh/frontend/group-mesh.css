@@ -1041,6 +1041,7 @@ body,
 }
 
 #app .gm-chat-surface {
+  position: relative;
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -1049,59 +1050,147 @@ body,
   background: var(--bg-app);
 }
 
-#app .gm-chat-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 38px;
-  padding: 5px 18px;
-  box-sizing: border-box;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
-  background: color-mix(in srgb, var(--bg-surface) 60%, var(--bg-app));
-  flex-shrink: 0;
-}
-
-#app .gm-chat-head-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  flex: 1;
-}
-
-#app .gm-chat-hash {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 17px;
-  font-weight: 700;
-  color: var(--text-muted);
-  line-height: 1;
-  flex-shrink: 0;
-}
-
-#app .gm-chat-head h2 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--text-primary);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-#app .gm-chat-head-sep {
+/* 保留给无障碍与契约查询的隐藏标题节点（宿主顶栏直接承担 # 频道名 · 主题） */
+#app .gm-sr-only {
+  position: absolute;
   width: 1px;
-  height: 14px;
-  background: var(--border);
-  flex-shrink: 0;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
-#app .gm-chat-topic {
-  font-size: 12px;
-  color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
+/* 极轻的右上角频道管理入口，消除重复整条顶栏 */
+#app .gm-chat-corner-actions {
+  position: absolute;
+  top: 10px;
+  right: 16px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#app .gm-chat-corner-actions:not(:has(> button:not([hidden]))) {
+  display: none;
+}
+
+#app .gm-chat-corner-actions .btn {
+  background: color-mix(in srgb, var(--bg-surface) 88%, transparent);
+  box-shadow: var(--shadow-sm);
+}
+
+/* ===== 壁纸透出与单层毛玻璃（对齐 QQ / 设置页通透质感） ===== */
+html.has-bg-image body,
+html.has-bg-image #app,
+html.has-bg-image #app .gm-main,
+html.has-bg-image #app .gm-content,
+html.has-bg-image #app .gm-onboarding,
+html.has-bg-image #app .gm-chat-surface,
+html.has-bg-image #app .gm-chat-messages,
+html.has-bg-image #app .gm-chat-compose,
+html[data-shell-glass="on"] body,
+html[data-shell-glass="on"] #app,
+html[data-shell-glass="on"] #app .gm-main,
+html[data-shell-glass="on"] #app .gm-content,
+html[data-shell-glass="on"] #app .gm-onboarding,
+html[data-shell-glass="on"] #app .gm-chat-surface,
+html[data-shell-glass="on"] #app .gm-chat-messages,
+html[data-shell-glass="on"] #app .gm-chat-compose {
+  background: transparent;
+}
+
+html.has-bg-image #app .gm-card,
+html.has-bg-image #app .gm-ann-bar,
+html.has-bg-image #app .gm-banner,
+html.has-bg-image #app .gm-member-drawer,
+html.has-bg-image #app .gm-chat-input-tray,
+html.has-bg-image #app .gm-chat-reply-bar,
+html.has-bg-image #app .gm-chat-attachment-bar,
+html.has-bg-image #app .gm-chat-msg-actions,
+html.has-bg-image #app .gm-chat-attachment,
+html.has-bg-image #app .gm-chat-code,
+html.has-bg-image #app .gm-chat-corner-actions .btn,
+html[data-shell-glass="on"] #app .gm-card,
+html[data-shell-glass="on"] #app .gm-ann-bar,
+html[data-shell-glass="on"] #app .gm-banner,
+html[data-shell-glass="on"] #app .gm-member-drawer,
+html[data-shell-glass="on"] #app .gm-chat-input-tray,
+html[data-shell-glass="on"] #app .gm-chat-reply-bar,
+html[data-shell-glass="on"] #app .gm-chat-attachment-bar,
+html[data-shell-glass="on"] #app .gm-chat-msg-actions,
+html[data-shell-glass="on"] #app .gm-chat-attachment,
+html[data-shell-glass="on"] #app .gm-chat-code,
+html[data-shell-glass="on"] #app .gm-chat-corner-actions .btn {
+  background: color-mix(in srgb, var(--bg-surface) var(--plugin-bg-alpha, var(--glass-alpha)), transparent);
+  backdrop-filter: blur(var(--glass-blur));
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+}
+
+html.has-bg-image #app .gm-hero-card,
+html[data-shell-glass="on"] #app .gm-hero-card {
+  background:
+    radial-gradient(
+      520px 180px at 0% 0%,
+      color-mix(in srgb, var(--accent) 12%, transparent),
+      transparent 70%
+    ),
+    color-mix(in srgb, var(--bg-surface) var(--plugin-bg-alpha, var(--glass-alpha)), transparent);
+  backdrop-filter: blur(var(--glass-blur));
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+}
+
+html.has-bg-image #app .gm-chat-msg:hover,
+html.has-bg-image #app .gm-chat-msg:focus-within,
+html[data-shell-glass="on"] #app .gm-chat-msg:hover,
+html[data-shell-glass="on"] #app .gm-chat-msg:focus-within {
+  background: color-mix(in srgb, var(--bg-surface) calc(var(--plugin-bg-alpha, var(--glass-alpha)) * 0.55), transparent);
+  backdrop-filter: blur(calc(var(--glass-blur) * 0.5));
+  -webkit-backdrop-filter: blur(calc(var(--glass-blur) * 0.5));
+}
+
+html.has-bg-image #app .gm-chat-msg-body,
+html[data-shell-glass="on"] #app .gm-chat-msg-body {
+  display: inline-block;
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 5px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-surface) var(--plugin-bg-alpha, var(--glass-alpha)), transparent);
+  border: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+  backdrop-filter: blur(calc(var(--glass-blur) * 0.6));
+  -webkit-backdrop-filter: blur(calc(var(--glass-blur) * 0.6));
+}
+
+html.has-bg-image #app .gm-chat-reply-quote,
+html[data-shell-glass="on"] #app .gm-chat-reply-quote {
+  background: color-mix(in srgb, var(--bg-surface) var(--plugin-bg-alpha, var(--glass-alpha)), transparent);
+  backdrop-filter: blur(calc(var(--glass-blur) * 0.5));
+  -webkit-backdrop-filter: blur(calc(var(--glass-blur) * 0.5));
+}
+
+html.has-bg-image #app .gm-service-item,
+html.has-bg-image #app .gm-row-item,
+html.has-bg-image #app .gm-remote-peers,
+html.has-bg-image #app .gm-remote-files,
+html.has-bg-image #app .gm-gov-block,
+html.has-bg-image #app .gm-lan-strip,
+html.has-bg-image #app .gm-lan-config,
+html.has-bg-image #app .gm-lan-tutorial,
+html.has-bg-image #app .gm-lan-room,
+html[data-shell-glass="on"] #app .gm-service-item,
+html[data-shell-glass="on"] #app .gm-row-item,
+html[data-shell-glass="on"] #app .gm-remote-peers,
+html[data-shell-glass="on"] #app .gm-remote-files,
+html[data-shell-glass="on"] #app .gm-gov-block,
+html[data-shell-glass="on"] #app .gm-lan-strip,
+html[data-shell-glass="on"] #app .gm-lan-config,
+html[data-shell-glass="on"] #app .gm-lan-tutorial,
+html[data-shell-glass="on"] #app .gm-lan-room {
+  background: color-mix(in srgb, var(--bg-app) 45%, transparent);
 }
 
 #app .gm-chat-notices {

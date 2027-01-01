@@ -147,6 +147,39 @@
     return Promise.resolve(true);
   }
 
+  var lastModalOpen = false;
+
+  function currentModalOpen() {
+    return Boolean(document.querySelector('.modal.active'));
+  }
+
+  function syncModalOpen() {
+    var open = currentModalOpen();
+    if (open === lastModalOpen) { return; }
+    lastModalOpen = open;
+    if (chromeClient && typeof chromeClient.chrome === 'function') {
+      chromeClient.chrome({ modalOpen: open });
+    } else if (window.ChromeClient && typeof window.ChromeClient.post === 'function') {
+      window.ChromeClient.post({ type: 'cubby:chrome', modalOpen: open });
+    }
+  }
+
+  function closeAllModals() {
+    var activeModals = document.querySelectorAll('.modal.active');
+    for (var i = 0; i < activeModals.length; i += 1) {
+      var node = activeModals[i];
+      if (node.id) {
+        closeModal(node.id);
+      } else if (window.Shell && window.Shell.dialog && typeof window.Shell.dialog.close === 'function') {
+        window.Shell.dialog.close(node);
+        node.classList.remove('active');
+      } else {
+        node.classList.remove('active');
+      }
+    }
+    syncModalOpen();
+  }
+
   function openModal(id) {
     var node = el(id);
     if (!node) { return; }
@@ -154,6 +187,7 @@
     if (window.Shell && window.Shell.dialog && typeof window.Shell.dialog.open === 'function') {
       window.Shell.dialog.open(node);
     }
+    syncModalOpen();
   }
 
   function closeModal(id) {
@@ -164,6 +198,7 @@
     } else {
       node.classList.remove('active');
     }
+    syncModalOpen();
   }
 
   function copyText(value, okLabel) {
@@ -235,11 +270,11 @@
       : null;
     if (channel) {
       return {
-        title: formatChannelName(channel.channel_id, channel.name),
+        title: '# ' + formatChannelName(channel.channel_id, channel.name),
         sub: channel.topic || '成员私密签名频道'
       };
     }
-    return { title: '文字频道', sub: '成员私密签名频道' };
+    return { title: '# 文字频道', sub: '成员私密签名频道' };
   }
 
   function pushChrome() {
@@ -432,6 +467,7 @@
       },
       status: { text: singleStatusText, state: singleStatusState },
       statusItems: statusItems,
+      modalOpen: currentModalOpen(),
       view: currentViewId(),
       freshness_scope: ''
     });
@@ -1387,6 +1423,10 @@
           && typeof window.GroupMeshChat.openCreateChannelDialog === 'function') {
         window.GroupMeshChat.openCreateChannelDialog();
       }
+      return;
+    }
+    if (action === 'chrome:modal-close') {
+      closeAllModals();
     }
   }
 
@@ -1410,6 +1450,18 @@
         renderMemberDrawer(state.status);
         pushChrome();
       });
+    }
+
+    // 同步对话框自身关闭（Esc / 点击 iframe 内遮罩）回壳遮罩状态
+    document.addEventListener('modal:close', function () {
+      window.setTimeout(syncModalOpen, 0);
+    });
+    if (typeof MutationObserver === 'function') {
+      var modalNodes = document.querySelectorAll('.modal');
+      var modalObserver = new MutationObserver(function () { syncModalOpen(); });
+      for (var mi = 0; mi < modalNodes.length; mi += 1) {
+        modalObserver.observe(modalNodes[mi], { attributes: true, attributeFilter: ['class'] });
+      }
     }
 
     // 创建/加入空间弹窗
