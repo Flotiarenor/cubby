@@ -1169,6 +1169,33 @@ def create_app(config: dict, plugin_manager: PluginManager) -> Flask:
         # 兼容旧路径：/files/<path>
         return serve_media_file(filepath, request.args.get('plugin', ''))
 
+    @app.route('/api/group-mesh/chat-blob/<space_id>/<sha256>')
+    def serve_group_mesh_chat_blob(space_id: str, sha256: str):
+        instance = plugin_manager.get_plugin_instance('group-mesh')
+        chat_api = getattr(instance, 'chat', None) if instance is not None else None
+        blobs = getattr(chat_api, 'blobs', None) if chat_api is not None else None
+        if blobs is None:
+            abort(404)
+        try:
+            info = blobs.get_attachment_preview_info(space_id, sha256)
+        except Exception:
+            abort(403)
+        if not isinstance(info, dict) or not info.get('success'):
+            abort(404)
+        blob_path = blobs.blob_path(space_id, sha256)
+        if blob_path is None or not blob_path.is_file():
+            abort(404)
+        raw_headers = info.get('headers')
+        headers: dict = raw_headers if isinstance(raw_headers, dict) else {}
+        content_type = str(headers.get('Content-Type') or 'application/octet-stream')
+        resp = send_file(blob_path, mimetype=content_type, conditional=True)
+        resp.headers['X-Content-Type-Options'] = 'nosniff'
+        resp.headers['Cache-Control'] = 'private, max-age=86400'
+        disposition = headers.get('Content-Disposition')
+        if isinstance(disposition, str) and disposition:
+            resp.headers['Content-Disposition'] = disposition
+        return resp
+
     @app.route('/file')
     def serve_file_query():
         # 新路径：/file?path=<urlencoded>&plugin=<name>

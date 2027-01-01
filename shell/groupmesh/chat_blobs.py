@@ -1306,16 +1306,25 @@ class ChatBlobStore:
             out.append((dkey, eps[0] if eps else None))
         return out
 
+    def preview_url_for(self, space_id: str, sha256: str) -> str:
+        return f'/api/group-mesh/chat-blob/{space_id}/{sha256}'
+
     def _task_snapshot(self, task: Dict[str, Any]) -> Dict[str, Any]:
-        return {
+        sid = str(task.get('space_id') or '')
+        sha = str(task.get('sha256') or '')
+        state = str(task.get('state') or 'failed')
+        snap: Dict[str, Any] = {
             'success': True,
-            'space_id': str(task.get('space_id') or ''),
-            'sha256': str(task.get('sha256') or ''),
-            'state': str(task.get('state') or 'failed'),
+            'space_id': sid,
+            'sha256': sha,
+            'state': state,
             'bytes_done': int(task.get('bytes_done') or 0),
             'total_bytes': int(task.get('total_bytes') or 0),
             'error': task.get('error'),
         }
+        if state in ('cached', 'pinned') and sid and sha:
+            snap['url'] = self.preview_url_for(sid, sha)
+        return snap
 
     def fetch_attachment(
         self,
@@ -1348,6 +1357,7 @@ class ChatBlobStore:
                 'state': 'cached',
                 'bytes_done': size,
                 'total_bytes': size,
+                'url': self.preview_url_for(space_id, sha),
                 'error': None,
             }
         peer_ref = str(peer_device_key or '').strip()
@@ -1573,6 +1583,7 @@ class ChatBlobStore:
                 'state': 'cached',
                 'bytes_done': size,
                 'total_bytes': size,
+                'url': self.preview_url_for(space_id, sha),
                 'error': None,
             }
         with self._fetch_lock:

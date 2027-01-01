@@ -451,19 +451,29 @@
     return { tier: 3, category: 'file', ext: ext, icon: 'file', badge: ext ? ext.slice(1).toUpperCase() : '文件' };
   }
 
+  function normalizeAttachmentStateEntry(entry) {
+    if (!entry) { return { state: 'remote_only' }; }
+    var out = typeof entry === 'string' ? { state: entry } : Object.assign({}, entry);
+    if (out.state === 'pinned') { out.state = 'cached'; }
+    if (out.state === 'missing') { out.state = 'remote_only'; }
+    return out;
+  }
+
   function attachmentStateOf(message, attachment, stateMap) {
     var sha = attachment && attachment.sha256 ? String(attachment.sha256) : '';
     if (sha && stateMap && stateMap[sha]) {
-      return stateMap[sha];
+      return normalizeAttachmentStateEntry(stateMap[sha]);
     }
     var local = message && message.local;
+    if (local && local.attachment_states && typeof local.attachment_states === 'object' && sha && local.attachment_states[sha]) {
+      return normalizeAttachmentStateEntry(local.attachment_states[sha]);
+    }
     if (local && local.attachment_state) {
       if (typeof local.attachment_state === 'string') {
-        return { state: local.attachment_state };
+        return normalizeAttachmentStateEntry({ state: local.attachment_state });
       }
       if (typeof local.attachment_state === 'object' && sha && local.attachment_state[sha]) {
-        var value = local.attachment_state[sha];
-        return typeof value === 'string' ? { state: value } : value;
+        return normalizeAttachmentStateEntry(local.attachment_state[sha]);
       }
     }
     return { state: 'remote_only' };
@@ -1641,6 +1651,19 @@
         if (!att || !att.sha256) { return; }
         var sha = String(att.sha256);
         if (state.attachmentStates[sha]) { return; }
+        var detailed = msg.local && msg.local.attachment_states && msg.local.attachment_states[sha];
+        if (detailed && typeof detailed === 'object') {
+          var norm = normalizeAttachmentStateEntry(detailed);
+          if (norm.state === 'cached' && norm.url) {
+            state.attachmentStates[sha] = {
+              state: 'cached',
+              bytes_done: Number(att.size || 0),
+              total_bytes: Number(att.size || 0),
+              url: norm.url
+            };
+            return;
+          }
+        }
         var localState = msg.local && msg.local.attachment_state;
         var value = '';
         if (typeof localState === 'string') {

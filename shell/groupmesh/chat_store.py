@@ -2622,11 +2622,14 @@ class ChatStore:
                     has_thumb, duration_ms = thumb_info_cache[sha]
                     att['has_thumb'] = has_thumb
                     att['duration_ms'] = duration_ms
-                    attachment_states_detailed[sha] = {
+                    detail: Dict[str, Any] = {
                         'state': state,
                         'has_thumb': has_thumb,
                         'duration_ms': duration_ms,
                     }
+                    if state in ('cached', 'pinned'):
+                        detail['url'] = f'/api/group-mesh/chat-blob/{space_id}/{sha}'
+                    attachment_states_detailed[sha] = detail
             wire['local'] = {
                 'arrival_seq': int(record.get('arrival_seq') or 0),
                 'attachment_state': attachment_states,
