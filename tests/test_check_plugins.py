@@ -154,12 +154,16 @@ class RemovedChromeFieldsTests(unittest.TestCase):
         self.assertTrue(any('未知字段' in error and 'content' in error for error in errors),
                         errors)
 
-    def test_nav_dynamic_is_unknown_field(self):
-        errors = self._errors(nav=[{
+    def test_nav_dynamic_accepts_bool_and_rejects_non_bool(self):
+        ok_errors = self._errors(nav=[{
             'id': 'g', 'dynamic': True, 'items': [{'id': 'i', 'label': '项'}],
         }])
-        self.assertTrue(any('未知字段' in error and 'dynamic' in error for error in errors),
-                        errors)
+        self.assertEqual(ok_errors, [], ok_errors)
+        bad_errors = self._errors(nav=[{
+            'id': 'g', 'dynamic': 'yes', 'items': [{'id': 'i', 'label': '项'}],
+        }])
+        self.assertTrue(any('dynamic' in error and 'true/false' in error for error in bad_errors),
+                        bad_errors)
 
     def test_status_kind_text_is_rejected(self):
         errors = self._errors(status={'kind': 'text'})

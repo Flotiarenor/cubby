@@ -104,7 +104,7 @@ def make_status(
         'announcement': '今晚八点联机',
         'lan_discovery_enabled': lan_discovery_enabled,
     }
-    spaces = [space] + list(extra_spaces or [])
+    spaces = [space, *list(extra_spaces or [])]
     return {
         'success': True,
         'revision': 5,
@@ -783,7 +783,7 @@ class GroupMeshChatE2ETest(unittest.TestCase):
         self.assertTrue(anchors, '合法 https 链接应渲染为可点击链接')
         for href in anchors:
             self.assertTrue(
-                href.startswith('http://') or href.startswith('https://'),
+                href.startswith(('http://', 'https://')),
                 f'聊天内链接只允许 http/https，实得：{href}',
             )
         self.assertFalse(

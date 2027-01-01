@@ -395,8 +395,7 @@ impl AgentHandle {
                 .await
                 .map(|v| (v, Vec::new())),
             "crypto.verify_chat_message" => {
-                let msg_id =
-                    verify_chat_message(&body).map_err(|e| (e.code(), e.to_string()))?;
+                let msg_id = verify_chat_message(&body).map_err(|e| (e.code(), e.to_string()))?;
                 Ok((json!({ "valid": true, "msg_id": msg_id }), Vec::new()))
             }
             "crypto.verify_space_roster" => {

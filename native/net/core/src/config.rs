@@ -366,9 +366,7 @@ impl PeerConfig {
             let cidr = entry.parse_cidr()?;
             if is_v3 {
                 let space_id = entry.space_id().ok_or_else(|| {
-                    ConfigError(
-                        "tunnel/4 peer allowed_ips entries must carry space_id".to_owned(),
-                    )
+                    ConfigError("tunnel/4 peer allowed_ips entries must carry space_id".to_owned())
                 })?;
                 let space_cidr = space_cidrs.get(space_id).ok_or_else(|| {
                     ConfigError(format!(

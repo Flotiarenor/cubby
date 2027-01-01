@@ -238,9 +238,9 @@ fn is_valid_channel_id(text: &str) -> bool {
     if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
         return false;
     }
-    bytes[1..].iter().all(|b| {
-        b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'-'
-    })
+    bytes[1..]
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'-')
 }
 
 fn is_valid_mime(mime: &str) -> bool {
@@ -527,7 +527,10 @@ fn validate_space_roster_unsigned(map: &Map<String, Value>) -> Result<Vec<u8>, C
             "announcement exceeds 2000 chars".to_owned(),
         ));
     }
-    if !map.get("lan_discovery_enabled").is_some_and(Value::is_boolean) {
+    if !map
+        .get("lan_discovery_enabled")
+        .is_some_and(Value::is_boolean)
+    {
         return Err(CryptoError::BadRequest(
             "lan_discovery_enabled must be a boolean".to_owned(),
         ));
@@ -878,7 +881,7 @@ fn validate_chat_attachment(entry: &Value) -> Result<(), CryptoError> {
         }
     }
     let name = require_str(attachment, "name")?;
-    if name.as_bytes().is_empty() || name.as_bytes().len() > 128 {
+    if name.is_empty() || name.len() > 128 {
         return Err(CryptoError::BadRequest(
             "attachment name length must be 1..=128 bytes".to_owned(),
         ));
@@ -937,10 +940,8 @@ fn validate_chat_message_unsigned(
         "author_account",
         require_str(map, "author_account")?,
     )?;
-    let _ = decode_b64_exact::<ML_DSA_65_PK_LEN>(
-        "author_device",
-        require_str(map, "author_device")?,
-    )?;
+    let _ =
+        decode_b64_exact::<ML_DSA_65_PK_LEN>("author_device", require_str(map, "author_device")?)?;
     if !is_lower_hex(require_str(map, "stream_id")?, 32) {
         return Err(CryptoError::BadRequest(
             "stream_id must be 32 lowercase hex characters".to_owned(),
@@ -972,7 +973,7 @@ fn validate_chat_message_unsigned(
         ));
     }
     let body = require_str(map, "body")?;
-    if body.chars().count() > 4000 || body.as_bytes().len() > 16 * 1024 {
+    if body.chars().count() > 4000 || body.len() > 16 * 1024 {
         return Err(CryptoError::BadRequest(
             "body must be <= 4000 chars and <= 16 KiB".to_owned(),
         ));
@@ -1004,10 +1005,7 @@ fn validate_chat_message_unsigned(
             "unsigned chat message exceeds 48 KiB limit".to_owned(),
         ));
     }
-    let msg_id = hex_encode(&sha256_concat(&[
-        ID_PREFIX_CHAT_MESSAGE,
-        &base_canonical,
-    ]));
+    let msg_id = hex_encode(&sha256_concat(&[ID_PREFIX_CHAT_MESSAGE, &base_canonical]));
     let mut with_id = map.clone();
     with_id.insert("msg_id".to_owned(), Value::String(msg_id.clone()));
     let canonical = canonical_json_bytes(&Value::Object(with_id))
@@ -1076,10 +1074,8 @@ pub fn verify_chat_message(message: &Value) -> Result<String, CryptoError> {
             "chat message msg_id does not match canonical content".to_owned(),
         ));
     }
-    let author_device = decode_b64_exact::<ML_DSA_65_PK_LEN>(
-        "author_device",
-        require_str(&map, "author_device")?,
-    )?;
+    let author_device =
+        decode_b64_exact::<ML_DSA_65_PK_LEN>("author_device", require_str(&map, "author_device")?)?;
     let sig = extract_sig(message)?;
     verify_mldsa65_domain(&author_device, DOMAIN_CHAT_MESSAGE, &canonical, &sig)?;
     let mut full_map = map;
@@ -1270,10 +1266,7 @@ mod tests {
             signed.get("msg_id").and_then(Value::as_str),
             Some(pre_id.as_str())
         );
-        assert_eq!(
-            verify_chat_message(&signed).expect("verify chat"),
-            pre_id
-        );
+        assert_eq!(verify_chat_message(&signed).expect("verify chat"), pre_id);
 
         // Unknown fields and broken msg_id/sig are rejected.
         let mut extra = signed.clone();
@@ -1333,10 +1326,10 @@ mod tests {
         assert!(sign_chat_message(&device, &blank).is_err());
 
         let mut oversized = draft.clone();
-        oversized.as_object_mut().expect("object").insert(
-            "body".to_owned(),
-            json!("a".repeat(16 * 1024 + 1)),
-        );
+        oversized
+            .as_object_mut()
+            .expect("object")
+            .insert("body".to_owned(), json!("a".repeat(16 * 1024 + 1)));
         assert!(sign_chat_message(&device, &oversized).is_err());
     }
 }

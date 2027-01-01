@@ -239,16 +239,14 @@ async fn apply_config(controller: &dyn TunnelController, params: Value) -> Resul
     };
     let config: TunnelConfig = serde_json::from_value(config_value)
         .map_err(|e| IpcError::new(err_code, format!("invalid config: {e}")))?;
-    config
-        .validate()
-        .map_err(|e| {
-            let message = format!("invalid config: {e}");
-            if message.contains("unsupported tunnel schema") {
-                IpcError::new(ErrorCode::UnsupportedSchema, message)
-            } else {
-                IpcError::new(err_code, message)
-            }
-        })?;
+    config.validate().map_err(|e| {
+        let message = format!("invalid config: {e}");
+        if message.contains("unsupported tunnel schema") {
+            IpcError::new(ErrorCode::UnsupportedSchema, message)
+        } else {
+            IpcError::new(err_code, message)
+        }
+    })?;
     controller.apply_config(config).await
 }
 

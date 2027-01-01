@@ -94,6 +94,9 @@ HIDDEN_IMPORTS = [
     'shell.groupmesh.space_dag',
     'shell.groupmesh.file_plane',
     'shell.groupmesh.coordinator',
+    'shell.groupmesh.chat_store',
+    'shell.groupmesh.chat_blobs',
+    'shell.groupmesh.lan_gateway',
     'flask.json.provider',
     'werkzeug.serving',
     'jinja2.ext',              # Flask 内部依赖

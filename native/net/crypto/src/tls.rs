@@ -34,8 +34,7 @@ use crate::x509_ed25519::{
 
 pub const EXPORTER_AUTH_BIND: &[u8] = b"EXPORTER-cubby-auth-bind-v1";
 pub const EXPORTER_WG_PSK: &[u8] = b"EXPORTER-cubby-wg-psk-v1";
-pub const M2_AUTH_CAPABILITIES: &[&str] =
-    &["dag.v2", "files.v1", "chat.v1", "lan-gateway.v1"];
+pub const M2_AUTH_CAPABILITIES: &[&str] = &["dag.v2", "files.v1", "chat.v1", "lan-gateway.v1"];
 const DOMAIN_AUTH_BIND: &[u8] = b"cubby/auth-bind/v1\0";
 const DOMAIN_PAIR_BIND: &[u8] = b"cubby/pair-bind/v1\0";
 

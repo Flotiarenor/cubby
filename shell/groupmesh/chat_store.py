@@ -14,11 +14,10 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple, TypeGuard, cast
 
 from .agent_bridge import MeshError
 from .space_dag import (
-    SpaceStore,
     _all_devices_map,
     atomic_write_json,
     now_ts,
@@ -53,7 +52,7 @@ _SPACE_AUX_LOCKS_GUARD = threading.Lock()
 _SPACE_AUX_LOCKS: Dict[str, threading.RLock] = {}
 
 
-def _is_strict_int(value: Any) -> bool:
+def _is_strict_int(value: Any) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
@@ -168,9 +167,9 @@ class ChatStore:
     ) -> None:
         if coord_or_store is None and store is not None:
             coord_or_store = store
-        if agent is None and hasattr(coord_or_store, 'store') and hasattr(coord_or_store, 'agent'):
+        if coord_or_store is not None and agent is None and hasattr(coord_or_store, 'store') and hasattr(coord_or_store, 'agent'):
             self._coord: Any = coord_or_store
-            self.store: SpaceStore = coord_or_store.store
+            self.store: Any = coord_or_store.store
             self.agent: Any = coord_or_store.agent
             self.notifier: Any = notifier if notifier is not None else getattr(coord_or_store, 'notifier', None)
         else:
@@ -466,11 +465,12 @@ class ChatStore:
         if pending is not None:
             if not isinstance(pending, dict):
                 return None
+            pending_seq = pending.get('seq')
+            if not _is_strict_int(pending_seq) or int(pending_seq) < 1:
+                return None
             if not isinstance(pending.get('stream_id'), str) or not _HEX32_RE.fullmatch(
                 str(pending.get('stream_id') or '')
             ):
-                return None
-            if not _is_strict_int(pending.get('seq')) or int(pending.get('seq') or 0) < 1:
                 return None
             if not isinstance(pending.get('msg_id'), str) or not _HEX64_RE.fullmatch(
                 str(pending.get('msg_id') or '')
@@ -915,7 +915,8 @@ class ChatStore:
                 raise MeshError('forbidden', '本机设备不在该空间当前有效名单内')
 
             state = self._recover_stream_state_locked(sid, cid, create_if_missing=True)
-            nonce_idx = state.get('nonce_index') if isinstance(state.get('nonce_index'), dict) else {}
+            raw_nonce_idx = state.get('nonce_index')
+            nonce_idx: Dict[str, Any] = raw_nonce_idx if isinstance(raw_nonce_idx, dict) else {}
             cached = nonce_idx.get(nonce)
             if isinstance(cached, dict):
                 cached_msg_id = str(cached.get('msg_id') or '')
@@ -946,7 +947,7 @@ class ChatStore:
                     if same_payload and refs_in and self._blobs is not None:
                         peeker = getattr(self._blobs, 'peek_upload_ref', None)
                         if callable(peeker):
-                            for ref_item, existing_att in zip(refs_in, existing_atts):
+                            for ref_item, existing_att in zip(refs_in, existing_atts, strict=False):
                                 peek = peeker(sid, ref_item['upload_id'])
                                 if not isinstance(peek, dict):
                                     continue
@@ -1143,7 +1144,7 @@ class ChatStore:
             return delivered, failed
         ident = self._identity()
         local = str(ident.get('device_key') or '')
-        call = getattr(self.agent, 'call', None)
+        call: Any = getattr(self.agent, 'call', None)
         for dkey in sorted(_all_devices_map(eff).keys()):
             if dkey == local:
                 continue
@@ -1152,19 +1153,22 @@ class ChatStore:
             if callable(call):
                 for host, port in eps[:3]:
                     try:
-                        outer, _ = call(
-                            'net.rpc_call',
-                            {
-                                'peer_device_key': dkey,
-                                'endpoint': [host, port],
-                                'space_id': space_id,
-                                'op': 'chat.push',
-                                'params': {
+                        outer, _ = cast(
+                            Tuple[Any, Any],
+                            call(
+                                'net.rpc_call',
+                                {
+                                    'peer_device_key': dkey,
+                                    'endpoint': [host, port],
                                     'space_id': space_id,
-                                    'channel_id': channel_id,
-                                    'message': message,
+                                    'op': 'chat.push',
+                                    'params': {
+                                        'space_id': space_id,
+                                        'channel_id': channel_id,
+                                        'message': message,
+                                    },
                                 },
-                            },
+                            ),
                         )
                         resp = outer.get('response') if isinstance(outer, dict) else None
                         if isinstance(resp, dict) and resp.get('success') is not False and (
@@ -1459,7 +1463,7 @@ class ChatStore:
             raise MeshError('bad_request', '消息 msg_id 非法')
         validate_hex32(message.get('client_nonce'), field='client_nonce')
         created_at = message.get('created_at')
-        if not _is_strict_int(created_at) or int(created_at) < 0:
+        if not isinstance(created_at, int) or isinstance(created_at, bool) or created_at < 0:
             raise MeshError('bad_request', '消息 created_at 非法')
         prev_id = message.get('prev_msg_id')
         if not isinstance(prev_id, str) or (
@@ -1497,7 +1501,7 @@ class ChatStore:
             att_size = att.get('size')
             if not _is_strict_int(att_size) or not (1 <= int(att_size) <= 8_388_608):
                 raise MeshError('bad_request', '消息附件 size 非法')
-        if int(created_at) > now_ts() + CLOCK_SKEW_SECONDS:
+        if created_at > now_ts() + CLOCK_SKEW_SECONDS:
             raise MeshError('clock_skew', '对端消息时间超前本机超过 300 秒，请校准本机时钟')
         return message
 
@@ -1548,7 +1552,8 @@ class ChatStore:
         # The most recently seen stream for the author is the current active stream.
         candidates: List[Tuple[int, str]] = []
         for key in existing_keys:
-            meta = streams.get(key) if isinstance(streams.get(key), dict) else {}
+            raw_meta = streams.get(key)
+            meta: Dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
             last_seen = int(meta.get('last_seen_at') or meta.get('created_at') or 0)
             candidates.append((last_seen, key))
         if candidates:
@@ -1709,7 +1714,8 @@ class ChatStore:
         removed: bool,
     ) -> Dict[str, Any]:
         key = _stream_key(author_device, stream_id)
-        meta = meta_streams.get(key) if isinstance(meta_streams.get(key), dict) else {}
+        raw_meta = meta_streams.get(key)
+        meta: Dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
         floor_seq = max(1, int(meta.get('floor_seq') or 1))
         seqs: Set[int] = set()
         for record in records:
@@ -1846,7 +1852,6 @@ class ChatStore:
             meta_streams = meta_doc['streams']
             stream_states: Dict[str, Any] = {}
             candidates: Dict[str, List[Dict[str, Any]]] = {}
-            requested: Dict[str, int] = {}
             for raw_key, vec in streams_req.items():
                 author, stream_id = _parse_stream_key(raw_key)
                 if vec is None:
@@ -1872,7 +1877,6 @@ class ChatStore:
                     'gap_status': state['gap_status'],
                     'removed': state['removed'],
                 }
-                requested[key] = int(req_cont)
                 if removed or state['gap_status'] == 'unrecoverable':
                     continue
                 floor_seq = int(state['floor_seq'])
@@ -2342,7 +2346,7 @@ class ChatStore:
             self.recover_all_stream_states()
         except Exception:
             pass
-        call = getattr(self.agent, 'call', None)
+        call: Any = getattr(self.agent, 'call', None)
         if not callable(call):
             return {'success': True, 'ingested': 0}
         ident = self._identity()
@@ -2399,7 +2403,7 @@ class ChatStore:
         endpoint: Tuple[str, int],
         online_peers: List[str],
     ) -> int:
-        call = getattr(self.agent, 'call', None)
+        call: Any = getattr(self.agent, 'call', None)
         if not callable(call):
             return 0
         total_ingested = 0
@@ -2414,16 +2418,19 @@ class ChatStore:
                 'discover_streams': True,
                 'max_messages': MAX_SYNC_MESSAGES,
             }
-            outer, _ = call(
-                'net.rpc_call',
-                {
-                    'peer_device_key': peer_device_key,
-                    'endpoint': [endpoint[0], int(endpoint[1])],
-                    'space_id': space_id,
-                    'op': 'chat.sync',
-                    'params': params,
-                },
-                b'',
+            outer, _ = cast(
+                Tuple[Any, Any],
+                call(
+                    'net.rpc_call',
+                    {
+                        'peer_device_key': peer_device_key,
+                        'endpoint': [endpoint[0], int(endpoint[1])],
+                        'space_id': space_id,
+                        'op': 'chat.sync',
+                        'params': params,
+                    },
+                    b'',
+                ),
             )
             resp = outer.get('response') if isinstance(outer, dict) else None
             if not isinstance(resp, dict) or resp.get('success') is False:
@@ -2957,7 +2964,7 @@ def get_chat_store(coord: Any) -> ChatStore:
         return existing
     store = ChatStore(coord)
     try:
-        setattr(coord, '_groupmesh_chat_store', store)
+        vars(coord)['_groupmesh_chat_store'] = store
     except Exception:
         pass
     return store

@@ -822,9 +822,7 @@ impl DataPlane<'_> {
             let reason = self.classify_destination_drop(&space_id, cidr, dst_ip);
             match reason {
                 RawDestDrop::CrossSpace => self.raw_reflect.record_cross_space(&space_id, now),
-                RawDestDrop::UnknownDest => self
-                    .raw_reflect
-                    .record_unknown_dest(&space_id, now),
+                RawDestDrop::UnknownDest => self.raw_reflect.record_unknown_dest(&space_id, now),
             }
             return true;
         }
@@ -988,8 +986,8 @@ impl DataPlane<'_> {
                         return;
                     };
                     let now = Instant::now();
-                    let broadcast_or_multicast = is_broadcast_or_multicast(dst_ip)
-                        || dst_ip == subnet_broadcast(space_cidr);
+                    let broadcast_or_multicast =
+                        is_broadcast_or_multicast(dst_ip) || dst_ip == subnet_broadcast(space_cidr);
                     if broadcast_or_multicast {
                         if !space.lan_broadcast_reflect {
                             // Broadcast/multicast is never re-broadcast by a plain hub.
@@ -1005,8 +1003,7 @@ impl DataPlane<'_> {
                             self.raw_reflect.record_malformed(&space_id, now);
                             return;
                         }
-                        if let Err(reason) =
-                            validate_raw_packet(&packet, dst_ip, space_cidr, true)
+                        if let Err(reason) = validate_raw_packet(&packet, dst_ip, space_cidr, true)
                         {
                             match reason {
                                 RawDropReason::Malformed => {

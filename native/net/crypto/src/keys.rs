@@ -53,9 +53,7 @@ impl fmt::Display for CryptoError {
             Self::BadRequest(msg)
             | Self::UnsupportedSchema(msg)
             | Self::InvalidProof(msg)
-            | Self::Internal(msg) => {
-                f.write_str(msg)
-            }
+            | Self::Internal(msg) => f.write_str(msg),
             Self::BadRecoveryCode => f.write_str("invalid recovery kit or passphrase"),
         }
     }

@@ -132,6 +132,7 @@ class PluginTarget:
     toolbar_ids: tuple[str, ...]
     has_freshness: bool
     manifest_path: Path
+    has_dynamic_nav: bool = False
 
     @property
     def visible_nav_items(self) -> tuple[NavItem, ...]:
@@ -280,6 +281,13 @@ def _nav_items_of(chrome: dict[str, Any]) -> tuple[NavItem, ...]:
     return tuple(items)
 
 
+def _has_dynamic_nav(chrome: dict[str, Any]) -> bool:
+    groups = chrome.get('nav')
+    if not isinstance(groups, list):
+        return False
+    return any(isinstance(g, dict) and g.get('dynamic') is True for g in groups)
+
+
 def _has_freshness_declared(chrome: dict[str, Any]) -> bool:
     """manifest 是否声明了 ``freshness``（含空对象 ``{}``，但排除显式 false）。
 
@@ -341,6 +349,7 @@ def discover_chrome_plugins(plugins_root: Path = DEFAULT_PLUGINS_ROOT) -> Discov
                 toolbar_ids=_toolbar_ids_of(chrome),
                 has_freshness=_has_freshness_declared(chrome),
                 manifest_path=manifest_path,
+                has_dynamic_nav=_has_dynamic_nav(chrome),
             )
         )
     targets.sort(key=lambda target: target.name)
@@ -1151,14 +1160,14 @@ def _check_nav_switch(
     if len(nav) < 2:
         detail = '插件只有一个导航项，没有可切换的目标'
         return {'panel': (SKIP, detail), 'title': (SKIP, detail)}
-    if len(expected) != len(nav):
+    if not all(str(item.get('viewId') or '') for item in nav):
+        detail = '壳侧导航项没有 data-view-id（旧壳或壳未重建），无法判断视图切换'
+        return {'panel': (SKIP, detail), 'title': (SKIP, detail)}
+    if not target.has_dynamic_nav and len(expected) != len(nav):
         detail = (
             f'壳侧导航项 {len(nav)} 个与 manifest 可见项 {len(expected)} 个不一致，'
             '无法把点击映射回视图 id（动态导航项可能多于声明）'
         )
-        return {'panel': (SKIP, detail), 'title': (SKIP, detail)}
-    if not all(str(item.get('viewId') or '') for item in nav):
-        detail = '壳侧导航项没有 data-view-id（旧壳或壳未重建），无法判断视图切换'
         return {'panel': (SKIP, detail), 'title': (SKIP, detail)}
 
     active_view = str(snapshot.get('activeView') or '')

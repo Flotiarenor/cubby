@@ -13,7 +13,7 @@ import os
 import threading
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, cast
 
 from .agent_bridge import MeshError
 from .chat_store import (
@@ -23,7 +23,6 @@ from .chat_store import (
     validate_sha256,
 )
 from .space_dag import (
-    SpaceStore,
     _all_devices_map,
     atomic_write_json,
     device_id_of,
@@ -118,9 +117,9 @@ class ChatBlobStore:
     ) -> None:
         if coord_or_store is None and store is not None:
             coord_or_store = store
-        if agent is None and hasattr(coord_or_store, 'store') and hasattr(coord_or_store, 'agent'):
+        if coord_or_store is not None and agent is None and hasattr(coord_or_store, 'store') and hasattr(coord_or_store, 'agent'):
             self._coord: Any = coord_or_store
-            self.store: SpaceStore = coord_or_store.store
+            self.store: Any = coord_or_store.store
             self.agent: Any = coord_or_store.agent
             self.notifier: Any = notifier if notifier is not None else getattr(coord_or_store, 'notifier', None)
         else:
@@ -463,8 +462,10 @@ class ChatBlobStore:
                 for item in chunk_list:
                     if (
                         isinstance(item, dict)
-                        and int(item.get('offset') or -1) == off
-                        and int(item.get('length') or -1) == len(raw)
+                        and item.get('offset') is not None
+                        and int(item['offset']) == off
+                        and item.get('length') is not None
+                        and int(item['length']) == len(raw)
                         and item.get('sha256') == chunk_sha
                     ):
                         self._bump()
@@ -1184,7 +1185,7 @@ class ChatBlobStore:
         part.parent.mkdir(parents=True, exist_ok=True)
         part.unlink(missing_ok=True)
         offset = 0
-        call = getattr(self.agent, 'call', None)
+        call: Any = getattr(self.agent, 'call', None)
         if not callable(call):
             raise MeshError('internal', '伴生进程不可用')
         with open(part, 'wb') as handle:
@@ -1203,7 +1204,7 @@ class ChatBlobStore:
                 }
                 if endpoint is not None:
                     request['endpoint'] = [endpoint[0], int(endpoint[1])]
-                outer, raw = call('net.rpc_call', request, b'')
+                outer, raw = cast(Tuple[Any, Any], call('net.rpc_call', request, b''))
                 resp = outer.get('response') if isinstance(outer, dict) else None
                 if not isinstance(resp, dict):
                     raise MeshError('internal', '对端返回了非法响应')

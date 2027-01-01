@@ -40,8 +40,8 @@ class ChatApi:
                     log.debug('[group-mesh] chat sync tick skipped: %s', exc)
                 return result
 
-            setattr(coord, '_groupmesh_chat_sync_wrapped', True)
-            setattr(coord, 'sync_once', _sync_with_chat)
+            vars(coord)['_groupmesh_chat_sync_wrapped'] = True
+            vars(coord)['sync_once'] = _sync_with_chat
 
     def handle_inbound_rpc(
         self,

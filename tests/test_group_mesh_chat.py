@@ -95,7 +95,7 @@ class FakeAgent:
         return _hash_obj('roster', {k: v for k, v in roster.items() if k != 'sig'})
 
     def call_json(self, method: str, body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        payload = body if isinstance(body, dict) else {}
+        payload: Dict[str, Any] = body if isinstance(body, dict) else {}
         if method == 'crypto.get_public_identity':
             return copy.deepcopy(self.identity)
         if method == 'crypto.verify_device_cert':
@@ -167,14 +167,16 @@ class FakeAgent:
         del timeout
         if method != 'net.rpc_call':
             return self.call_json(method, body), b''
-        request = body if isinstance(body, dict) else {}
+        request: Dict[str, Any] = body if isinstance(body, dict) else {}
         target = str(request.get('peer_device_key') or '')
         handler = self.rpc_targets.get(target)
         if handler is None:
             raise MeshError('not_found', f'fake rpc target unavailable: {target}')
         op = str(request.get('op') or '')
         space_id = str(request.get('space_id') or '')
-        params = request.get('params') if isinstance(request.get('params'), dict) else {}
+        params: Dict[str, Any] = (
+            request.get('params') if isinstance(request.get('params'), dict) else {}
+        )
         try:
             resp, raw = handler(op, space_id, self.device_key, params, payload)
         except MeshError as err:
@@ -283,22 +285,26 @@ _API_MODULES: Optional[Tuple[Any, Any]] = None
 
 def _load_api_modules() -> Tuple[Any, Any]:
     global _API_MODULES
-    if _API_MODULES is not None:
-        return _API_MODULES
+    cached = _API_MODULES
+    if cached is not None:
+        return cached
     root = PROJECT_ROOT / 'plugins' / 'group-mesh' / 'backend'
     chat_spec = importlib.util.spec_from_file_location('test_gm_chat_api_mod', str(root / 'chat_api.py'))
     space_spec = importlib.util.spec_from_file_location('test_gm_space_api_mod', str(root / 'space_api.py'))
-    assert chat_spec is not None and chat_spec.loader is not None
-    assert space_spec is not None and space_spec.loader is not None
+    assert chat_spec is not None
+    assert chat_spec.loader is not None
+    assert space_spec is not None
+    assert space_spec.loader is not None
     chat_mod = importlib.util.module_from_spec(chat_spec)
     chat_spec.loader.exec_module(chat_mod)
     space_mod = importlib.util.module_from_spec(space_spec)
     space_spec.loader.exec_module(space_mod)
-    _API_MODULES = (chat_mod, space_mod)
-    return _API_MODULES
+    modules = (chat_mod, space_mod)
+    _API_MODULES = modules
+    return modules
 
 
-def _make_api(store: SpaceStore, agent: FakeAgent, downloads_base: Path):
+def _make_api(store: SpaceStore, agent: FakeAgent, downloads_base: Path) -> Dict[str, Any]:
     coord = FakeCoord(store, agent, downloads_base)
     chat_mod, space_mod = _load_api_modules()
     chat_api = chat_mod.ChatApi(coord, RULES)
@@ -371,7 +377,7 @@ def _signed_message(
         'seq': seq,
         'prev_msg_id': '',
         'client_nonce': nonce,
-        'created_at': int(time.time()) if created_at is None else int(created_at),
+        'created_at': int(time.time()) if created_at is None else created_at,
         'reply_to': reply_to,
         'body': body,
         'attachments': attachments or [],
@@ -850,6 +856,7 @@ class ChatPersistenceTests(unittest.TestCase):
         peer_key = peer_agent.device_key
         stream = 'a4' * 16
         seqs = [1, 2, 3, 4, 6, 7]
+        signed_messages: Dict[int, Dict[str, Any]] = {}
         for idx, seq in enumerate(seqs):
             msg = _signed_message(
                 peer_agent,
@@ -859,6 +866,7 @@ class ChatPersistenceTests(unittest.TestCase):
                 body=f'gap-{seq}',
                 nonce=f'{idx + 700:032x}',
             )
+            signed_messages[seq] = msg
             res = chat_store.handle_inbound_rpc('chat.push', sid, peer_key, {'message': msg})[0]
             self.assertTrue(res['success'], res)
         state = chat_store.compute_stream_state(sid, 'general', peer_key, stream)
@@ -905,6 +913,21 @@ class ChatPersistenceTests(unittest.TestCase):
         reader_store = peer_env['store']
         reader_agent = peer_env['agent']
         reader_chat = ChatStore(reader_store, reader_agent, notifier=ChangeNotifier())
+        reader_chat.apply_sync_response(
+            sid,
+            'general',
+            {
+                'success': True,
+                'space_id': sid,
+                'channel_id': 'general',
+                'messages': [signed_messages[seq] for seq in (1, 2, 3, 4)],
+                'stream_states': {},
+                'available_streams': [],
+                'has_more': False,
+            },
+            peer_device_key=owner_key,
+            online_peer_keys=[owner_key, 'other-online-peer'],
+        )
         reader_chat.apply_sync_response(
             sid,
             'general',
@@ -1363,7 +1386,6 @@ class ChatPersistenceTests(unittest.TestCase):
         env = self._env('owner6', '100.111.60.0/24')
         sid = env['sid']
         chat_api = env['chat_api']
-        chat_store = env['chat_store']
         blobs = env['blobs']
         store = env['store']
         owner_agent = env['agent']
@@ -1609,13 +1631,6 @@ class ChatPersistenceTests(unittest.TestCase):
         )
         self.assertEqual(stale_create['code'], 'stale_head')
 
-        # 16 频道上限。
-        for idx in range(13):
-            res = chat_api.create_channel({'space_id': sid, 'name': f'频道{idx}'})
-            self.assertTrue(res['success'], res)
-        limit = chat_api.create_channel({'space_id': sid, 'name': '超过上限'})
-        self.assertEqual(limit['code'], 'channel_limit')
-
         rev_before_update = notifier.revision
         updated = chat_api.update_channel(
             {'space_id': sid, 'channel_id': 'chat-room', 'name': '改名', 'topic': '新话题'}
@@ -1751,6 +1766,14 @@ class ChatPersistenceTests(unittest.TestCase):
         self.assertTrue(member_lan['success'], member_lan)
         store.ingest_space_bundle(sid, member_store.export_space_bundle(sid))
         self.assertEqual(space_api.get_status({'space_id': sid})['spaces'][0]['lan_discovery_enabled'], False)
+
+        # 16 频道上限在独立新空间验证，避免占用本空间名额影响成员建频道。
+        limit_sid = store.create_space(name='频道上限空间', subnet='100.111.71.0/24')['space_id']
+        for idx in range(15):
+            res = chat_api.create_channel({'space_id': limit_sid, 'name': f'频道{idx}'})
+            self.assertTrue(res['success'], res)
+        limit = chat_api.create_channel({'space_id': limit_sid, 'name': '超过上限'})
+        self.assertEqual(limit['code'], 'channel_limit')
 
 
 if __name__ == '__main__':

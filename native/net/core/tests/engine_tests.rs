@@ -844,14 +844,16 @@ async fn raw_reflect_fans_out_directed_limited_and_minecraft_multicast_with_orig
         &ip_b.to_string(),
         true,
     );
-    cfg_a.virtual_spaces.push(cubby_net_core::config::VirtualSpaceConfig {
-        space_id: "000000000000000000000000000000bc".to_owned(),
-        subnet: "100.88.16.0/24".to_owned(),
-        local_vip: Ipv4Addr::new(100, 88, 16, 1),
-        enabled: true,
-        hub_forwarding: false,
-        lan_broadcast_reflect: false,
-    });
+    cfg_a
+        .virtual_spaces
+        .push(cubby_net_core::config::VirtualSpaceConfig {
+            space_id: "000000000000000000000000000000bc".to_owned(),
+            subnet: "100.88.16.0/24".to_owned(),
+            local_vip: Ipv4Addr::new(100, 88, 16, 1),
+            enabled: true,
+            hub_forwarding: false,
+            lan_broadcast_reflect: false,
+        });
     let mut cfg_b = make_raw_node_config(
         &private_b,
         ip_b,
@@ -931,7 +933,10 @@ async fn raw_reflect_fans_out_directed_limited_and_minecraft_multicast_with_orig
         .await
         .expect("directed b timeout")
         .expect("directed b");
-    assert_eq!(got_b, directed, "original destination/header must be preserved");
+    assert_eq!(
+        got_b, directed,
+        "original destination/header must be preserved"
+    );
     let got_c = timeout(WAIT, node_c.packet_io.recv())
         .await
         .expect("directed c timeout")
@@ -945,7 +950,10 @@ async fn raw_reflect_fans_out_directed_limited_and_minecraft_multicast_with_orig
         4445,
         b"[MOTD]limited[/MOTD][AD]25566[/AD]",
     );
-    node_a.packet_io.inject(limited.clone()).expect("inject limited");
+    node_a
+        .packet_io
+        .inject(limited.clone())
+        .expect("inject limited");
     assert_eq!(
         timeout(WAIT, node_b.packet_io.recv())
             .await
@@ -1017,14 +1025,16 @@ async fn raw_reflect_rejects_bad_packets_and_never_echoes_back() {
         &ip_b.to_string(),
         true,
     );
-    cfg_a.virtual_spaces.push(cubby_net_core::config::VirtualSpaceConfig {
-        space_id: "000000000000000000000000000000bd".to_owned(),
-        subnet: "100.88.16.0/24".to_owned(),
-        local_vip: Ipv4Addr::new(100, 88, 16, 1),
-        enabled: true,
-        hub_forwarding: false,
-        lan_broadcast_reflect: false,
-    });
+    cfg_a
+        .virtual_spaces
+        .push(cubby_net_core::config::VirtualSpaceConfig {
+            space_id: "000000000000000000000000000000bd".to_owned(),
+            subnet: "100.88.16.0/24".to_owned(),
+            local_vip: Ipv4Addr::new(100, 88, 16, 1),
+            enabled: true,
+            hub_forwarding: false,
+            lan_broadcast_reflect: false,
+        });
     let mut cfg_b = make_raw_node_config(
         &private_b,
         ip_b,
@@ -1072,21 +1082,9 @@ async fn raw_reflect_rejects_bad_packets_and_never_echoes_back() {
     assert!(timeout(WAIT, node_b.packet_io.recv()).await.is_ok());
 
     // Invalid outbound broadcasts from A must be counted, never reflected.
-    let cross = raw_udp_packet(
-        ip_a,
-        Ipv4Addr::new(100, 88, 16, 255),
-        4445,
-        4445,
-        b"cross",
-    );
+    let cross = raw_udp_packet(ip_a, Ipv4Addr::new(100, 88, 16, 255), 4445, 4445, b"cross");
     let unknown_mc = raw_udp_packet(ip_a, Ipv4Addr::new(239, 1, 2, 3), 4445, 4445, b"mc");
-    let unknown_port = raw_udp_packet(
-        ip_a,
-        Ipv4Addr::new(224, 0, 2, 60),
-        4445,
-        4444,
-        b"port",
-    );
+    let unknown_port = raw_udp_packet(ip_a, Ipv4Addr::new(224, 0, 2, 60), 4445, 4444, b"port");
     let mut fragmented = raw_udp_packet(
         ip_a,
         Ipv4Addr::new(100, 88, 15, 255),
@@ -1095,13 +1093,7 @@ async fn raw_reflect_rejects_bad_packets_and_never_echoes_back() {
         b"fragment",
     );
     fragmented[6] = 0x20;
-    let mut non_udp = raw_udp_packet(
-        ip_a,
-        Ipv4Addr::new(100, 88, 15, 255),
-        4445,
-        4445,
-        b"tcp",
-    );
+    let mut non_udp = raw_udp_packet(ip_a, Ipv4Addr::new(100, 88, 15, 255), 4445, 4445, b"tcp");
     non_udp[9] = 6;
     let big_payload = vec![0x41u8; 1401];
     let oversize = raw_udp_packet(
@@ -1141,7 +1133,10 @@ async fn raw_reflect_rejects_bad_packets_and_never_echoes_back() {
         4445,
         b"single-hop",
     );
-    node_a.packet_io.inject(valid.clone()).expect("inject valid");
+    node_a
+        .packet_io
+        .inject(valid.clone())
+        .expect("inject valid");
     let delivered_b = timeout(WAIT, node_b.packet_io.recv())
         .await
         .expect("b receive")
@@ -1210,7 +1205,10 @@ async fn raw_reflect_rate_limits_and_reconcile_preserves_buckets() {
         })
         .collect();
     for packet in &burst {
-        node_a.packet_io.inject(packet.clone()).expect("inject burst");
+        node_a
+            .packet_io
+            .inject(packet.clone())
+            .expect("inject burst");
     }
     let mut received = 0usize;
     while timeout(Duration::from_millis(150), node_b.packet_io.recv())

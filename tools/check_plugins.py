@@ -114,14 +114,16 @@ RUNTIME_FIELD_READERS: Dict[str, List[Tuple[str, str]]] = {
     'frontend.chrome': [('shell/backend/plugin_manager.py', "frontend.get('chrome')")],
 }
 
-# 白名单只收有运行期读取方的字段：`content`（内容归属枚举）、`nav[].dynamic`、
+# 白名单只收有运行期读取方的字段：`content`（内容归属枚举）与
 # `status.kind: "text"` 曾经可声明但从未被壳读取，已从白名单与插件 manifest 删除 ——
-# 与 RUNTIME_FIELD_READERS"每个字段都必须有读取方"是同一条原则。
+# `nav[].dynamic` 由 `tools/plugin_ui_audit.py` 与动态频道组消费，在此保留并校验为布尔值。
 _ALLOWED_CHROME_KEYS = frozenset({
     'brand', 'rail', 'nav', 'sidebarOrder', 'toolbar', 'search', 'status', 'freshness', 'extensions',
 })
 _ALLOWED_CHROME_BRAND_KEYS = frozenset({'icon', 'title', 'subtitle', 'accent'})
-_ALLOWED_CHROME_NAV_KEYS = frozenset({'id', 'section', 'visible', 'collapsible', 'collapsed', 'items'})
+_ALLOWED_CHROME_NAV_KEYS = frozenset({
+    'id', 'section', 'visible', 'collapsible', 'collapsed', 'dynamic', 'items',
+})
 _ALLOWED_CHROME_ITEM_KEYS = frozenset({'id', 'label', 'icon', 'badge', 'badgeVariant', 'meta', 'visible'})
 _ALLOWED_CHROME_ACTION_KEYS = frozenset({
     'id', 'label', 'icon', 'variant', 'kind', 'placement', 'visible', 'disabled', 'active',
@@ -183,7 +185,7 @@ def _check_chrome_schema(frontend: dict, where: str) -> List[str]:
                 errors.append(f'{where} frontend.chrome.nav[{gi}].section 必须是字符串')
             if 'id' in group and (not isinstance(group['id'], str) or not group['id'].strip()):
                 errors.append(f'{where} frontend.chrome.nav[{gi}].id 必须是非空字符串')
-            for bool_key in ('visible', 'collapsible', 'collapsed'):
+            for bool_key in ('visible', 'collapsible', 'collapsed', 'dynamic'):
                 if bool_key in group and not isinstance(group[bool_key], bool):
                     errors.append(f'{where} frontend.chrome.nav[{gi}].{bool_key} 必须是 true/false')
             items = group.get('items')

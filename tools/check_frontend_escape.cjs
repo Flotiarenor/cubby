@@ -489,10 +489,49 @@ if (iv) {
   }
 }
 
+// ---- 6. group-mesh 聊天渲染与链接协议白名单实测 ----
+const chatApi = runScript(read('plugins/group-mesh/frontend/js/chat.js'), 'GroupMeshChat');
+if (!chatApi || typeof chatApi.renderMessageBody !== 'function' || typeof chatApi.renderMessage !== 'function') {
+  failures.push('group-mesh/js/chat.js: 未导出 GroupMeshChat 渲染函数');
+} else {
+  const xssBody = `${PAYLOAD} https://example.com/a?x=1&y="2" javascript:alert(1) data:text/html,<script>alert(1)</script>`;
+  const renderedBody = chatApi.renderMessageBody(xssBody);
+  if (
+    renderedBody.includes('<img') ||
+    renderedBody.includes('<script') ||
+    /href\s*=\s*["']\s*(javascript|data|vbscript):/i.test(renderedBody) ||
+    !renderedBody.includes('&lt;img src=x onerror=alert(1)&gt;')
+  ) {
+    failures.push(`group-mesh chat renderMessageBody: 存在未转义 HTML 或危险协议链接：${renderedBody}`);
+  }
+  if (!renderedBody.includes('href="https://example.com/a?x=1')) {
+    failures.push(`group-mesh chat renderMessageBody: 合法 https 链接未保留安全渲染：${renderedBody}`);
+  }
+  const renderedMsg = chatApi.renderMessage({
+    msg_id: 'm1',
+    author_name: PAYLOAD,
+    author_device: 'dev1',
+    created_at: 1767225600,
+    body: xssBody,
+    attachments: [{ kind: 'file', name: PAYLOAD, mime: 'text/plain', size: 10, sha256: 'a'.repeat(64) }],
+  });
+  if (
+    renderedMsg.includes('<img') ||
+    renderedMsg.includes('<script') ||
+    /href\s*=\s*["']\s*(javascript|data|vbscript):/i.test(renderedMsg) ||
+    !renderedMsg.includes('&lt;img src=x onerror=alert(1)&gt;')
+  ) {
+    failures.push(`group-mesh chat renderMessage: 存在未转义载荷：${renderedMsg}`);
+  }
+  if (chatApi.sanitizeUrl('javascript:alert(1)') || chatApi.sanitizeUrl('data:text/html,1') || !chatApi.sanitizeUrl('https://cubby.local/ok')) {
+    failures.push('group-mesh chat sanitizeUrl: 协议白名单校验未通过');
+  }
+}
+
 // ---- 汇总 ----
 if (failures.length) {
   console.error(`check_frontend_escape: 发现 ${failures.length} 处问题`);
   for (const f of failures) console.error(`  - ${f}`);
   process.exit(1);
 }
-console.log('check_frontend_escape: OK（内核 + 5 个插件 + folder-picker 兜底的转义实现、渲染调用点，共享组件的模板与 innerHTML 插值登记均通过）');
+console.log('check_frontend_escape: OK（内核 + 5 个插件 + group-mesh 聊天渲染 + folder-picker 兜底的转义实现、渲染调用点，共享组件的模板与 innerHTML 插值登记均通过）');

@@ -159,6 +159,7 @@ impl PacketBucket {
     }
 }
 
+#[derive(Default)]
 struct GatewayState {
     spaces: HashMap<String, SpaceSnapshot>,
     settings: HashMap<String, LocalSettings>,
@@ -178,25 +179,6 @@ struct GatewayState {
 struct ConnCounts {
     per_peer: HashMap<IpAddr, usize>,
     total: usize,
-}
-
-impl Default for GatewayState {
-    fn default() -> Self {
-        Self {
-            spaces: HashMap::new(),
-            settings: HashMap::new(),
-            rooms: HashMap::new(),
-            last_seq: HashMap::new(),
-            echo_entries: HashSet::new(),
-            receive_buckets: HashMap::new(),
-            active_publish_space: None,
-            interfaces: Vec::new(),
-            last_error: None,
-            counters: GatewayCounters::default(),
-            udp_tasks: HashMap::new(),
-            sniff_tasks: HashMap::new(),
-        }
-    }
 }
 
 #[derive(Default)]
@@ -264,7 +246,10 @@ async fn bind_vip_tcp(vip: Ipv4Addr) -> io::Result<TcpListener> {
         }
     }
     Err(last_error.unwrap_or_else(|| {
-        io::Error::new(io::ErrorKind::AddrNotAvailable, "virtual VIP is not yet ready")
+        io::Error::new(
+            io::ErrorKind::AddrNotAvailable,
+            "virtual VIP is not yet ready",
+        )
     }))
 }
 
@@ -281,7 +266,10 @@ async fn bind_vip_udp(vip: Ipv4Addr, port: u16) -> io::Result<UdpSocket> {
         }
     }
     Err(last_error.unwrap_or_else(|| {
-        io::Error::new(io::ErrorKind::AddrNotAvailable, "virtual VIP is not yet ready")
+        io::Error::new(
+            io::ErrorKind::AddrNotAvailable,
+            "virtual VIP is not yet ready",
+        )
     }))
 }
 
@@ -382,11 +370,7 @@ fn remove_room(
             .rooms
             .values()
             .any(|r| !r.local && r.space_id == key.0);
-        if !still_remote && !state
-            .rooms
-            .values()
-            .any(|r| r.local && r.space_id == key.0)
-        {
+        if !still_remote && !state.rooms.values().any(|r| r.local && r.space_id == key.0) {
             if let Some(task) = state.udp_tasks.remove(&key.0) {
                 task.abort();
             }
@@ -448,16 +432,12 @@ fn evict_for_quota(state: &mut GatewayState, space_id: &str, incoming_global: bo
             state.counters.rooms_evicted += 1;
         }
     }
-    let proxy_count: usize = state
-        .rooms
-        .values()
-        .map(|room| room.proxies.len())
-        .sum();
+    let proxy_count: usize = state.rooms.values().map(|room| room.proxies.len()).sum();
     if proxy_count >= MAX_PROXIES_GLOBAL {
         if let Some(key) = state
             .rooms
             .iter()
-            .filter(|(_, room)| room.proxies.len() > 0)
+            .filter(|(_, room)| !room.proxies.is_empty())
             .min_by_key(|(_, room)| room.expires_at_ms)
             .map(|(key, _)| key.clone())
         {
@@ -482,10 +462,7 @@ fn effective_space(state: &GatewayState, space_id: &str) -> bool {
         && snapshot.local_vip.is_some()
 }
 
-fn interface_matches_subnet(
-    settings: &LocalSettings,
-    peer_ip: IpAddr,
-) -> bool {
+fn interface_matches_subnet(settings: &LocalSettings, peer_ip: IpAddr) -> bool {
     let IpAddr::V4(peer) = peer_ip else {
         return false;
     };
@@ -526,9 +503,7 @@ async fn start_udp_listener(
         Ok(socket) => socket,
         Err(error) => {
             let mut state = shared.lock().await;
-            state.last_error = Some(format!(
-                "bind {local_vip}:{LAN_UDP_PORT} failed: {error}"
-            ));
+            state.last_error = Some(format!("bind {local_vip}:{LAN_UDP_PORT} failed: {error}"));
             return;
         }
     };
@@ -772,9 +747,7 @@ async fn attach_local_proxy(
         }
     });
     state.counters.proxies_opened += 1;
-    state
-        .echo_entries
-        .insert((port, synthetic_tag.clone()));
+    state.echo_entries.insert((port, synthetic_tag.clone()));
     room.proxies.push(ProxyEntry {
         interface_ip,
         port,
@@ -1076,10 +1049,7 @@ impl LanGateway {
         }))
     }
 
-    async fn cmd_set_local_discovery(
-        &self,
-        body: &Value,
-    ) -> Result<Value, (&'static str, String)> {
+    async fn cmd_set_local_discovery(&self, body: &Value) -> Result<Value, (&'static str, String)> {
         let space_id = body
             .get("space_id")
             .and_then(Value::as_str)
@@ -1218,10 +1188,7 @@ impl LanGateway {
         }))
     }
 
-    async fn cmd_publish_manual_room(
-        &self,
-        body: &Value,
-    ) -> Result<Value, (&'static str, String)> {
+    async fn cmd_publish_manual_room(&self, body: &Value) -> Result<Value, (&'static str, String)> {
         let space_id = body
             .get("space_id")
             .and_then(Value::as_str)
@@ -1272,7 +1239,10 @@ impl LanGateway {
             .to_owned();
         let mut state = self.state.lock().await;
         let Some(snapshot) = state.spaces.get(&space_id).cloned() else {
-            return Err(code_error("tun_unavailable", "space is not active on cubby0"));
+            return Err(code_error(
+                "tun_unavailable",
+                "space is not active on cubby0",
+            ));
         };
         if !snapshot.lan_discovery_enabled {
             return Err(code_error(
@@ -1316,7 +1286,10 @@ impl LanGateway {
             .filter(|room| room.local && room.space_id == space_id)
             .count();
         if local_room_count >= MAX_LOCAL_ROOMS_PER_SPACE {
-            return Err(code_error("room_limit", "too many local rooms in this space"));
+            return Err(code_error(
+                "room_limit",
+                "too many local rooms in this space",
+            ));
         }
         let space_room_count = state
             .rooms
@@ -1352,9 +1325,12 @@ impl LanGateway {
                 format!("绑定 {local_vip}:0 失败: {error}"),
             )
         })?;
-        let forward_port = listener.local_addr().map_err(|error| {
-            code_error("host_forward_failed", format!("读取转发端口失败: {error}"))
-        })?.port();
+        let forward_port = listener
+            .local_addr()
+            .map_err(|error| {
+                code_error("host_forward_failed", format!("读取转发端口失败: {error}"))
+            })?
+            .port();
         let room_random = random_bytes::<8>().map_err(|error| {
             code_error("host_forward_failed", format!("生成 room_id 失败: {error}"))
         })?;
@@ -1449,14 +1425,9 @@ impl LanGateway {
         };
         let key = (space_id.clone(), room_id.clone());
         let eff_settings = settings.unwrap();
-        attach_local_proxy(
-            &self.state,
-            &mut state,
-            &mut room,
-            now_ms(),
-        )
-        .await
-        .map_err(|error| code_error("host_forward_failed", error))?;
+        attach_local_proxy(&self.state, &mut state, &mut room, now_ms())
+            .await
+            .map_err(|error| code_error("host_forward_failed", error))?;
         // Set up synthetic announcement task for the local proxy.
         if let Some(proxy) = room.proxies.last_mut() {
             let scope = eff_settings.announce_scope.clone();
@@ -1528,38 +1499,36 @@ impl LanGateway {
                 state.active_publish_space = None;
             }
         }
-        if let Some((true, host_device, forward_port, motd, host_vip, seq)) = removed {
+        if let Some((true, host_device, forward_port, motd, Some(vip), seq)) = removed {
             // Best-effort immediate revocation datagram on the space VIP.
-            if let Some(vip) = host_vip {
-                let peers: Vec<Ipv4Addr> = state
-                    .spaces
-                    .get(&space_id)
-                    .map(|snapshot| snapshot.allowed_peer_vips.clone())
-                    .unwrap_or_default();
-                let revoke = AdvPacket {
-                    v: 1,
-                    kind: "lan_adv".to_owned(),
-                    space_id: space_id.clone(),
-                    room_id,
-                    host_device,
-                    seq: seq.wrapping_add(1),
-                    game: "minecraft".to_owned(),
-                    motd,
-                    forward_port,
-                    ttl_ms: ADV_TTL_MS,
-                    revoked: true,
-                };
-                if let Ok(bytes) = serde_json::to_vec(&revoke) {
-                    tokio::spawn(async move {
-                        if let Ok(socket) = bind_vip_udp(vip, LAN_UDP_PORT).await {
-                            for peer in peers {
-                                let _ = socket
-                                    .send_to(&bytes, SocketAddr::from((peer, LAN_UDP_PORT)))
-                                    .await;
-                            }
+            let peers: Vec<Ipv4Addr> = state
+                .spaces
+                .get(&space_id)
+                .map(|snapshot| snapshot.allowed_peer_vips.clone())
+                .unwrap_or_default();
+            let revoke = AdvPacket {
+                v: 1,
+                kind: "lan_adv".to_owned(),
+                space_id: space_id.clone(),
+                room_id,
+                host_device,
+                seq: seq.wrapping_add(1),
+                game: "minecraft".to_owned(),
+                motd,
+                forward_port,
+                ttl_ms: ADV_TTL_MS,
+                revoked: true,
+            };
+            if let Ok(bytes) = serde_json::to_vec(&revoke) {
+                tokio::spawn(async move {
+                    if let Ok(socket) = bind_vip_udp(vip, LAN_UDP_PORT).await {
+                        for peer in peers {
+                            let _ = socket
+                                .send_to(&bytes, SocketAddr::from((peer, LAN_UDP_PORT)))
+                                .await;
                         }
-                    });
-                }
+                    }
+                });
             }
         }
         Ok(json!({ "success": true, "withdrawn": true }))

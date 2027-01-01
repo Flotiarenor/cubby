@@ -71,13 +71,21 @@ class GroupMeshChromeTests(unittest.TestCase):
         self.assertTrue(nav_ids, 'manifest 必须声明 nav')
         self.assertEqual(len(nav_ids), len(set(nav_ids)), f'nav id 不能重复：{nav_ids}')
         for nav_id in nav_ids:
-            self.assertIn(nav_id, sections, f'导航项 {nav_id} 没有对应的 data-panel 区段（点了会没反应）')
+            panel_id = 'chat' if nav_id.startswith('chat:') else nav_id
+            self.assertIn(panel_id, sections, f'导航项 {nav_id} 没有对应的 data-panel={panel_id!r} 区段（点了会没反应）')
             # 标题/副标题在 section 开标签上，单独从 HTML 里取
             head = re.search(
-                r'<section\b[^>]*\bdata-panel="' + re.escape(nav_id) + r'"[^>]*>', self.html)
+                r'<section\b[^>]*\bdata-panel="' + re.escape(panel_id) + r'"[^>]*>', self.html)
             block = head.group(0) if head else ''
             self.assertRegex(block, r'data-title="[^"]+"', f'{nav_id} 区段缺 data-title')
             self.assertRegex(block, r'data-sub="[^"]*"', f'{nav_id} 区段缺 data-sub')
+
+    def test_dynamic_text_channels_group_and_nav_action_wired(self):
+        groups = self.chrome.get('nav') or []
+        dyn = [g for g in groups if g.get('id') == 'text_channels']
+        self.assertEqual(len(dyn), 1, 'manifest 必须包含 text_channels 动态导航组')
+        self.assertIs(dyn[0].get('dynamic'), True, 'text_channels 必须声明 dynamic: true')
+        self.assertIn('chrome:nav-action', self.app_js, 'app.js 必须处理 chrome:nav-action')
 
     def test_content_page_has_no_chrome_markers(self):
         for marker in FORBIDDEN_CHROME_MARKERS:
