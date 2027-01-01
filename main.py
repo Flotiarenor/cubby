@@ -59,6 +59,9 @@ from shell.backend.window_state import (
     get_state as window_fullscreen_state,
 )
 from shell.backend.window_state import (
+    install_windows_frameless_chrome,
+)
+from shell.backend.window_state import (
     minimize_window as minimize_desktop_window,
 )
 from shell.backend.window_state import (
@@ -66,6 +69,12 @@ from shell.backend.window_state import (
 )
 from shell.backend.window_state import (
     set_fullscreen as set_window_fullscreen,
+)
+from shell.backend.window_state import (
+    start_window_drag as start_desktop_window_drag,
+)
+from shell.backend.window_state import (
+    start_window_resize as start_desktop_window_resize,
 )
 from shell.backend.window_state import (
     toggle_fullscreen as toggle_window_fullscreen,
@@ -905,6 +914,8 @@ def _run_app(config, manager, web_only: bool | None = None, fallback_reason: str
         'system_minimize_window': minimize_desktop_window,
         'system_toggle_maximize_window': toggle_maximize_desktop_window,
         'system_close_window': close_desktop_window,
+        'system_start_window_drag': start_desktop_window_drag,
+        'system_start_window_resize': start_desktop_window_resize,
         # 插件设置弹窗的目录选择器（shell/base.js 的 type:"directory"）用它列盘符/子目录；
         # 桌面模式下 js_api 只拿到这张表，所以必须在这里也注册一次（web 模式在 file_server）
         'system_browse_dir': lambda path='': list_subdirectories(path),
@@ -959,6 +970,7 @@ def _run_desktop_window(config, manager, api, host, port):
         return
 
     log.info(f"[Cubby] 窗口后端: {_window_backend_label(platform.system())}")
+    is_win = platform.system() == 'Windows'
     window = webview.create_window(
         '格子铺',
         f'http://{host}:{port}',
@@ -966,9 +978,14 @@ def _run_desktop_window(config, manager, api, host, port):
         width=1400,
         height=900,
         text_select=True,
-        frameless=True,
+        frameless=not is_win,
         easy_drag=False,
     )
+    if is_win and window is not None and hasattr(window, 'events'):
+        try:
+            window.events.shown += lambda: install_windows_frameless_chrome(window)
+        except Exception as exc:
+            log.debug(f'[Cubby] 注册无标题栏窗口钩子失败: {exc}')
     # 窗口已建：此后 system_*_window_fullscreen 才有对象可操作（--web-only 不会走到这里，
     # 那条通道因此继续给出"没有桌面窗口"的明确拒绝）
     register_desktop_window()

@@ -118,6 +118,33 @@ html, body {
   pointer-events: none;
 }
 
+.shell-resize-top,
+.shell-resize-top-left,
+.shell-resize-top-right {
+  position: absolute;
+  top: 0;
+  height: 5px;
+  z-index: 60;
+}
+
+.shell-resize-top {
+  left: 8px;
+  right: 8px;
+  cursor: ns-resize;
+}
+
+.shell-resize-top-left {
+  left: 0;
+  width: 8px;
+  cursor: nwse-resize;
+}
+
+.shell-resize-top-right {
+  right: 0;
+  width: 8px;
+  cursor: nesw-resize;
+}
+
 /* ===== 自定义背景图 =====
    变量由 src/core/background.ts 写在 html 内联上：--shell-bg-image 是 URL，
    --shell-bg-size / --shell-bg-position / --shell-bg-transform 分别承载显示方式

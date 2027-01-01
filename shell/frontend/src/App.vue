@@ -78,6 +78,17 @@ async function closeWindow(): Promise<void> {
   try { await bridge.call('system_close_window') } catch { /* 非桌面模式 */ }
 }
 
+function startWindowDrag(e: MouseEvent): void {
+  if (e.button !== 0 || e.detail >= 2) return
+  void bridge.call('system_start_window_drag').catch(() => {})
+}
+
+function startWindowResize(edge: string, e: MouseEvent): void {
+  if (e.button !== 0 || isMaximized.value) return
+  e.preventDefault()
+  void bridge.call('system_start_window_resize', edge).catch(() => {})
+}
+
 const visitedPlugins = reactive<Record<string, boolean>>({})
 const activePlugin = ref<string | null>(null)
 // 声明了 frontend.chrome 的插件：壳渲染页面骨架，iframe 只装内容。
@@ -759,7 +770,26 @@ watch(
 <template>
   <div class="app-shell" :class="{ 'native-shell': nativeShell, 'has-titlebar': isDesktopWindow && !nativeShell }">
     <header v-if="isDesktopWindow && !nativeShell" class="shell-titlebar">
-      <div class="shell-titlebar-drag pywebview-drag-region" @dblclick="toggleMaximizeWindow">
+      <div
+        v-if="!isMaximized"
+        class="shell-resize-top-left"
+        @mousedown="startWindowResize('top-left', $event)"
+      />
+      <div
+        v-if="!isMaximized"
+        class="shell-resize-top"
+        @mousedown="startWindowResize('top', $event)"
+      />
+      <div
+        v-if="!isMaximized"
+        class="shell-resize-top-right"
+        @mousedown="startWindowResize('top-right', $event)"
+      />
+      <div
+        class="shell-titlebar-drag pywebview-drag-region"
+        @mousedown="startWindowDrag"
+        @dblclick="toggleMaximizeWindow"
+      >
         <img class="shell-titlebar-icon" :src="'/res/brand/png/cubby-blue-64.png'" alt="" />
         <span class="shell-titlebar-title">格子铺</span>
       </div>
