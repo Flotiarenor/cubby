@@ -122,8 +122,9 @@ _ALLOWED_CHROME_KEYS = frozenset({
 })
 _ALLOWED_CHROME_BRAND_KEYS = frozenset({'icon', 'title', 'subtitle', 'accent'})
 _ALLOWED_CHROME_NAV_KEYS = frozenset({
-    'id', 'section', 'visible', 'collapsible', 'collapsed', 'dynamic', 'items',
+    'id', 'section', 'visible', 'collapsible', 'collapsed', 'dynamic', 'items', 'headerAction',
 })
+_ALLOWED_CHROME_NAV_ACTION_KEYS = frozenset({'id', 'title', 'icon'})
 _ALLOWED_CHROME_ITEM_KEYS = frozenset({'id', 'label', 'icon', 'badge', 'badgeVariant', 'meta', 'visible'})
 _ALLOWED_CHROME_ACTION_KEYS = frozenset({
     'id', 'label', 'icon', 'variant', 'kind', 'placement', 'visible', 'disabled', 'active',
@@ -188,6 +189,27 @@ def _check_chrome_schema(frontend: dict, where: str) -> List[str]:
             for bool_key in ('visible', 'collapsible', 'collapsed', 'dynamic'):
                 if bool_key in group and not isinstance(group[bool_key], bool):
                     errors.append(f'{where} frontend.chrome.nav[{gi}].{bool_key} 必须是 true/false')
+            if 'headerAction' in group:
+                action = group['headerAction']
+                at = f'{where} frontend.chrome.nav[{gi}].headerAction'
+                if not isinstance(action, dict):
+                    errors.append(f'{at} 必须是对象')
+                else:
+                    unknown = set(action) - _ALLOWED_CHROME_NAV_ACTION_KEYS
+                    if unknown:
+                        errors.append(f'{at} 含未知字段 {sorted(unknown)}')
+                    action_id = action.get('id')
+                    if not isinstance(action_id, str) or not re.fullmatch(r'[a-z0-9-]{1,32}', action_id):
+                        errors.append(f'{at}.id 必须匹配 [a-z0-9-]{{1,32}}')
+                    title = action.get('title')
+                    if not isinstance(title, str) or not title.strip() or len(title.strip()) > 64:
+                        errors.append(f'{at}.title 必须是 1~64 个字符的非空字符串')
+                    icon = action.get('icon')
+                    if icon is not None and (
+                        not isinstance(icon, str)
+                        or not re.fullmatch(r'icon:[a-z0-9-]+', icon)
+                    ):
+                        errors.append(f'{at}.icon 必须是 icon:<名字>')
             items = group.get('items')
             if not isinstance(items, list) or not items:
                 errors.append(f'{where} frontend.chrome.nav[{gi}].items 必须是非空数组')
