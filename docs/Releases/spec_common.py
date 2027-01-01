@@ -15,11 +15,12 @@ spec 文件顶部只要：
 设计约束（都是踩过的坑）：
   - **前端产物必须存在**：以前 `if frontend_dist.exists():` 会在没有前端时静默跳过，
     产出一个打开白屏的 exe 而构建过程全绿。现在改为直接抛异常，强制失败。
-  - **原生内核与进程内图像库必须存在**：只收集当前平台键对应的
-    `native/bin/<platform-key>/cubby-kernel(.exe)` 与同目录 `cubby_image_ffi.dll` /
-    `libcubby_image_ffi.so`，任一目标产物缺失、平台组合不受支持时同样抛 SystemExit；不整目录扫描，
-    `native/target/` 与 `native/bin/` 下其它平台键都不进包。平台键与相对路径来自
-    `shell/backend/native_platform.py`（按文件路径加载，不在这里维护第二份映射）。
+  - **原生二进制必须存在**：只收集当前平台键对应的
+    `native/bin/<platform-key>/cubby-kernel(.exe)`、同目录 `cubby_image_ffi.dll` /
+    `libcubby_image_ffi.so`、`cubby-mesh-agent(.exe)`、`cubby-netd(.exe)` 以及 Windows
+    下的 `wintun.dll`，任一目标产物缺失、平台组合不受支持时同样抛 SystemExit；不整目录扫描，
+    `native/target/`、`native/net/target/` 与 `native/bin/` 下其它平台键都不进包。平台键与
+    相对路径来自 `shell/backend/native_platform.py`（按文件路径加载，不在这里维护第二份映射）。
   - **许可文件必须存在**：仓库根 `licenses/**` 原样收到产物 `licenses/`，根 `LICENSE` 与 `NOTICE`
     收到产物 `licenses/LICENSE` 与 `licenses/NOTICE`，`THIRD_PARTY_NOTICES.md` 收到产物
     `licenses/THIRD_PARTY_NOTICES.md`；缺任一即抛 SystemExit，与前端产物同一策略。
@@ -116,11 +117,7 @@ HIDDEN_IMPORTS = [
     'requests',
     'Crypto',
     'Crypto.PublicKey._point',
-    # group-mesh：Noise 实现与私钥保护
-    'noise',
-    'noise.backends.default',
-    'cryptography',
-    'keyring',
+    # 插件运行期用到的标准库子模块（插件源码以数据文件随包分发，静态分析看不到）。
     'concurrent.futures',
     'concurrent.futures.thread',
     'sqlite3',
@@ -424,6 +421,27 @@ def native_image_library_relative_path(key: str | None = None) -> str:
     return platform.image_library_relative_path(resolved)
 
 
+def native_mesh_agent_relative_path(key: str | None = None) -> str:
+    """当前平台网络伴生进程 `cubby-mesh-agent` 在仓库内与产物内的相对路径（POSIX）。"""
+    platform = _native_platform_module()
+    resolved = platform.platform_key() if key is None else key
+    return platform.mesh_agent_relative_path(resolved)
+
+
+def native_netd_relative_path(key: str | None = None) -> str:
+    """当前平台网络守护进程 `cubby-netd` 在仓库内与产物内的相对路径（POSIX）。"""
+    platform = _native_platform_module()
+    resolved = platform.platform_key() if key is None else key
+    return platform.netd_relative_path(resolved)
+
+
+def native_wintun_relative_path(key: str | None = None) -> str | None:
+    """当前平台 Windows 虚拟网卡驱动 `wintun.dll` 的相对路径；非 Windows 返回 None。"""
+    platform = _native_platform_module()
+    resolved = platform.platform_key() if key is None else key
+    return platform.wintun_relative_path(resolved)
+
+
 def license_artifact_paths(root: Path | None = None) -> list[str]:
     """产物里必须存在的许可文件清单（相对产物根，POSIX）。
 
@@ -445,25 +463,33 @@ def license_artifact_paths(root: Path | None = None) -> list[str]:
 def artifact_required_paths(root: Path | None = None) -> list[str]:
     """产物里必须存在的、来自共享收集规则的路径（相对产物根，POSIX）。
 
-    当前平台的内核二进制、进程内 Rust 图像库 + 许可声明与许可文本。check_packaging.py 与
-    check_build_tree.py 的"该带的必须带"断言共用这一份清单。
+    当前平台的内核二进制、进程内 Rust 图像库、网络伴生进程/守护进程、Windows 下的
+    `wintun.dll` + 许可声明与许可文本。check_packaging.py 与 check_build_tree.py 的
+    "该带的必须带"断言共用这一份清单。
     """
-    return [
+    required = [
         native_kernel_relative_path(),
         native_image_library_relative_path(),
-        *license_artifact_paths(root),
+        native_mesh_agent_relative_path(),
+        native_netd_relative_path(),
     ]
+    wintun_rel = native_wintun_relative_path()
+    if wintun_rel is not None:
+        required.append(wintun_rel)
+    required.extend(license_artifact_paths(root))
+    return required
 
 
 def collect_data_files(root: Path):
-    """收集需要随包分发的前端产物、插件目录、原生内核、进程内图像库与许可文件。
+    """收集需要随包分发的前端产物、插件目录、原生二进制与许可文件。
 
     root 为项目根目录。返回 PyInstaller 的 datas 列表 [(源文件, 目标相对目录)]。
 
     产物落点：
-      - 原生内核与进程内图像库：当前平台的 `native/bin/<platform-key>/cubby-kernel(.exe)`
-        与 `cubby_image_ffi.dll` / `libcubby_image_ffi.so` 收到产物同名目录；任一缺失或
-        不支持的平台组合抛 SystemExit。
+      - 原生二进制：当前平台的 `native/bin/<platform-key>/cubby-kernel(.exe)`、
+        `cubby_image_ffi.dll` / `libcubby_image_ffi.so`、`cubby-mesh-agent(.exe)`、
+        `cubby-netd(.exe)` 与 Windows 下的 `wintun.dll` 收到产物同名目录；任一缺失或
+        不支持的平台组合抛 SystemExit（非 Windows 不收集 `wintun.dll`）。
       - 许可：仓库根 `licenses/**` 原样收到产物 `licenses/...`；仓库根
         `THIRD_PARTY_NOTICES.md` 收到产物 `licenses/THIRD_PARTY_NOTICES.md`；
         仓库根 `LICENSE` 与 `NOTICE` 收到产物 `licenses/LICENSE` 与 `licenses/NOTICE`；
@@ -533,6 +559,61 @@ def collect_data_files(root: Path):
             f'       否则相册尺寸、dHash、GIF/ugoira 与条带重排等运行时图像能力不可用。'
         )
     datas.append((str(image_lib_path), Path(image_lib_rel).parent.as_posix()))
+
+    # ── 原生网络伴生进程与守护进程（与内核同目录；缺失或平台不支持直接失败）──
+    try:
+        mesh_agent_rel = native_mesh_agent_relative_path()
+    except Exception as e:
+        raise SystemExit(
+            f'[spec] 无法确定当前平台的网络伴生进程产物（不支持的平台组合或平台键无效）: {e}'
+        ) from e
+    mesh_agent_path = root / mesh_agent_rel
+    if not mesh_agent_path.is_file():
+        raise SystemExit(
+            f'[spec] 原生网络伴生进程产物缺失: {mesh_agent_path}\n'
+            f'       先运行 tools/build_native.py 构建并复制到 '
+            f'{Path(mesh_agent_rel).parent.as_posix()}/ 再打包；\n'
+            f'       否则分组网络功能不可用。'
+        )
+    datas.append((str(mesh_agent_path), Path(mesh_agent_rel).parent.as_posix()))
+
+    try:
+        netd_rel = native_netd_relative_path()
+    except Exception as e:
+        raise SystemExit(
+            f'[spec] 无法确定当前平台的网络守护进程产物（不支持的平台组合或平台键无效）: {e}'
+        ) from e
+    netd_path = root / netd_rel
+    if not netd_path.is_file():
+        raise SystemExit(
+            f'[spec] 原生网络守护进程产物缺失: {netd_path}\n'
+            f'       先运行 tools/build_native.py 构建并复制到 '
+            f'{Path(netd_rel).parent.as_posix()}/ 再打包；\n'
+            f'       否则虚拟网卡服务不可用。'
+        )
+    datas.append((str(netd_path), Path(netd_rel).parent.as_posix()))
+
+    # ── Windows 虚拟网卡驱动（仅 Windows 需要；第三方的已签名 DLL，原样随包分发）──
+    try:
+        wintun_rel = native_wintun_relative_path()
+    except Exception as e:
+        raise SystemExit(
+            f'[spec] 无法确定当前平台的 wintun.dll 产物（不支持的平台组合或平台键无效）: {e}'
+        ) from e
+    if wintun_rel is not None:
+        wintun_path = root / wintun_rel
+        if not wintun_path.is_file():
+            raise SystemExit(
+                f'[spec] wintun.dll 产物缺失: {wintun_path}\n'
+                f'       将官方 wintun.dll 放到 {Path(wintun_rel).parent.as_posix()}/ 再打包；\n'
+                f'       缺失时 Windows 虚拟网卡服务无法安装。'
+            )
+        if wintun_path.stat().st_size <= 0:
+            raise SystemExit(
+                f'[spec] wintun.dll 产物为空: {wintun_path}\n'
+                f'       请替换为有效的官方 wintun.dll 再打包。'
+            )
+        datas.append((str(wintun_path), Path(wintun_rel).parent.as_posix()))
 
     # ── 许可声明与许可文本（随安装树分发）──
     notices = root / 'THIRD_PARTY_NOTICES.md'

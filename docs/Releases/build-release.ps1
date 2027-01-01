@@ -1,9 +1,9 @@
-<#
+﻿<#
 .SYNOPSIS
     Cubby 一键发布构建脚本
 .DESCRIPTION
     1. 构建 Vue 前端
-    2. 安装固定 Rust 工具链并构建原生内核（tools/build_native.py）
+    2. 安装固定 Rust 工具链并构建原生内核与网络二进制（tools/build_native.py）
     3. PyInstaller 打包（onedir + UPX）
     4. 产物校验与产物内内核直跑冒烟（check_build_tree.py / kernel_session.py）
     5. 7z/zip 压缩为便携包
@@ -48,6 +48,7 @@ $ProjectRoot  = Resolve-Path "$PSScriptRoot/../.."
 $SpecFile     = "$PSScriptRoot/cubby.spec"
 $BuildDir     = "$ProjectRoot/.build"
 $DistDir      = "$OutputDir"
+$upxFound     = $false
 
 Write-Host ("=" * 46) -ForegroundColor $ColorInfo
 Write-Host "  Cubby Build Script v1.0" -ForegroundColor $ColorInfo
@@ -109,7 +110,7 @@ if (-not $SkipPyInstaller) {
         Write-Host "ERROR: 未找到虚拟环境 Python: $venvPython" -ForegroundColor $ColorError; exit 1
     }
 
-    # -- 安装固定 Rust 工具链并构建原生内核（必须在 PyInstaller 之前）--
+    # -- 安装固定 Rust 工具链并构建原生内核与网络二进制（必须在 PyInstaller 之前）--
     Write-Host "  -> 读取固定 Rust 工具链（native/rust-toolchain.toml）..." -ForegroundColor $ColorWarning
     $toolchainFile = Join-Path $ProjectRoot "native/rust-toolchain.toml"
     $toolchainInfo = & $venvPython -c "import sys, tomllib; from pathlib import Path; t = tomllib.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))['toolchain']; print(t['channel'] + '|' + ' '.join(t.get('components', [])))" $toolchainFile
@@ -124,7 +125,7 @@ if (-not $SkipPyInstaller) {
     }
 
     if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
-        Write-Host "ERROR: 未找到 rustup/cargo：本脚本需要固定 Rust 工具链来构建 cubby-kernel。" -ForegroundColor $ColorError
+        Write-Host "ERROR: 未找到 rustup/cargo：本脚本需要固定 Rust 工具链来构建原生二进制。" -ForegroundColor $ColorError
         Write-Host "  安装：https://rustup.rs （或 winget install --id Rustlang.Rustup -e），重新打开终端后重试。" -ForegroundColor $ColorError
         exit 1
     }
@@ -149,16 +150,16 @@ if (-not $SkipPyInstaller) {
         Write-Host "ERROR: 安装后仍找不到 cargo；请按 https://rustup.rs 安装 Rust 并确认 cargo 在 PATH 里。" -ForegroundColor $ColorError; exit 1
     }
 
-    Write-Host "  -> 构建原生内核（tools/build_native.py）..." -ForegroundColor $ColorWarning
+    Write-Host "  -> 构建原生内核与网络二进制（tools/build_native.py）..." -ForegroundColor $ColorWarning
     & $venvPython "$ProjectRoot/tools/build_native.py"
     if ($LASTEXITCODE -ne 0) {
-        Write-Host "ERROR: 构建原生内核失败" -ForegroundColor $ColorError; exit 1
+        Write-Host "ERROR: 构建原生二进制失败" -ForegroundColor $ColorError; exit 1
     }
     & $venvPython "$ProjectRoot/tools/build_native.py" --check
     if ($LASTEXITCODE -ne 0) {
-        Write-Host "ERROR: 原生内核产物校验失败（--check）" -ForegroundColor $ColorError; exit 1
+        Write-Host "ERROR: 原生二进制产物校验失败（--check）" -ForegroundColor $ColorError; exit 1
     }
-    Write-Host "  [OK] cubby-kernel built" -ForegroundColor $ColorSuccess
+    Write-Host "  [OK] Native binaries built" -ForegroundColor $ColorSuccess
 
     # 记录打包环境的依赖快照（仅用于审计；requirements.txt 是手写声明，绝不被覆盖）
     Write-Host "  -> 生成依赖快照 requirements.lock.txt..." -ForegroundColor $ColorWarning

@@ -122,6 +122,32 @@ def native_image_library_artifact() -> str:
     return platform.image_library_relative_path(platform.platform_key())
 
 
+def native_mesh_agent_artifact() -> str:
+    """产物内当前平台网络伴生进程的相对路径（POSIX，相对产物根）。"""
+    platform = _native_platform_module()
+    return platform.mesh_agent_relative_path(platform.platform_key())
+
+
+def native_netd_artifact() -> str:
+    """产物内当前平台网络守护进程的相对路径（POSIX，相对产物根）。"""
+    platform = _native_platform_module()
+    return platform.netd_relative_path(platform.platform_key())
+
+
+def native_wintun_artifact() -> str | None:
+    """产物内当前平台 wintun.dll 的相对路径；非 Windows 返回 None。"""
+    platform = _native_platform_module()
+    return platform.wintun_relative_path(platform.platform_key())
+
+
+def _platform_artifact(platform: str, getter_name: str) -> str | None:
+    """按 `nt` / `posix` 平台名取对应平台键的产物相对路径（供跨平台断言用）。"""
+    module = _native_platform_module()
+    key = 'windows-x86_64' if platform == 'nt' else 'linux-x86_64'
+    value = getattr(module, getter_name)(key)
+    return None if value is None else str(value)
+
+
 def check_required_files(dist: Path, errors: list, platform: str | None = None) -> None:
     """静态必需文件 + 本平台的 web-only 启动器。"""
     for rel in [*REQUIRED, _web_only_launcher(platform)]:
@@ -144,8 +170,8 @@ def check_native_kernel(dist: Path, errors: list, platform: str | None = None,
             errors.append(f'无法确定当前平台的原生内核产物路径: {e}')
             return
     path = dist / kernel_rel
-    if not path.is_file():
-        errors.append(f'产物缺少原生内核: {kernel_rel}'
+    if not path.is_file() or path.stat().st_size <= 0:
+        errors.append(f'产物缺少或为空的原生内核: {kernel_rel}'
                       f'（当前平台 {plat}；打包前要构建内核并随包收集）')
         return
     if plat != 'nt' and not os.access(path, os.X_OK):
@@ -186,6 +212,89 @@ def check_native_image_library(dist: Path, errors: list,
         return
     if version != 1:
         errors.append(f'进程内图像库 ABI 版本不匹配: {image_rel}（期望 1，实际 {version}）')
+
+
+def check_native_mesh_agent(dist: Path, errors: list, platform: str | None = None,
+                           mesh_agent_rel: str | None = None) -> None:
+    """产物必须带当前平台的网络伴生进程；非 Windows 产物还要求 POSIX 可执行位。"""
+    plat = _platform_name(platform)
+    if mesh_agent_rel is None:
+        try:
+            resolved = _platform_artifact(plat, 'mesh_agent_relative_path')
+            if resolved is None:
+                raise ValueError('平台映射未给出路径')
+            mesh_agent_rel = resolved
+        except Exception as e:
+            errors.append(f'无法确定当前平台的网络伴生进程产物路径: {e}')
+            return
+    path = dist / mesh_agent_rel
+    if not path.is_file() or path.stat().st_size <= 0:
+        errors.append(f'产物缺少或为空的原生网络伴生进程 cubby-mesh-agent: {mesh_agent_rel}'
+                      f'（当前平台 {plat}；打包前要随 tools/build_native.py 构建并收集）')
+        return
+    if plat != 'nt' and not os.access(path, os.X_OK):
+        errors.append(f'产物里的网络伴生进程 {mesh_agent_rel} 没有可执行位'
+                      f'（Linux 打包步骤漏了保持或补上 chmod +x，伴生进程会起不来）')
+
+
+def check_native_netd(dist: Path, errors: list, platform: str | None = None,
+                      netd_rel: str | None = None) -> None:
+    """产物必须带当前平台的网络守护进程；非 Windows 产物还要求 POSIX 可执行位。"""
+    plat = _platform_name(platform)
+    if netd_rel is None:
+        try:
+            resolved = _platform_artifact(plat, 'netd_relative_path')
+            if resolved is None:
+                raise ValueError('平台映射未给出路径')
+            netd_rel = resolved
+        except Exception as e:
+            errors.append(f'无法确定当前平台的网络守护进程产物路径: {e}')
+            return
+    path = dist / netd_rel
+    if not path.is_file() or path.stat().st_size <= 0:
+        errors.append(f'产物缺少或为空的原生网络守护进程 cubby-netd: {netd_rel}'
+                      f'（当前平台 {plat}；打包前要随 tools/build_native.py 构建并收集）')
+        return
+    if plat != 'nt' and not os.access(path, os.X_OK):
+        errors.append(f'产物里的网络守护进程 {netd_rel} 没有可执行位'
+                      f'（Linux 打包步骤漏了保持或补上 chmod +x，守护进程会起不来）')
+
+
+def check_wintun_dll(dist: Path, errors: list, platform: str | None = None,
+                     wintun_rel: str | None = None) -> None:
+    """Windows 产物必须带非空的 wintun.dll；非 Windows 产物不要求该驱动。"""
+    plat = _platform_name(platform)
+    if plat != 'nt':
+        return
+    if wintun_rel is None:
+        try:
+            resolved = _platform_artifact(plat, 'wintun_relative_path')
+            if resolved is None:
+                raise ValueError('平台映射未给出路径')
+            wintun_rel = resolved
+        except Exception as e:
+            errors.append(f'无法确定当前平台的 wintun.dll 产物路径: {e}')
+            return
+    if wintun_rel is None:
+        errors.append('无法确定 Windows 产物里的 wintun.dll 路径')
+        return
+    path = dist / wintun_rel
+    if not path.is_file() or path.stat().st_size <= 0:
+        errors.append(f'产物缺少 wintun.dll 或文件为空: {wintun_rel}'
+                      f'（Windows 虚拟网卡服务依赖该驱动）')
+
+
+def check_native_net_binaries(dist: Path, errors: list, platform: str | None = None,
+                              mesh_agent_rel: str | None = None,
+                              netd_rel: str | None = None,
+                              wintun_rel: str | None = None) -> None:
+    """产物必须带网络伴生进程、守护进程与 Windows 下的 wintun.dll。"""
+    plat = _platform_name(platform)
+    check_native_mesh_agent(dist, errors, platform=plat, mesh_agent_rel=mesh_agent_rel)
+    check_native_netd(dist, errors, platform=plat, netd_rel=netd_rel)
+    if plat == 'nt' and wintun_rel is None:
+        wintun_rel = _platform_artifact('nt', 'wintun_relative_path')
+    check_wintun_dll(dist, errors, platform=plat, wintun_rel=wintun_rel)
 
 
 def check_licenses(dist: Path, errors: list,
@@ -344,6 +453,7 @@ def main(argv: list) -> int:
     check_required_files(dist, errors, platform)
     check_native_kernel(dist, errors, platform)
     check_native_image_library(dist, errors, platform=platform, verify_abi=args.verify_image_abi)
+    check_native_net_binaries(dist, errors, platform=platform)
     check_licenses(dist, errors)
 
     # Linux 产物必须自带当前解释器的 libpython 共享库：目标发行版不像构建容器那样在

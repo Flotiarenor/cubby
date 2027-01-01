@@ -290,6 +290,8 @@ jobs:
             .build-dist/Cubby/Cubby.exe
             .build-dist/Cubby/native/bin/windows-x86_64/cubby-kernel.exe
             .build-dist/Cubby/native/bin/windows-x86_64/cubby_image_ffi.dll
+            .build-dist/Cubby/native/bin/windows-x86_64/cubby-mesh-agent.exe
+            .build-dist/Cubby/native/bin/windows-x86_64/cubby-netd.exe
 
       # Linux 产物在 python:3.15-slim-trixie 容器里构建（Debian 13 / glibc 2.41 基线）：
       # 前端在宿主机构建后经挂载点进容器，容器里不需要 node。
@@ -336,8 +338,10 @@ jobs:
             chmod +x .build-dist/Cubby/Cubby
             # 发布包里的"只跑 HTTP 服务"启动器随 datas 进来，datas 拷贝不保留可执行位
             chmod +x .build-dist/Cubby/cubby-web.sh
-            # 产物内核在 trixie 基线内构建；显式补可执行位（不依赖 PyInstaller 数据文件权限）
+            # 产物内核与网络二进制在 trixie 基线内构建；显式补可执行位（不依赖 PyInstaller 数据文件权限）
             chmod +x .build-dist/Cubby/native/bin/linux-x86_64/cubby-kernel
+            chmod +x .build-dist/Cubby/native/bin/linux-x86_64/cubby-mesh-agent
+            chmod +x .build-dist/Cubby/native/bin/linux-x86_64/cubby-netd
             # 依赖快照写到产物目录树之外：tar -C .build-dist Cubby 只收 Cubby/，写进
             # Cubby/ 就会被一起分发。它只用于审计构建环境（含 pyright/ruff/pyinstaller
             # 这类构建依赖），不能随包分发；同时打进日志供从运行页面复核。

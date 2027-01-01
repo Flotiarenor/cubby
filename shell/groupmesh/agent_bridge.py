@@ -14,9 +14,12 @@ import logging
 import os
 import struct
 import subprocess
+import sys
 import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from shell.backend import native_platform
 
 log = logging.getLogger(__name__)
 
@@ -55,6 +58,42 @@ class MeshError(Exception):
         }
 
 
+def _runtime_roots() -> List[Path]:
+    """返回按优先级排列的资源根目录（POSIX/Windows 同一语义）。
+
+    冻结态与 `paths.get_project_root()` / `image_native` 的冻结路径口径一致：先看
+    PyInstaller 的解包目录 `sys._MEIPASS`，再看可执行文件所在目录；开发态用仓库根。
+    """
+    roots: List[Path] = []
+
+    def add(path: Path) -> None:
+        try:
+            resolved = path.resolve()
+        except OSError:
+            resolved = path
+        if resolved not in roots:
+            roots.append(resolved)
+
+    if getattr(sys, 'frozen', False):
+        meipass = getattr(sys, '_MEIPASS', None)
+        if isinstance(meipass, str) and meipass:
+            add(Path(meipass))
+        add(Path(sys.executable).parent)
+    else:
+        add(Path(__file__).resolve().parents[2])
+    return roots
+
+
+def _platform_relative(getter_name: str) -> Optional[str]:
+    """按平台键返回仓库内相对路径；平台不支持时返回 None。"""
+    try:
+        key = native_platform.platform_key()
+        value = getattr(native_platform, getter_name)(key)
+    except (native_platform.PlatformKeyError, AttributeError):
+        return None
+    return None if value is None else str(value)
+
+
 def find_agent_binary() -> Optional[Path]:
     """Locate `cubby-mesh-agent` across env override, packaged bin, and cargo target dirs."""
     env_override = os.environ.get('CUBBY_MESH_AGENT_BIN', '').strip()
@@ -62,14 +101,17 @@ def find_agent_binary() -> Optional[Path]:
         candidate = Path(env_override)
         if candidate.is_file():
             return candidate
-    exe_name = 'cubby-mesh-agent.exe' if os.name == 'nt' else 'cubby-mesh-agent'
-    platform_dir = 'windows-x86_64' if os.name == 'nt' else 'linux-x86_64'
-    repo_root = Path(__file__).resolve().parents[2]
-    candidates: List[Path] = [
-        repo_root / 'native' / 'bin' / platform_dir / exe_name,
-        repo_root / 'native' / 'net' / 'target' / 'release' / exe_name,
-        repo_root / 'native' / 'net' / 'target' / 'debug' / exe_name,
-    ]
+    relative = _platform_relative('mesh_agent_relative_path')
+    if relative is None:
+        return None
+    exe_name = Path(relative).name
+    candidates: List[Path] = [root / relative for root in _runtime_roots()]
+    if not getattr(sys, 'frozen', False):
+        repo_root = Path(__file__).resolve().parents[2]
+        candidates.extend([
+            repo_root / 'native' / 'net' / 'target' / 'release' / exe_name,
+            repo_root / 'native' / 'net' / 'target' / 'debug' / exe_name,
+        ])
     for path in candidates:
         try:
             if path.is_file():
@@ -80,18 +122,20 @@ def find_agent_binary() -> Optional[Path]:
 
 
 def find_netd_binary() -> Optional[Path]:
-    """Locate `cubby-netd` across installed service dir, packaged bin, and cargo target dirs."""
-    exe_name = 'cubby-netd.exe' if os.name == 'nt' else 'cubby-netd'
-    platform_dir = 'windows-x86_64' if os.name == 'nt' else 'linux-x86_64'
-    repo_root = Path(__file__).resolve().parents[2]
-    candidates: List[Path] = []
-    if os.name == 'nt':
+    """Locate `cubby-netd` across packaged bin, cargo target dirs, and installed service dir."""
+    relative = _platform_relative('netd_relative_path')
+    if relative is None:
+        return None
+    exe_name = Path(relative).name
+    candidates: List[Path] = [root / relative for root in _runtime_roots()]
+    if not getattr(sys, 'frozen', False):
+        repo_root = Path(__file__).resolve().parents[2]
+        candidates.extend([
+            repo_root / 'native' / 'net' / 'target' / 'release' / exe_name,
+            repo_root / 'native' / 'net' / 'target' / 'debug' / exe_name,
+        ])
+    if os.name == 'nt' and exe_name.lower().endswith('.exe'):
         candidates.append(Path(r'C:\Program Files\Cubby\net\cubby-netd.exe'))
-    candidates.extend([
-        repo_root / 'native' / 'bin' / platform_dir / exe_name,
-        repo_root / 'native' / 'net' / 'target' / 'release' / exe_name,
-        repo_root / 'native' / 'net' / 'target' / 'debug' / exe_name,
-    ])
     for path in candidates:
         try:
             if path.is_file():
@@ -103,13 +147,15 @@ def find_netd_binary() -> Optional[Path]:
 
 def find_wintun_dll(netd_path: Optional[Path] = None) -> Optional[Path]:
     """Locate `wintun.dll` for Windows service installation."""
-    repo_root = Path(__file__).resolve().parents[2]
+    relative = _platform_relative('wintun_relative_path')
+    if relative is None:
+        return None
     candidates: List[Path] = []
     if netd_path is not None:
         candidates.append(netd_path.parent / 'wintun.dll')
+    candidates.extend(root / relative for root in _runtime_roots())
     if os.name == 'nt':
         candidates.append(Path(r'C:\Program Files\Cubby\net\wintun.dll'))
-    candidates.append(repo_root / 'native' / 'bin' / 'windows-x86_64' / 'wintun.dll')
     for path in candidates:
         try:
             if path.is_file():

@@ -475,18 +475,21 @@ jobs:
         if: matrix.mode != 'no-gstreamer'
         run: rustup target add --toolchain ${{ steps.rust.outputs.channel }} ${{ matrix.target }}
 
-      # 与 native job 共用同一份 cargo 缓存（key 只跟 Cargo.lock 与工具链文件走）。
-      - name: 缓存 native/target
+      # build_native.py 同时构建 native/ 与 native/net/ 两个 workspace，两个 target 都缓存；
+      # key 跟两份 Cargo.lock 与工具链文件走。
+      - name: 缓存 native/target 与 native/net/target
         if: matrix.mode != 'no-gstreamer'
         uses: actions/cache@v4
         with:
           path: |
             native/target
+            native/net/target
             ~/.cargo/registry
             ~/.cargo/git
-          key: cargo-${{ runner.os }}-${{ hashFiles('native/Cargo.lock', 'native/rust-toolchain.toml') }}
+          key: cargo-e2e-${{ runner.os }}-${{ hashFiles('native/Cargo.lock', 'native/net/Cargo.lock', 'native/rust-toolchain.toml') }}
           restore-keys: |
             cargo-${{ runner.os }}-
+            cargo-e2e-${{ runner.os }}-
 
       - name: 安装 ffmpeg（Windows runner）
         if: matrix.mode == 'windows'
@@ -912,8 +915,10 @@ jobs:
             /tmp/venv/bin/python tools/build_native.py
             /tmp/venv/bin/python tools/build_native.py --check
             /tmp/venv/bin/python -m PyInstaller --workpath .build-work --distpath .build-dist --noconfirm --log-level WARN docs/Releases/cubby-linux.spec
-            # 产物内核在 trixie 基线内构建；显式补可执行位（不依赖 PyInstaller 对数据文件权限的行为）
+            # 产物内核与网络二进制在 trixie 基线内构建；显式补可执行位（不依赖 PyInstaller 对数据文件权限的行为）
             chmod +x .build-dist/Cubby/native/bin/linux-x86_64/cubby-kernel
+            chmod +x .build-dist/Cubby/native/bin/linux-x86_64/cubby-mesh-agent
+            chmod +x .build-dist/Cubby/native/bin/linux-x86_64/cubby-netd
             # 只跑 HTTP 服务的启动器随 datas 进来不保留可执行位，check_build_tree 会断言可执行
             chmod +x .build-dist/Cubby/cubby-web.sh
             # 依赖快照写到产物目录树之外：只用于审计构建环境，不能随包分发。

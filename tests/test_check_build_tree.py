@@ -57,6 +57,11 @@ class BuildTreeGateTests(unittest.TestCase):
         self._write('cubby-web.sh', '#!/bin/sh\n', executable=True)
         self._write(check_build_tree.native_kernel_artifact(), b'fake-kernel', executable=True)
         self._write(check_build_tree.native_image_library_artifact(), b'fake-image-lib')
+        self._write(check_build_tree.native_mesh_agent_artifact(), b'fake-mesh-agent', executable=True)
+        self._write(check_build_tree.native_netd_artifact(), b'fake-netd', executable=True)
+        wintun_rel = check_build_tree.native_wintun_artifact()
+        if wintun_rel is not None:
+            self._write(wintun_rel, b'fake-wintun-dll')
         if os.name != 'nt':
             self._write('libpython3.15.so.1.0', b'fake-libpython')
 
@@ -206,6 +211,120 @@ class BuildTreeGateTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('进程内图像库', out)
         self.assertIn(image_rel, out)
+
+    # ---------- 原生网络二进制与 Windows wintun.dll ----------
+
+    def test_nt_branch_expects_net_binaries_and_wintun(self):
+        agent_rel = 'native/bin/windows-x86_64/cubby-mesh-agent.exe'
+        netd_rel = 'native/bin/windows-x86_64/cubby-netd.exe'
+        wintun_rel = 'native/bin/windows-x86_64/wintun.dll'
+        self._write(agent_rel, b'agent')
+        self._write(netd_rel, b'netd')
+        self._write(wintun_rel, b'wintun')
+
+        errors: list = []
+        check_build_tree.check_native_net_binaries(
+            self.dist, errors, platform='nt',
+            mesh_agent_rel=agent_rel, netd_rel=netd_rel, wintun_rel=wintun_rel,
+        )
+        self.assertEqual(errors, [])
+
+        (self.dist / agent_rel).unlink()
+        errors = []
+        check_build_tree.check_native_net_binaries(
+            self.dist, errors, platform='nt',
+            mesh_agent_rel=agent_rel, netd_rel=netd_rel, wintun_rel=wintun_rel,
+        )
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn('cubby-mesh-agent', errors[0])
+        self.assertIn(agent_rel, errors[0])
+
+        (self.dist / netd_rel).unlink()
+        errors = []
+        check_build_tree.check_native_net_binaries(
+            self.dist, errors, platform='nt',
+            mesh_agent_rel=agent_rel, netd_rel=netd_rel, wintun_rel=wintun_rel,
+        )
+        self.assertTrue(any('cubby-netd' in error for error in errors), errors)
+
+        (self.dist / wintun_rel).write_bytes(b'')
+        errors = []
+        check_build_tree.check_native_net_binaries(
+            self.dist, errors, platform='nt',
+            mesh_agent_rel=agent_rel, netd_rel=netd_rel, wintun_rel=wintun_rel,
+        )
+        self.assertTrue(any('wintun.dll' in error for error in errors), errors)
+
+        (self.dist / wintun_rel).unlink()
+        errors = []
+        check_build_tree.check_native_net_binaries(
+            self.dist, errors, platform='nt',
+            mesh_agent_rel=agent_rel, netd_rel=netd_rel, wintun_rel=wintun_rel,
+        )
+        self.assertTrue(any('wintun.dll' in error for error in errors), errors)
+
+    def test_posix_branch_requires_net_binary_exec_bits_without_wintun(self):
+        agent_rel = 'native/bin/linux-x86_64/cubby-mesh-agent'
+        netd_rel = 'native/bin/linux-x86_64/cubby-netd'
+        self._write(agent_rel, b'agent', executable=True)
+        self._write(netd_rel, b'netd', executable=True)
+
+        errors: list = []
+        check_build_tree.check_native_net_binaries(
+            self.dist, errors, platform='posix',
+            mesh_agent_rel=agent_rel, netd_rel=netd_rel,
+        )
+        self.assertEqual(errors, [])
+
+        with mock.patch.object(check_build_tree.os, 'access', return_value=False):
+            errors = []
+            check_build_tree.check_native_net_binaries(
+                self.dist, errors, platform='posix',
+                mesh_agent_rel=agent_rel, netd_rel=netd_rel,
+            )
+        self.assertEqual(len(errors), 2, errors)
+        self.assertTrue(all('可执行位' in error for error in errors), errors)
+        self.assertTrue(any(agent_rel in error for error in errors), errors)
+        self.assertTrue(any(netd_rel in error for error in errors), errors)
+
+    def test_net_binary_paths_use_native_platform_mapping(self):
+        platform_module = check_build_tree._native_platform_module()
+        key = platform_module.platform_key()
+        self.assertEqual(check_build_tree.native_mesh_agent_artifact(),
+                         platform_module.mesh_agent_relative_path(key))
+        self.assertEqual(check_build_tree.native_netd_artifact(),
+                         platform_module.netd_relative_path(key))
+        self.assertEqual(check_build_tree.native_wintun_artifact(),
+                         platform_module.wintun_relative_path(key))
+
+    def test_missing_mesh_agent_and_netd_are_reported_by_main(self):
+        self._add_all_licenses()
+        agent_rel = check_build_tree.native_mesh_agent_artifact()
+        (self.dist / agent_rel).unlink()
+
+        code, out = self._run_main()
+        self.assertEqual(code, 1)
+        self.assertIn('cubby-mesh-agent', out)
+        self.assertIn(agent_rel, out)
+
+        self._write(agent_rel, b'fake-mesh-agent', executable=True)
+        netd_rel = check_build_tree.native_netd_artifact()
+        (self.dist / netd_rel).unlink()
+        code, out = self._run_main()
+        self.assertEqual(code, 1)
+        self.assertIn('cubby-netd', out)
+        self.assertIn(netd_rel, out)
+
+    @unittest.skipIf(os.name != 'nt', 'Windows 产物才要求 wintun.dll')
+    def test_missing_wintun_is_reported_by_main_on_windows(self):
+        self._add_all_licenses()
+        wintun_rel = check_build_tree.native_wintun_artifact()
+        self.assertIsNotNone(wintun_rel)
+        (self.dist / str(wintun_rel)).unlink()
+
+        code, out = self._run_main()
+        self.assertEqual(code, 1)
+        self.assertIn('wintun.dll', out)
 
     def test_native_image_library_verify_abi_checks_version_and_errors(self):
         image_rel = check_build_tree.native_image_library_artifact()

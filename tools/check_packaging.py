@@ -35,9 +35,9 @@ for _stream in (sys.stdout, sys.stderr):
 # 对缺失文件直接判失败，spec 文件名再变时必须同步，否则门禁必红。
 SPECS = ['cubby.spec', 'cubby-linux.spec']
 
-# 打包时必须带上的关键路径（相对项目根）。平台相关的原生内核与许可文件不在这里
+# 打包时必须带上的关键路径（相对项目根）。平台相关的原生二进制与许可文件不在这里
 # 写死：由 spec_common 的 artifact_required_paths() / native_kernel_relative_path() /
-# license_artifact_paths() 动态给出，门禁与构建共用同一份契约。
+# license_artifact_paths() 等动态给出，门禁与构建共用同一份契约。
 REQUIRED_PAYLOAD = [
     'shell/frontend/dist/index.html',
     'plugins/media-player/manifest.json',
@@ -140,12 +140,17 @@ def check_specs_parse_and_share_rules(errors: list) -> None:
 
 
 def _copy_minimal_project(dest: Path, kernel_rel: str | None = None,
-                          image_rel: str | None = None) -> None:
-    """造一个"最小可用"的项目树：前端 + 插件 + 内核/图像库 + 许可 + 若干噪声文件。
+                          image_rel: str | None = None,
+                          mesh_agent_rel: str | None = None,
+                          netd_rel: str | None = None,
+                          wintun_rel: str | None = None) -> None:
+    """造一个"最小可用"的项目树：前端 + 插件 + 原生二进制 + 许可 + 若干噪声文件。
 
-    `kernel_rel` 缺省取 spec_common 按当前平台键给出的产物路径；测试助手与收集规则
-    共用同一份平台键实现，不写死某个平台的路径。
+    `kernel_rel` 等缺省取 spec_common 按当前平台键给出的产物路径；测试助手与收集规则
+    共用同一份平台键实现，不写死某个平台的路径。`wintun_rel` 在非 Windows 上为 None，
+    此时不造该文件。
     """
+    spec_module = _spec_common()
     (dest / 'shell' / 'frontend' / 'dist' / 'assets').mkdir(parents=True)
     (dest / 'shell' / 'frontend' / 'dist' / 'index.html').write_text('<html></html>', encoding='utf-8')
     (dest / 'shell' / 'frontend' / 'dist' / 'assets' / 'app.js').write_text('// js', encoding='utf-8')
@@ -161,7 +166,7 @@ def _copy_minimal_project(dest: Path, kernel_rel: str | None = None,
 
     # 当前平台的原生内核产物（门禁不跑真实构建，只验证收集规则）
     if kernel_rel is None:
-        kernel_rel = str(_spec_common().native_kernel_relative_path())
+        kernel_rel = str(spec_module.native_kernel_relative_path())
     kernel_path = dest / kernel_rel
     kernel_path.parent.mkdir(parents=True, exist_ok=True)
     kernel_path.write_bytes(b'fake-kernel')
@@ -170,18 +175,48 @@ def _copy_minimal_project(dest: Path, kernel_rel: str | None = None,
     except OSError:
         pass
     if image_rel is None:
-        image_rel = str(_spec_common().native_image_library_relative_path())
+        image_rel = str(spec_module.native_image_library_relative_path())
     image_path = dest / image_rel
     image_path.parent.mkdir(parents=True, exist_ok=True)
     image_path.write_bytes(b'fake-image-library')
+    if mesh_agent_rel is None:
+        mesh_agent_rel = str(spec_module.native_mesh_agent_relative_path())
+    mesh_agent_path = dest / mesh_agent_rel
+    mesh_agent_path.parent.mkdir(parents=True, exist_ok=True)
+    mesh_agent_path.write_bytes(b'fake-mesh-agent')
+    try:
+        mesh_agent_path.chmod(0o755)
+    except OSError:
+        pass
+    if netd_rel is None:
+        netd_rel = str(spec_module.native_netd_relative_path())
+    netd_path = dest / netd_rel
+    netd_path.parent.mkdir(parents=True, exist_ok=True)
+    netd_path.write_bytes(b'fake-netd')
+    try:
+        netd_path.chmod(0o755)
+    except OSError:
+        pass
+    if wintun_rel is None:
+        resolved_wintun = spec_module.native_wintun_relative_path()
+        wintun_rel = None if resolved_wintun is None else str(resolved_wintun)
+    if wintun_rel is not None:
+        wintun_path = dest / wintun_rel
+        wintun_path.parent.mkdir(parents=True, exist_ok=True)
+        wintun_path.write_bytes(b'fake-wintun-dll')
 
     # 构建输出树与其它平台键：都不能进包（造出来供收集结果反证）
     target_decoy = dest / 'native' / 'target' / 'release' / 'cubby-kernel.exe'
     target_decoy.parent.mkdir(parents=True, exist_ok=True)
     target_decoy.write_bytes(b'fake-target')
+    net_target_decoy = dest / 'native' / 'net' / 'target' / 'release' / 'cubby-mesh-agent'
+    net_target_decoy.parent.mkdir(parents=True, exist_ok=True)
+    net_target_decoy.write_bytes(b'fake-net-target')
     other_key_decoy = dest / 'native' / 'bin' / 'other-key' / 'cubby-kernel'
     other_key_decoy.parent.mkdir(parents=True, exist_ok=True)
     other_key_decoy.write_bytes(b'fake-other')
+    other_net_decoy = dest / 'native' / 'bin' / 'other-key' / 'cubby-mesh-agent'
+    other_net_decoy.write_bytes(b'fake-other-net')
 
     # 许可声明与许可文本（仓库根 licenses/** 原样收进产物 licenses/）
     (dest / 'THIRD_PARTY_NOTICES.md').write_text('# 第三方作品声明\n', encoding='utf-8')
@@ -234,13 +269,17 @@ def check_collect_data_files(errors: list) -> None:
     try:
         kernel_rel = spec_module.native_kernel_relative_path()
         image_rel = spec_module.native_image_library_relative_path()
+        mesh_agent_rel = str(spec_module.native_mesh_agent_relative_path())
+        netd_rel = str(spec_module.native_netd_relative_path())
+        wintun_raw = spec_module.native_wintun_relative_path()
+        wintun_rel = None if wintun_raw is None else str(wintun_raw)
     except Exception as e:
-        _fail(errors, f'取不到当前平台的原生内核/图像库相对路径: {e}')
+        _fail(errors, f'取不到当前平台的原生二进制相对路径: {e}')
         return
 
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
-        _copy_minimal_project(root, kernel_rel, image_rel)
+        _copy_minimal_project(root, kernel_rel, image_rel, mesh_agent_rel, netd_rel, wintun_rel)
 
         try:
             datas = collect_data_files(root)
@@ -282,6 +321,13 @@ def check_collect_data_files(errors: list) -> None:
         if artifacts.get(image_rel) != Path(image_rel).parent.as_posix():
             _fail(errors, f'进程内图像库目标目录不对: {image_rel} -> {artifacts.get(image_rel)}'
                           f'（应落在 {Path(image_rel).parent.as_posix()}，与内核同目录）')
+        for rel, label in ((mesh_agent_rel, '网络伴生进程'), (netd_rel, '网络守护进程')):
+            if artifacts.get(rel) != Path(rel).parent.as_posix():
+                _fail(errors, f'{label}目标目录不对: {rel} -> {artifacts.get(rel)}'
+                              f'（应落在 {Path(rel).parent.as_posix()}，与内核同目录）')
+        if wintun_rel is not None and artifacts.get(wintun_rel) != Path(wintun_rel).parent.as_posix():
+            _fail(errors, f'wintun.dll 目标目录不对: {wintun_rel} -> {artifacts.get(wintun_rel)}'
+                          f'（应落在 {Path(wintun_rel).parent.as_posix()}，与内核同目录）')
         notices_artifact = 'licenses/THIRD_PARTY_NOTICES.md'
         if artifacts.get(notices_artifact) != 'licenses':
             _fail(errors, f'THIRD_PARTY_NOTICES.md 应收集到产物 {notices_artifact}')
@@ -299,11 +345,16 @@ def check_collect_data_files(errors: list) -> None:
         leaked_target = sorted(rel for rel in artifacts if rel.startswith('native/target/'))
         if leaked_target:
             _fail(errors, f'native/target/ 不该进包: {leaked_target[:3]}')
-        allowed_bins = {kernel_rel, image_rel}
+        leaked_net_target = sorted(rel for rel in artifacts if rel.startswith('native/net/target/'))
+        if leaked_net_target:
+            _fail(errors, f'native/net/target/ 不该进包: {leaked_net_target[:3]}')
+        allowed_bins = {kernel_rel, image_rel, mesh_agent_rel, netd_rel}
+        if wintun_rel is not None:
+            allowed_bins.add(wintun_rel)
         extra_bins = sorted(rel for rel in artifacts
                             if rel.startswith('native/bin/') and rel not in allowed_bins)
         if extra_bins:
-            _fail(errors, f'只有当前平台的内核与图像库能进包，多收了: {extra_bins[:3]}')
+            _fail(errors, f'只有当前平台的原生二进制能进包，多收了: {extra_bins[:3]}')
 
         for rel in rels:
             for bad in FORBIDDEN_FRAGMENTS:
@@ -323,15 +374,19 @@ def check_collect_data_files(errors: list) -> None:
         ('plugins', 'dir', '插件', '缺插件目录'),
         (kernel_rel, 'file', '原生内核', '缺原生内核'),
         (image_rel, 'file', '图像库', '缺图像库'),
+        (mesh_agent_rel, 'file', 'cubby-mesh-agent', '缺网络伴生进程'),
+        (netd_rel, 'file', 'cubby-netd', '缺网络守护进程'),
         ('THIRD_PARTY_NOTICES.md', 'file', '许可声明', '缺许可声明'),
         ('LICENSE', 'file', '项目许可正文', '缺项目许可正文'),
         ('NOTICE', 'file', '项目版权声明', '缺项目版权声明'),
         ('licenses', 'dir', '许可文本', '缺许可文本目录'),
     ]
+    if wintun_rel is not None:
+        negative_cases.append((wintun_rel, 'file', 'wintun.dll', '缺 wintun.dll'))
     for rel, kind, keyword, label in negative_cases:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            _copy_minimal_project(root, kernel_rel, image_rel)
+            _copy_minimal_project(root, kernel_rel, image_rel, mesh_agent_rel, netd_rel, wintun_rel)
             victim = root / rel
             if kind == 'dir':
                 shutil.rmtree(victim)
