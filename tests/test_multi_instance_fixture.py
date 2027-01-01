@@ -158,13 +158,15 @@ class MultiInstanceMeshTest(unittest.TestCase):
         cls.cluster.start()
         cls.cluster.form_group()
         cls.cluster.call(cls.cluster.owner, 'add_share',
-                         {'share_id': cls.SHARE_ID, 'path': str(cls.shared), 'read': 'group'})
+                         {'space_id': cls.cluster.space_id,
+                          'share_id': cls.SHARE_ID, 'path': str(cls.shared), 'read': 'group'})
         # 第二个共享项专门给上传用：`photos` 的 write 是 owner（成员只能读），
         # 上传必须有对端明确授予的写权限。
         cls.drop = root / 'dropbox'
         cls.drop.mkdir()
         cls.cluster.call(cls.cluster.owner, 'add_share',
-                         {'share_id': cls.DROP_ID, 'path': str(cls.drop),
+                         {'space_id': cls.cluster.space_id,
+                          'share_id': cls.DROP_ID, 'path': str(cls.drop),
                           'read': 'group', 'write': 'group'})
         endpoints = cls.cluster.start_nodes()
         cls.owner_endpoint = endpoints[0]
@@ -175,16 +177,15 @@ class MultiInstanceMeshTest(unittest.TestCase):
         return self.cluster.members[0]
 
     def _remote_listing(self) -> dict:
-        """消费者按地址发现群主（`device_id` 留空：引导期只有地址）。"""
-        result = self.consumer.call('group-mesh', 'list_remote', {'device_id': ''})
+        result = self.consumer.call('group-mesh', 'list_remote',
+                                    {'space_id': self.cluster.space_id, 'device_id': ''})
         self.assertIsInstance(result, dict)
         self.assertTrue(result.get('success'), f'list_remote 失败: {result}')
         return result
 
     def _cache_root(self, peer_id: str) -> Path:
-        """物化根 = `<消费者数据根>/group-mesh/.cache/remote/<真实设备ID>/<共享标识>`。"""
-        return (Path(self.consumer.data_root) / 'group-mesh' / '.cache'
-                / 'remote' / peer_id / self.SHARE_ID)
+        return (Path(self.consumer.data_root) / 'group-mesh' / 'spaces'
+                / self.cluster.space_id / '.cache' / 'remote' / peer_id / self.SHARE_ID)
 
     def test_instances_are_isolated_devices(self):
         """实例隔离：两份数据目录、两个令牌、两把设备密钥。"""
@@ -195,8 +196,8 @@ class MultiInstanceMeshTest(unittest.TestCase):
         self.assertNotEqual(owner.token, member.token,
                             '令牌必须按实例隔离（同一份 .config 会共用令牌文件）')
 
-        owner_device = self.cluster.call(owner, 'get_device_keys')['device']
-        member_device = self.cluster.call(member, 'get_device_keys')['device']
+        owner_device = self.cluster.call(owner, 'get_account')['account']['device_key']
+        member_device = self.cluster.call(member, 'get_account')['account']['device_key']
         self.assertNotEqual(owner_device, member_device, '两个实例应当是两台不同的设备')
 
         # 环境变量不只是"文件落在别处"，它必须真的改到应用自己的配置上：
@@ -242,7 +243,8 @@ class MultiInstanceMeshTest(unittest.TestCase):
 
         # 2) 物化：目录结构与 0 字节占位落地，字节一个都不搬
         materialized = self.cluster.call(self.consumer, 'materialize_remote',
-                                        {'device_id': '', 'share_id': self.SHARE_ID})
+                                        {'space_id': self.cluster.space_id,
+                                         'device_id': '', 'share_id': self.SHARE_ID})
         self.assertTrue(same_path(materialized['root'], cache_root),
                         '物化根必须用握手得到的真实设备 ID')
         self.assertTrue((cache_root / '相册').is_dir(), '子目录应当被真的建出来')
@@ -277,7 +279,8 @@ class MultiInstanceMeshTest(unittest.TestCase):
     # 起任务 + 等终态。
 
     def _upload(self, local: Path, remote: str, share_id: str = '', **extra):
-        payload = {'device_id': '', 'share_id': share_id or self.DROP_ID,
+        payload = {'space_id': self.cluster.space_id,
+                   'device_id': '', 'share_id': share_id or self.DROP_ID,
                    'local_path': str(local), 'remote_path': remote}
         payload.update(extra)
         # 走 instance.call 而不是 cluster.call：后者会断言 success，而这一组里
@@ -285,7 +288,8 @@ class MultiInstanceMeshTest(unittest.TestCase):
         return self.consumer.call('group-mesh', 'upload_remote', payload)
 
     def _task(self, task_id: str) -> dict:
-        result = self.consumer.call('group-mesh', 'upload_status', {'task_id': task_id})
+        result = self.consumer.call('group-mesh', 'upload_status',
+                                    {'space_id': self.cluster.space_id, 'task_id': task_id})
         return (result or {}).get('task') or {}
 
     def _wait_upload(self, task_id: str, timeout: float = 90.0) -> dict:
@@ -316,8 +320,11 @@ class MultiInstanceMeshTest(unittest.TestCase):
         return path
 
     def _record_file(self) -> Path:
-        """成员实例的续传记录（`<数据根>/group-mesh/uploads.json`）。"""
-        return Path(self.consumer.data_root) / 'group-mesh' / 'uploads.json'
+        return (Path(self.consumer.data_root) / 'group-mesh' / 'spaces'
+                / self.cluster.space_id / '.cache' / 'staging' / 'uploads.json')
+
+    def _owner_device_id(self) -> str:
+        return str(self.cluster.call(self.cluster.owner, 'get_account')['account']['device_id'])
 
     def test_member_uploads_file_into_owner_share(self):
         payload = bytes(range(256)) * 40          # 10 KB，跨多个分块
@@ -339,7 +346,8 @@ class MultiInstanceMeshTest(unittest.TestCase):
                          if self._record_file().is_file() else '',
                          '上传成功后不该留下续传记录')
         # 任务表落盘：插件重载后仍能看到"上次传到哪、成没成"（见 upload-tasks.json）
-        task_file = Path(self.consumer.data_root) / 'group-mesh' / 'upload-tasks.json'
+        task_file = (Path(self.consumer.data_root) / 'group-mesh' / 'spaces'
+                     / self.cluster.space_id / 'upload-tasks.json')
         self.assertTrue(task_file.is_file(), '上传任务表没有落盘')
         saved = json.loads(task_file.read_text(encoding='utf-8'))
         self.assertEqual(saved[task['task_id']]['state'], 'done')
@@ -388,7 +396,8 @@ class MultiInstanceMeshTest(unittest.TestCase):
         self.assertTrue(started.get('success'), f'启动上传失败: {started}')
         task_id = started['task_id']
 
-        cancelled = self.consumer.call('group-mesh', 'cancel_upload', {'task_id': task_id})
+        cancelled = self.consumer.call('group-mesh', 'cancel_upload',
+                                       {'space_id': self.cluster.space_id, 'task_id': task_id})
         task = self._wait_upload(task_id)
         if not cancelled.get('success'):
             self.assertIn('任务已经结束', cancelled.get('error') or '', cancelled)
@@ -420,9 +429,7 @@ class MultiInstanceMeshTest(unittest.TestCase):
         (self.drop / '断点.bin.part').write_bytes(payload[:split])
 
         stat = source.stat()
-        # 记录格式与 `_upload_key` 一致：device_id|share_id|remote_path|local_path。
-        # device_id 为空是这一组的常态（用"按地址登记"引导，还没学到设备 ID）。
-        key = '|'.join(('', self.DROP_ID, '断点.bin', str(source)))
+        key = '|'.join((self._owner_device_id(), self.DROP_ID, '断点.bin', str(source)))
         record_file = self._record_file()
         record_file.parent.mkdir(parents=True, exist_ok=True)
         record_file.write_text(json.dumps({
@@ -444,7 +451,7 @@ class MultiInstanceMeshTest(unittest.TestCase):
         (self.drop / '改过.bin.part').write_bytes(b'X' * split)
 
         stat = source.stat()
-        key = '|'.join(('', self.DROP_ID, '改过.bin', str(source)))
+        key = '|'.join((self._owner_device_id(), self.DROP_ID, '改过.bin', str(source)))
         record_file = self._record_file()
         record_file.parent.mkdir(parents=True, exist_ok=True)
         record_file.write_text(json.dumps({
@@ -493,13 +500,17 @@ class BackgroundSyncPropagationTest(unittest.TestCase):
         shared = self.shared / 'late'
         shared.mkdir()
         self.cluster.call(self.cluster.owner, 'add_share',
-                          {'share_id': share_id, 'path': str(shared), 'read': 'group'})
+                          {'space_id': self.cluster.space_id,
+                           'share_id': share_id, 'path': str(shared), 'read': 'group'})
 
         def member_sees() -> bool:
             result = self.cluster.call(self.cluster.members[0], 'list_peers',
-                                       {'refresh': False})
-            return any(share_id in (peer.get('shares') or [])
-                       for peer in (result.get('peers') or []))
+                                       {'space_id': self.cluster.space_id, 'refresh': False})
+            return any(
+                any((s.get('share_id') if isinstance(s, dict) else s) == share_id
+                    for s in (peer.get('shares') or []))
+                for peer in (result.get('peers') or [])
+            )
 
         self.assertTrue(wait_until(member_sees, 25.0),
                         '后台同步没有把新增共享项带到成员端（且没有手动刷新）')

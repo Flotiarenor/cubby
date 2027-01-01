@@ -5,277 +5,396 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>团体组网</title>
   <link rel="stylesheet" href="group-mesh.css">
-  <!--
-    页面骨架（品牌块 / 左栏 / 顶栏 / 搜索 / 状态栏 / 分隔条）由壳按 manifest 的
-    frontend.chrome 渲染；本页只保留内容区（`.view-body > .view-content`）。
-    视图切换、顶栏动作与设置弹窗都走 postMessage。这些壳类不在插件 CSS 里重复定义，
-    本文件也**不**手动引入 /shell/*.css —— 壳会把样式与 Bridge 注入每个 HTML 页面
-    （file_server 的 _PLUGIN_BOOTSTRAP_SCRIPT）。
-
-    高度链仍由本插件 CSS 给全（html / body / #app 各 100%）：base.css 给 body 设了
-    overflow: hidden，缺了这条 `.view-content` 的 overflow-y 不生效。
-
-    面板切换是纯显隐（`data-active`），不销毁 DOM：与壳"iframe 常驻、切走只是 v-show"
-    的策略一致，也让下面所有 id 在任何时刻都存在（渲染函数不必关心当前在哪个面板）。
-  -->
 </head>
 <body>
   <div id="app">
-    <!-- 页面骨架（品牌块 / 左栏 / 顶栏 / 分隔条 / 状态栏）由壳按 manifest 的
-         frontend.chrome 渲染；本页只保留内容区。视图切换与工具栏动作走 postMessage。 -->
-
     <div class="view-body gm-main">
-      <!-- 顶栏由壳渲染（标题/副标题、刷新、校验、设置）。本页不再保留第二份工具栏。 -->
-
-      <!-- 内核缺失横幅。文案与后端一起改：`kernel.available` 现在恒为 True，
-           这条横幅只在真的 import 不到 shell.groupmesh 时才有意义，
-           旧文案里的 tools/group-mesh-mvp/groupmesh 是迁移前的路径，已不存在。 -->
-      <div id="kernel-missing" class="gm-banner gm-banner-error" hidden>
-        <strong>协议内核不可用</strong>
-        <p>本机找不到 <code>shell.groupmesh</code>（协议内核）。请确认仓库完整，然后先跑自检：</p>
-        <pre>python -m shell.groupmesh.cli selftest</pre>
+      <!-- 顶部跨频道常驻横幅区：错误、主设备配对确认、DAG 分叉解决、入团审批、入团等待 -->
+      <div id="gm-banners" class="gm-banners">
+        <div id="error-banner" class="gm-banner gm-banner-error" role="status" aria-live="polite" hidden>
+          <div class="gm-banner-text" id="error-banner-text"></div>
+          <button type="button" class="btn btn-sm" id="btn-dismiss-error">知道了</button>
+        </div>
+        <div id="legacy-banner" class="gm-banner gm-banner-muted" role="status" aria-live="polite" hidden>
+          <div class="gm-banner-text">
+            检测到旧版 <code>identity/</code> 目录：已按受保护路径原位保留（不自动读取或删除），当前使用全新后量子账号体系。
+          </div>
+          <button type="button" class="btn btn-sm" id="btn-dismiss-legacy">隐藏提示</button>
+        </div>
+        <div id="pair-requests-banner" class="gm-banner gm-banner-accent" role="status" aria-live="polite" hidden></div>
+        <div id="conflict-banner" class="gm-banner gm-banner-warn" role="status" aria-live="polite" hidden></div>
+        <div id="pending-join-banner" class="gm-banner gm-banner-accent" role="status" aria-live="polite" hidden></div>
+        <div id="join-wait-banner" class="gm-banner gm-banner-muted" role="status" aria-live="polite" hidden></div>
       </div>
 
-      <div class="view-content gm-content obx-scroll" id="gm-content">
-        <div class="gm-panels obx-stagger" id="gm-panels">
+      <!-- 首屏引导态：未初始化账号或尚未加入任何空间时展示 -->
+      <div id="onboarding-stage" class="view-content gm-onboarding obx-scroll" hidden>
+        <div class="gm-onboarding-inner" id="onboarding-body"></div>
+      </div>
 
-          <!-- ===== 面板：本机（身份 + 节点） =====
-               data-title / data-sub 是工具栏标题的**单一来源**（app.js 的 setPanel 读它们）。
-               新增一个面板 = 这里加一个 section + 侧栏加一个 button[data-panel]。 -->
-          <section class="gm-panel" data-panel="machine" id="panel-machine"
-                   data-title="本机身份与共享节点"
-                   data-sub="主体 / 设备密钥、监听地址与注册发布状态">
-            <div class="gm-grid">
-              <section class="gm-card obx-card-lift">
-                <h2>本机身份</h2>
-                <div id="identity-body" class="gm-body"></div>
-                <div id="identity-actions" class="gm-actions"></div>
-              </section>
+      <!-- 主工作区：左侧当前频道主面板 + 右侧可折叠按人聚合成员抽屉 -->
+      <div id="workspace-stage" class="gm-workspace">
+        <div class="view-content gm-content obx-scroll" id="gm-content">
+          <div class="gm-panels obx-stagger" id="gm-panels">
 
-              <section class="gm-card obx-card-lift">
-                <h2>共享节点</h2>
-                <div id="node-body" class="gm-body"></div>
-                <div id="node-actions" class="gm-actions"></div>
-              </section>
+            <!-- 频道 1：空间大厅 -->
+            <section class="gm-panel" data-panel="overview" id="panel-overview"
+                     data-title="空间大厅"
+                     data-sub="空间公告、虚拟局域网状态与在线联机服务">
+              <div class="gm-grid">
+                <section class="gm-card gm-card-wide obx-card-lift" id="space-hero-card">
+                  <div class="gm-card-head">
+                    <div class="gm-card-title">
+                      <h2 id="overview-space-name">空间概览</h2>
+                      <span id="overview-role-badge" class="gm-badge">成员</span>
+                    </div>
+                    <div id="overview-hero-actions" class="gm-actions"></div>
+                  </div>
+                  <div id="overview-tun-strip" class="gm-tun-strip"></div>
+                  <div id="overview-announcement" class="gm-announcement"></div>
+                </section>
+
+                <section class="gm-card gm-card-wide obx-card-lift" id="services-card">
+                  <div class="gm-card-head">
+                    <div class="gm-card-title">
+                      <h2>在线服务目录</h2>
+                      <span id="services-count-badge" class="gm-badge gm-badge-muted">0 项</span>
+                    </div>
+                    <div class="gm-actions">
+                      <button type="button" class="btn btn-sm btn-primary" id="btn-open-publish-service">发布本机服务</button>
+                    </div>
+                  </div>
+                  <div id="services-body" class="gm-body"></div>
+                </section>
+              </div>
+            </section>
+
+            <!-- 频道 2：文件共享 -->
+            <section class="gm-panel" data-panel="files" id="panel-files"
+                     data-title="文件共享"
+                     data-sub="按空间隔离的共享文件夹、远端浏览、二进制流式传输与按需物化">
+              <div class="gm-stack">
+                <section class="gm-card obx-card-lift">
+                  <div class="gm-card-head">
+                    <div class="gm-card-title">
+                      <h2>我在此空间共享的文件夹</h2>
+                    </div>
+                    <div class="gm-actions">
+                      <button type="button" class="btn btn-sm" id="btn-refresh-local-shares">扫描用量</button>
+                    </div>
+                  </div>
+                  <div id="local-shares-body" class="gm-body"></div>
+                  <div class="gm-form" id="add-share-form">
+                    <input type="text" id="share-id-input" placeholder="共享名称（如 photos 或 docs）">
+                    <div class="gm-path-picker">
+                      <input type="text" id="share-path-input" placeholder="选择要共享的本机文件夹">
+                      <button type="button" class="btn btn-sm" id="btn-browse-share-dir">浏览…</button>
+                    </div>
+                    <select id="share-read-select" aria-label="读取权限">
+                      <option value="group">读：全体空间成员</option>
+                      <option value="admins">读：仅群主与管理员</option>
+                      <option value="owner">读：仅我的账号</option>
+                    </select>
+                    <select id="share-write-select" aria-label="写入权限">
+                      <option value="owner">写：仅我的账号</option>
+                      <option value="admins">写：群主与管理员</option>
+                      <option value="group">写：全体空间成员</option>
+                    </select>
+                    <button type="button" class="btn btn-primary" id="btn-add-share">添加共享</button>
+                  </div>
+                </section>
+
+                <section class="gm-card obx-card-lift">
+                  <div class="gm-card-head">
+                    <div class="gm-card-title">
+                      <h2>空间成员共享浏览</h2>
+                    </div>
+                    <div class="gm-actions">
+                      <span id="remote-cache-summary" class="gm-hint-inline"></span>
+                      <button type="button" class="btn btn-sm" id="btn-clear-remote-cache">清理物化缓存</button>
+                      <button type="button" class="btn btn-sm" id="btn-refresh-peers">刷新成员共享</button>
+                    </div>
+                  </div>
+                  <div id="remote-transfer-status" class="gm-transfer-bar" hidden></div>
+                  <div class="gm-remote">
+                    <div class="gm-remote-peers obx-scroll" id="remote-peers-list"></div>
+                    <div class="gm-remote-files obx-scroll">
+                      <div class="gm-remote-toolbar" id="remote-breadcrumb"></div>
+                      <div id="remote-entries-body" class="gm-body"></div>
+                    </div>
+                  </div>
+                </section>
+              </div>
+            </section>
+
+            <!-- 频道 3：网络与诊断 -->
+            <section class="gm-panel" data-panel="diagnostics" id="panel-diagnostics"
+                     data-title="网络与诊断"
+                     data-sub="后量子身份保护、设备配对、恢复包、管理员授权与虚拟网段治理">
+              <div class="gm-grid">
+                <section class="gm-card obx-card-lift">
+                  <div class="gm-card-head">
+                    <div class="gm-card-title">
+                      <h2>账号与后量子安全</h2>
+                    </div>
+                    <div id="account-diag-actions" class="gm-actions"></div>
+                  </div>
+                  <div id="account-diag-body" class="gm-body"></div>
+                </section>
+
+                <section class="gm-card obx-card-lift">
+                  <div class="gm-card-head">
+                    <div class="gm-card-title">
+                      <h2>虚拟网卡与隧道服务</h2>
+                    </div>
+                    <div id="tun-diag-actions" class="gm-actions"></div>
+                  </div>
+                  <div id="tun-diag-body" class="gm-body"></div>
+                </section>
+
+                <section class="gm-card gm-card-wide obx-card-lift" id="governance-card">
+                  <div class="gm-card-head">
+                    <div class="gm-card-title">
+                      <h2>空间治理、子网轮换与签名历史</h2>
+                    </div>
+                    <div id="governance-actions" class="gm-actions"></div>
+                  </div>
+                  <div id="governance-body" class="gm-body"></div>
+                  <div id="history-body" class="gm-history-list"></div>
+                </section>
+              </div>
+            </section>
+
+          </div>
+        </div>
+
+        <!-- 右侧可折叠成员侧栏（按人聚合账号与下属多台设备） -->
+        <aside id="member-drawer" class="gm-member-drawer obx-scroll" aria-label="空间成员与设备列表" hidden>
+          <div class="gm-drawer-head">
+            <h3 id="member-drawer-title">空间成员</h3>
+            <button type="button" class="btn btn-sm" id="btn-close-members" aria-label="收起成员列表">收起</button>
+          </div>
+          <div id="member-drawer-body" class="gm-drawer-body"></div>
+        </aside>
+      </div>
+    </div>
+
+    <!-- 弹窗 1：创建或加入空间（由左侧空间图标轨底部 + 按钮触发） -->
+    <div id="space-hub-modal" class="modal">
+      <div class="modal-box obx-anim-scale">
+        <h3>创建或加入空间</h3>
+        <div class="modal-body">
+          <div class="gm-tabs" role="tablist">
+            <button type="button" class="btn btn-sm btn-primary" id="tab-create-space" role="tab" aria-selected="true">创建新空间</button>
+            <button type="button" class="btn btn-sm" id="tab-join-space" role="tab" aria-selected="false">通过邀请码加入</button>
+          </div>
+          <div id="pane-create-space" class="gm-modal-pane">
+            <label class="gm-field">
+              <span>空间名称</span>
+              <input type="text" id="create-space-name" maxlength="60" placeholder="例如：周末联机房 / 家庭相册">
+            </label>
+            <label class="gm-field">
+              <span>虚拟网段（可选，留空自动按冷门三级私网池选段）</span>
+              <input type="text" id="create-space-subnet" placeholder="留空自动分配 /24（支持 100.64/10、10/8、172.16/12）">
+            </label>
+          </div>
+          <div id="pane-join-space" class="gm-modal-pane" hidden>
+            <label class="gm-field">
+              <span>空间邀请码（cubby:...）</span>
+              <textarea id="join-space-invite" rows="4" placeholder="粘贴好友发来的 cubby: 邀请码（支持普通短邀请与免审自动加入口令）"></textarea>
+            </label>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn" id="btn-cancel-space-hub">取消</button>
+          <button type="button" class="btn btn-primary" id="btn-submit-space-hub">确定</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 弹窗 2：生成空间邀请码（支持两档：普通短邀请 vs 免审口令） -->
+    <div id="invite-modal" class="modal">
+      <div class="modal-box obx-anim-scale">
+        <h3>邀请成员加入空间</h3>
+        <div class="modal-body">
+          <div class="gm-form-grid">
+            <label class="gm-field">
+              <span>有效期（分钟）</span>
+              <input type="number" id="invite-ttl-input" min="5" max="10080" value="60">
+            </label>
+            <label class="gm-field" id="invite-uses-wrap" hidden>
+              <span>免审可用名额（1~32）</span>
+              <input type="number" id="invite-max-uses" min="1" max="32" value="8">
+            </label>
+          </div>
+          <label class="gm-check" id="invite-auto-wrap">
+            <input type="checkbox" id="invite-auto-checkbox">
+            <span>生成免审自动加入口令（携带完整后量子签名令牌，对方粘贴后无需等待人工审批）</span>
+          </label>
+          <div class="gm-actions">
+            <button type="button" class="btn btn-sm btn-primary" id="btn-generate-invite">重新生成邀请码</button>
+          </div>
+          <label class="gm-field">
+            <span>邀请码</span>
+            <textarea id="invite-output-text" rows="4" readonly placeholder="正在生成邀请码…"></textarea>
+          </label>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn" id="btn-close-invite">关闭</button>
+          <button type="button" class="btn btn-primary" id="btn-copy-invite">复制邀请码</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 弹窗 3：编辑空间资料与签名公告 -->
+    <div id="announcement-modal" class="modal">
+      <div class="modal-box obx-anim-scale">
+        <h3>编辑空间公告与名称</h3>
+        <div class="modal-body">
+          <label class="gm-field" id="edit-space-name-wrap">
+            <span>空间名称（仅群主可改）</span>
+            <input type="text" id="edit-space-name-input" maxlength="60">
+          </label>
+          <label class="gm-field">
+            <span>空间公告（写入签名名单并同步全员）</span>
+            <textarea id="edit-announcement-input" rows="4" maxlength="2000" placeholder="填写联机端口说明、共享约定或置顶通知"></textarea>
+          </label>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn" id="btn-close-announcement">取消</button>
+          <button type="button" class="btn btn-primary" id="btn-save-announcement">签名并发布</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 弹窗 4：发布本机在线服务 -->
+    <div id="service-modal" class="modal">
+      <div class="modal-box obx-anim-scale">
+        <h3>发布本机在线服务</h3>
+        <div class="modal-body">
+          <label class="gm-field">
+            <span>服务名称</span>
+            <input type="text" id="service-name-input" maxlength="60" placeholder="例如：Minecraft 联机服 / 本地 Web 预览">
+          </label>
+          <div class="gm-form-grid">
+            <label class="gm-field">
+              <span>本机监听端口</span>
+              <input type="number" id="service-port-input" min="1" max="65535" placeholder="25565">
+            </label>
+            <label class="gm-field">
+              <span>服务类别</span>
+              <select id="service-kind-select">
+                <option value="game">游戏联机 (game)</option>
+                <option value="http">网页服务 (http)</option>
+                <option value="tcp">通用 TCP (tcp)</option>
+                <option value="other">其他服务 (other)</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn" id="btn-close-service">取消</button>
+          <button type="button" class="btn btn-primary" id="btn-submit-service">发布服务</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 弹窗 5：新设备一次性配对码（300 秒有效） -->
+    <div id="pair-modal" class="modal">
+      <div class="modal-box obx-anim-scale">
+        <h3>绑定我的另一台设备</h3>
+        <div class="modal-body">
+          <p class="gm-hint">
+            一次性配对码有效期 5 分钟。在新设备上粘贴此配对码后，本主设备顶部会弹出指纹确认横幅，点击确认即可完成绑定并自动加入「我的设备」空间。
+          </p>
+          <label class="gm-field">
+            <span>一次性配对码（cubby-pair:...）</span>
+            <textarea id="pair-code-output" rows="4" readonly></textarea>
+          </label>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-danger" id="btn-cancel-pair-offer">作废此配对码</button>
+          <button type="button" class="btn" id="btn-close-pair">关闭</button>
+          <button type="button" class="btn btn-primary" id="btn-copy-pair">复制配对码</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 弹窗 6：导出 Argon2id 加密恢复包 -->
+    <div id="recovery-modal" class="modal">
+      <div class="modal-box obx-anim-scale">
+        <h3>导出账号加密恢复包</h3>
+        <div class="modal-body">
+          <p class="gm-hint">
+            恢复包使用 Argon2id 与 XChaCha20-Poly1305 保护你的账号根种子与自有空间定位信息。请设置不少于 12 个字符的强口令并妥善离线保存。
+          </p>
+          <label class="gm-field">
+            <span>恢复包加密口令（至少 12 个字符）</span>
+            <input type="password" id="recovery-passphrase-input" minlength="12" placeholder="输入至少 12 位恢复口令">
+          </label>
+          <div class="gm-actions">
+            <button type="button" class="btn btn-sm btn-primary" id="btn-generate-recovery-kit">生成加密恢复包</button>
+          </div>
+          <label class="gm-field" id="recovery-output-wrap" hidden>
+            <span>加密恢复包 JSON（可复制保存为 .json 文件）</span>
+            <textarea id="recovery-kit-output" rows="5" readonly></textarea>
+          </label>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn" id="btn-close-recovery">关闭</button>
+          <button type="button" class="btn btn-primary" id="btn-copy-recovery" hidden>复制恢复包</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 弹窗 7：上传本地文件到远端共享目录 / 镜像远端共享到本地目录 -->
+    <div id="upload-modal" class="modal">
+      <div class="modal-box obx-anim-scale">
+        <h3>上传文件到成员共享</h3>
+        <div class="modal-body">
+          <div class="gm-hint" id="upload-target-hint"></div>
+          <label class="gm-field">
+            <span>本机源文件绝对路径</span>
+            <input type="text" id="upload-local-input" placeholder="粘贴本机文件的完整绝对路径">
+          </label>
+          <label class="gm-field">
+            <span>远端保存相对路径（留空使用原文件名）</span>
+            <input type="text" id="upload-remote-input" placeholder="例如：备份/归档.zip">
+          </label>
+          <label class="gm-check">
+            <input type="checkbox" id="upload-overwrite-checkbox">
+            <span>允许覆盖远端同名文件</span>
+          </label>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn" id="btn-close-upload">取消</button>
+          <button type="button" class="btn btn-primary" id="btn-submit-upload">开始上传</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="mirror-modal" class="modal">
+      <div class="modal-box obx-anim-scale">
+        <h3>完整镜像共享目录到本地</h3>
+        <div class="modal-body">
+          <div class="gm-hint" id="mirror-target-hint"></div>
+          <label class="gm-field">
+            <span>本机落地目录</span>
+            <div class="gm-path-picker">
+              <input type="text" id="mirror-dest-input" placeholder="选择或粘贴本机绝对目录路径">
+              <button type="button" class="btn btn-sm" id="btn-browse-mirror-dir">浏览…</button>
             </div>
-
-            <!-- 后续留位：设备配对 / 多设备 / 二维码授权（当前 add_device() 无调用方）。
-                 实现时在这里加一张卡即可，不必动侧栏与其它面板。 -->
-          </section>
-
-          <!-- ===== 面板：团体（名单 + 成员） ===== -->
-          <section class="gm-panel" data-panel="group" id="panel-group"
-                   data-title="团体与名单"
-                   data-sub="成员、角色与邀请串（名单更新靠邀请串或对端分发）">
-            <section class="gm-card">
-              <h2>团体与名单</h2>
-              <div id="roster-body" class="gm-body"></div>
-              <div id="roster-actions" class="gm-actions"></div>
-            </section>
-
-            <!-- 后续留位：群主转移 / 任免管理员（目前只有 CLI）与解散通告。 -->
-          </section>
-
-          <!-- ===== 面板：共享项 ===== -->
-          <section class="gm-panel" data-panel="shares" id="panel-shares"
-                   data-title="共享项"
-                   data-sub="把本机目录按 ACL 提供给团体成员">
-            <section class="gm-card">
-              <h2>我共享出去的目录</h2>
-              <div id="shares-body" class="gm-body"></div>
-              <div class="gm-form">
-                <input type="text" id="share-id" placeholder="共享标识（字母数字与 . _ -）">
-                <input type="text" id="share-path" placeholder="本机目录绝对路径（建议用设置里的目录选择器）">
-                <select id="share-write">
-                  <option value="owner">写：仅属主</option>
-                  <option value="group">写：全体成员</option>
-                </select>
-                <button type="button" id="btn-add-share" class="btn">挂载共享项</button>
-              </div>
-            </section>
-
-            <!-- 后续留位：属主端的遗留 <目标>.part 可见性与清理。 -->
-          </section>
-
-          <!-- ===== 面板：远端共享（设备 → 共享项 → 目录 → 取回/上传） ===== -->
-          <section class="gm-panel" data-panel="remote" id="panel-remote"
-                   data-title="远端共享"
-                   data-sub="发现到的设备、对端共享项与地址交换">
-            <section class="gm-card">
-              <h2>远端共享</h2>
-              <p class="gm-hint">
-                列团体里其它设备对<strong>你</strong>开放的共享项，并把它上面的文件取回本机。
-                地址不会自动跨机传播：把<strong>你的地址复制</strong>给对方、把对方的地址
-                粘到下面，双方就互相认识了；之后对方换地址只需再更新一次。
-              </p>
-              <div class="gm-address">
-                <div class="gm-address-row">
-                  <span class="gm-address-label">我的地址</span>
-                  <span id="my-endpoint" class="gm-address-value">读取中…</span>
-                  <button type="button" id="btn-copy-my-endpoint" class="btn btn-sm">复制</button>
-                </div>
-                <div class="gm-address-row">
-                  <span class="gm-address-label">更新地址</span>
-                  <input type="text" id="peer-endpoint" placeholder="粘贴对方地址，如 [2409:…]:19443 或 192.168.31.16:19450">
-                  <input type="text" id="peer-device" placeholder="对方设备公钥（可选，填了就能按设备更新）">
-                  <button type="button" id="btn-update-peer" class="btn btn-sm btn-primary">更新</button>
-                </div>
-              </div>
-              <div class="gm-remote-tools">
-                <span class="gm-hint">设备与共享项由后台定时同步；名单/注册变更会立即推送到对端。</span>
-                <button type="button" id="btn-peer-add" class="btn btn-sm">高级：按地址登记</button>
-              </div>
-              <div id="remote-cache" class="gm-remote-cache" hidden></div>
-              <div class="gm-remote">
-                <div class="gm-remote-peers obx-scroll">
-                  <div class="gm-remote-head">设备 / 共享项</div>
-                  <div id="peers-body" class="gm-body"></div>
-                </div>
-                <div class="gm-remote-files obx-scroll">
-                  <div class="gm-remote-head" id="remote-path">未选择共享项</div>
-                  <div id="remote-body" class="gm-body"></div>
-                </div>
-              </div>
-              <div id="remote-progress" class="gm-remote-progress" hidden></div>
-            </section>
-
-            <!-- 后续留位：内容寻址 / 做种 / 房间与语音入口。 -->
-          </section>
-
-          <!-- ===== 面板：路线图（原「尚未实现」列表，默认收起） ===== -->
-          <section class="gm-panel" data-panel="roadmap" id="panel-roadmap"
-                   data-title="路线图"
-                   data-sub="尚未实现的能力（与目标的差距清单）">
-            <section class="gm-card">
-              <h2>尚未实现</h2>
-              <p class="gm-hint">
-                这份列表由后端 <code>get_status()['unsupported']</code> 给出，是本插件
-                与目标的差距清单；下面按模块折叠，需不需要看由你决定。
-              </p>
-              <details class="gm-details">
-                <summary>查看未实现项</summary>
-                <ul id="unsupported-list" class="gm-list"></ul>
-              </details>
-            </section>
-          </section>
-
+          </label>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn" id="btn-close-mirror">取消</button>
+          <button type="button" class="btn btn-primary" id="btn-submit-mirror">开始镜像</button>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- 弹窗一律用壳的 .modal + .modal.active（base.css）。
-       不再自绘 .gm-modal：壳的默认态**没有 display 声明**，因此不存在
-       "作者样式的 display:flex 盖掉 UA 样式表给 [hidden] 的 display:none"
-       那个级联陷阱。 -->
-  <div id="create-box" class="modal">
-    <div class="modal-box obx-anim-scale" style="width:480px;">
-      <h3>创建团体</h3>
-      <div class="modal-body">
-        <p class="gm-hint">创建后你成为群主。把生成的邀请串通过可信渠道交给成员，他们才能加入。</p>
-        <input type="text" id="create-group-name" placeholder="团体名称（如 home-lab）">
-      </div>
-      <div class="modal-footer">
-        <button type="button" id="btn-close-create" class="btn">取消</button>
-        <button type="button" id="btn-do-create" class="btn btn-primary">创建</button>
-      </div>
-    </div>
-  </div>
-
-  <div id="invite-box" class="modal">
-    <div class="modal-box obx-anim-scale" style="width:560px;">
-      <h3>邀请串</h3>
-      <div class="modal-body">
-        <p class="gm-hint">通过可信渠道（面对面 / 二维码 / 局域网）交给成员，让他们在本机"加入 / 更新团体"。</p>
-        <textarea id="invite-text" readonly rows="6"></textarea>
-      </div>
-      <div class="modal-footer">
-        <button type="button" id="btn-close-invite" class="btn">关闭</button>
-        <button type="button" id="btn-copy-invite" class="btn btn-primary">复制</button>
-      </div>
-    </div>
-  </div>
-
-  <div id="join-box" class="modal">
-    <div class="modal-box obx-anim-scale" style="width:560px;">
-      <h3>加入 / 更新团体</h3>
-      <div class="modal-body">
-        <p class="gm-hint">
-          粘贴群主给你的最新 <code>gm1:</code> 邀请串。<br>
-          · 本机还没有团体时会加入该团体；<br>
-          · 本机已有旧名单时会更新到这一版（<strong>群主每次加人后都要把新邀请串发给你</strong>，
-          否则你会停在旧名单上，看不到新成员、也连不上他们）。
-        </p>
-        <textarea id="join-text" rows="6" placeholder="gm1:..."></textarea>
-      </div>
-      <div class="modal-footer">
-        <button type="button" id="btn-close-join" class="btn">关闭</button>
-        <button type="button" id="btn-do-join" class="btn btn-primary">加入 / 更新</button>
-      </div>
-    </div>
-  </div>
-
-  <div id="member-box" class="modal">
-    <div class="modal-box obx-anim-scale" style="width:520px;">
-      <h3>添加成员</h3>
-      <div class="modal-body">
-        <p class="gm-hint">让对方在它的"本机身份"里点"显示公钥"，把主体与设备公钥贴到这里。</p>
-        <input type="text" id="member-principal" placeholder="主体公钥（base64）">
-        <input type="text" id="member-device" placeholder="设备公钥（base64）">
-        <input type="text" id="member-name" placeholder="显示名（可选）">
-      </div>
-      <div class="modal-footer">
-        <button type="button" id="btn-close-member" class="btn">关闭</button>
-        <button type="button" id="btn-do-add-member" class="btn btn-primary">添加</button>
-      </div>
-    </div>
-  </div>
-
-  <div id="upload-box" class="modal">
-    <div class="modal-box obx-anim-scale" style="width:560px;">
-      <h3>上传文件</h3>
-      <div class="modal-body">
-        <p class="gm-hint" id="upload-target"></p>
-        <input type="text" id="upload-local" placeholder="本机文件绝对路径（如 D:\照片\a.jpg）">
-        <input type="text" id="upload-name" placeholder="目标文件名（留空取本机文件名，可写 sub/a.jpg）">
-        <label class="gm-check">
-          <input type="checkbox" id="upload-overwrite"> 覆盖对端同名文件（默认拒绝：写权限只能新增）
-        </label>
-        <div id="upload-progress" class="gm-upload-progress" style="display:none"></div>
-        <p class="gm-hint">
-          能否上传由<strong>对端</strong>按共享项的 ACL 判定：没有授予你写权限时会直接拒绝。
-          上传走"暂存 + 提交"——中途断线只会在对端留下 <code>.part</code>，不会毁掉已有文件；
-          取消或断线后再次上传会<strong>从断点续传</strong>。
-        </p>
-      </div>
-      <div class="modal-footer">
-        <button type="button" id="btn-close-upload" class="btn">取消</button>
-        <button type="button" id="btn-cancel-upload" class="btn" style="display:none">取消上传</button>
-        <button type="button" id="btn-do-upload" class="btn btn-primary">上传</button>
-      </div>
-    </div>
-  </div>
-
-  <div id="peer-box" class="modal">
-    <div class="modal-box obx-anim-scale" style="width:520px;">
-      <h3>高级：按地址登记对端</h3>
-      <div class="modal-body">
-        <p class="gm-hint">
-          平时用不到这里 —— 主界面的「更新地址」就够（粘贴对方复制给你的地址）。
-          这里用于"只知道地址、还不知道对方设备公钥"的场合；登记后本机会连过去，
-          把对方的设备公钥与共享清单一起学回来。
-        </p>
-        <input type="text" id="peer-manual-endpoint" placeholder="192.168.31.16:19450">
-        <input type="text" id="peer-name" placeholder="备注名（可选）">
-      </div>
-      <div class="modal-footer">
-        <button type="button" id="btn-close-peer" class="btn">关闭</button>
-        <button type="button" id="btn-do-add-peer" class="btn btn-primary">登记</button>
-      </div>
-    </div>
-  </div>
-
-  <script src="js/remote.js"></script>
+  <script src="js/files.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

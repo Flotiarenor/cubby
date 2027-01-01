@@ -4,7 +4,8 @@ name: ci
 #   changes     —— 变更集判定：算出这次只动了文档还是动了代码，其余 job 靠它的输出决定跑不跑
 #   plugins     —— 从 plugins/*/manifest.json 生成插件矩阵，新增插件不用改本文件
 #   lint        —— ruff 全量 + 插件规范 + 插件后端分层 + 打包规则 + 版本一致性 + 图标 sprite
-#                  + 测试文件可运行性 + 文档引用一致性（本地隐私门禁只在开发机跑，runner 上必然 SKIP）
+#                  + 第三方许可聚合 + 测试文件可运行性 + 文档引用一致性
+#                  （本地隐私门禁只在开发机跑，runner 上必然 SKIP）
 #   docs        —— 只在变更集含 .md 时跑：文档引用一致性（AGENTS.md 的名字 / 路径 / 链接）
 #   typecheck   —— pyright（内核 + 全部插件，零错误硬门禁）
 #   native      —— Rust 原生内核门禁：cargo fmt / clippy / test，Windows + Linux
@@ -218,6 +219,9 @@ jobs:
       - name: 图标 sprite 一致性（sprite ↔ icon_data ↔ 引用）
         run: python tools/build_icons.py --check
 
+      - name: 第三方许可聚合文件一致性（licenses/** ↔ THIRD_PARTY_LICENSES.txt）
+        run: python tools/build_licenses.py --check
+
       # 图标按像素比对（不比压缩字节，避免 zlib 版本差异导致误报）：只有几何绘制、不读字体，所以能跑在 Linux 的 lint 上。
       - name: 应用图标一致性（res/brand ↔ 生成脚本，按像素比对、不读字体）
         run: python tools/build_brand.py --check-icons
@@ -335,6 +339,87 @@ jobs:
         working-directory: native
         run: cargo test --locked
 
+  native-net:
+    name: native-net（cubby-netd fmt / clippy / test，${{ matrix.os }}）
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            exe_ext: '.exe'
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            exe_ext: ''
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: 读取固定的 Rust 工具链（native/rust-toolchain.toml）
+        id: rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - >> "$GITHUB_OUTPUT" <<'PY'
+          import tomllib
+          from pathlib import Path
+
+          toolchain = tomllib.loads(Path('native/rust-toolchain.toml').read_text(encoding='utf-8'))['toolchain']
+          print(f"channel={toolchain['channel']}")
+          print("components=" + " ".join(toolchain.get('components', [])))
+          PY
+
+      - name: 安装固定 Rust 工具链
+        run: |
+          rustup toolchain install ${{ steps.rust.outputs.channel }} --profile minimal
+          rustup component add --toolchain ${{ steps.rust.outputs.channel }} ${{ steps.rust.outputs.components }}
+
+      - name: 追加平台目标
+        run: rustup target add --toolchain ${{ steps.rust.outputs.channel }} ${{ matrix.target }}
+
+      - name: 缓存 native/net/target
+        uses: actions/cache@v4
+        with:
+          path: |
+            native/net/target
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-net-${{ runner.os }}-${{ hashFiles('native/net/Cargo.lock', 'native/rust-toolchain.toml') }}
+          restore-keys: |
+            cargo-net-${{ runner.os }}-
+
+      - name: 格式检查（cargo fmt --check）
+        working-directory: native/net
+        run: cargo fmt --check
+
+      - name: 静态检查（cargo clippy --all-targets -- -D warnings）
+        working-directory: native/net
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: 单元测试（cargo test --locked）
+        working-directory: native/net
+        run: cargo test --locked
+
+      - name: 构建守护进程与伴生进程（cargo build --locked --bin cubby-netd --bin cubby-mesh-agent）
+        working-directory: native/net
+        run: cargo build --locked --bin cubby-netd --bin cubby-mesh-agent
+
+      - name: 上传原生网络二进制（cubby-netd 与 cubby-mesh-agent）
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-net-bins-${{ runner.os }}
+          path: |
+            native/net/target/debug/cubby-netd${{ matrix.exe_ext }}
+            native/net/target/debug/cubby-mesh-agent${{ matrix.exe_ext }}
+          retention-days: 7
+          if-no-files-found: error
+
   kernel-e2e:
     name: kernel-e2e（真实平台解码，${{ matrix.label }}）
     needs: changes
@@ -394,18 +479,21 @@ jobs:
         if: matrix.mode != 'no-gstreamer'
         run: rustup target add --toolchain ${{ steps.rust.outputs.channel }} ${{ matrix.target }}
 
-      # 与 native job 共用同一份 cargo 缓存（key 只跟 Cargo.lock 与工具链文件走）。
-      - name: 缓存 native/target
+      # build_native.py 同时构建 native/ 与 native/net/ 两个 workspace，两个 target 都缓存；
+      # key 跟两份 Cargo.lock 与工具链文件走。
+      - name: 缓存 native/target 与 native/net/target
         if: matrix.mode != 'no-gstreamer'
         uses: actions/cache@v4
         with:
           path: |
             native/target
+            native/net/target
             ~/.cargo/registry
             ~/.cargo/git
-          key: cargo-${{ runner.os }}-${{ hashFiles('native/Cargo.lock', 'native/rust-toolchain.toml') }}
+          key: cargo-e2e-${{ runner.os }}-${{ hashFiles('native/Cargo.lock', 'native/net/Cargo.lock', 'native/rust-toolchain.toml') }}
           restore-keys: |
             cargo-${{ runner.os }}-
+            cargo-e2e-${{ runner.os }}-
 
       - name: 安装 ffmpeg（Windows runner）
         if: matrix.mode == 'windows'
@@ -499,8 +587,9 @@ jobs:
 
   test:
     name: test（${{ matrix.os }} / py${{ matrix.python }}）
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
+    needs: [changes, native-net]
+    # native-net 若未来收窄触发路径而跳过时，下游不能连带跳过；只在取消、changes 失败/无代码改动或 native-net 失败时跳过。
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.code == 'true' && (needs.native-net.result == 'success' || needs.native-net.result == 'skipped') }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -512,6 +601,18 @@ jobs:
             python: '3.15'
     steps:
       - uses: actions/checkout@v4
+
+      - name: 下载原生网络二进制（cubby-netd 与 cubby-mesh-agent）
+        if: needs.native-net.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: native-net-bins-${{ runner.os }}
+          path: native/net/target/debug
+
+      # upload-artifact v4 不保留 Unix 可执行位，Linux 下需恢复后 agent_bridge / tests 才能拉起二进制。
+      - name: 恢复原生网络二进制可执行权限
+        if: runner.os != 'Windows' && needs.native-net.result == 'success'
+        run: chmod +x native/net/target/debug/cubby-netd native/net/target/debug/cubby-mesh-agent
 
       - uses: actions/setup-python@v5
         with:
@@ -545,8 +646,9 @@ jobs:
 
   plugin:
     name: plugin / ${{ matrix.plugin }}（${{ matrix.os }}）
-    needs: [changes, plugins]
-    if: needs.changes.outputs.code == 'true'
+    needs: [changes, plugins, native-net]
+    # native-net 被跳过时仍需照常跑插件矩阵；仅在取消、前置失败或非代码改动时跳过。
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.code == 'true' && needs.plugins.result == 'success' && (needs.native-net.result == 'success' || needs.native-net.result == 'skipped') }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -555,6 +657,18 @@ jobs:
         plugin: ${{ fromJSON(needs.plugins.outputs.names) }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: 下载原生网络二进制（group-mesh 需要 cubby-netd 与 cubby-mesh-agent）
+        if: matrix.plugin == 'group-mesh' && needs.native-net.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: native-net-bins-${{ runner.os }}
+          path: native/net/target/debug
+
+      # upload-artifact v4 不保留 Unix 可执行位，Linux 下需恢复后测试才能拉起伴生进程。
+      - name: 恢复原生网络二进制可执行权限
+        if: runner.os != 'Windows' && matrix.plugin == 'group-mesh' && needs.native-net.result == 'success'
+        run: chmod +x native/net/target/debug/cubby-netd native/net/target/debug/cubby-mesh-agent
 
       - uses: actions/setup-python@v5
         with:
@@ -805,8 +919,10 @@ jobs:
             /tmp/venv/bin/python tools/build_native.py
             /tmp/venv/bin/python tools/build_native.py --check
             /tmp/venv/bin/python -m PyInstaller --workpath .build-work --distpath .build-dist --noconfirm --log-level WARN docs/Releases/cubby-linux.spec
-            # 产物内核在 trixie 基线内构建；显式补可执行位（不依赖 PyInstaller 对数据文件权限的行为）
+            # 产物内核与网络二进制在 trixie 基线内构建；显式补可执行位（不依赖 PyInstaller 对数据文件权限的行为）
             chmod +x .build-dist/Cubby/native/bin/linux-x86_64/cubby-kernel
+            chmod +x .build-dist/Cubby/native/bin/linux-x86_64/cubby-mesh-agent
+            chmod +x .build-dist/Cubby/native/bin/linux-x86_64/cubby-netd
             # 只跑 HTTP 服务的启动器随 datas 进来不保留可执行位，check_build_tree 会断言可执行
             chmod +x .build-dist/Cubby/cubby-web.sh
             # 依赖快照写到产物目录树之外：只用于审计构建环境，不能随包分发。

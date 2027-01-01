@@ -1,107 +1,31 @@
-# group-mesh 协议内核
+# group-mesh v2 多空间协议协调内核
 
-> 位置：shell/groupmesh（与 shell/backend、shell/frontend 并列的壳层包）
-> 依赖：标准库 + pycryptodome + noiseprotocol（依赖 cryptography）；
-> **不 import Flask / pywebview**
+> 位置：`shell/groupmesh`（与 `shell/backend`、`shell/frontend` 并列的壳层包）
+> 依赖：仅 Python 标准库 + 用户态 Rust 伴生进程 `cubby-mesh-agent`；**不 import Flask / pywebview**
 
-group-mesh 协议的**可运行验证内核**。它不依赖 Shell、不依赖 GUI，
-Windows 与 Linux 上可以直接跑，用来把协议先跑通、把接口试出来。
-
-## 跑起来
-
-在**仓库根目录**下执行（`groupmesh` 是 `shell` 包的子包，靠仓库根进入 `sys.path`）：
-
-```bash
-# 自检：密码学、Noise 握手、名单状态机、真实 TCP 端到端
-python -m shell.groupmesh.cli selftest
-```
-
-依赖是 `pycryptodome`、`noiseprotocol` 与 `cryptography`（均已在仓库 `requirements.txt` 中）。若使用仓库的 venv：
-
-```bash
-venv/Scripts/python.exe -m shell.groupmesh.cli selftest        # Windows（仓库根）
-venv/bin/python -m shell.groupmesh.cli selftest               # Linux（仓库根）
-```
-
-## 两个节点的最小联调
-
-```bash
-# 节点 A（群主）
-python -m shell.groupmesh.cli init   --dir ./a --name alice
-python -m shell.groupmesh.cli create --dir ./a --group demo
-python -m shell.groupmesh.cli share  add --dir ./a --share-id pub --path /srv/shared
-python -m shell.groupmesh.cli serve  --dir ./a --bind :: --port 19443
-
-# 节点 B（成员）：用 A 打印的 gm1: 邀请串加入
-python -m shell.groupmesh.cli init --dir ./b --name bob
-python -m shell.groupmesh.cli join --dir ./b --invite 'gm1:...'
-
-# 群主把 B 的设备写进名单（B 用 whoami 查看自己的主体与设备公钥）
-python -m shell.groupmesh.cli roster add --dir ./a --principal <B主体公钥> --dev <B设备公钥> --name bob
-
-# B 取文件（IPv6 地址含冒号，--target 必须写成 [地址]:端口）
-python -m shell.groupmesh.cli peers --dir ./b --target '[2409:8a60:2abf:f5c0:94b8:7fff:fe0a:e9f0]:19443'
-python -m shell.groupmesh.cli get   --dir ./b --target '[2409:…]:19443' \
-       --share-id pub --path big.bin --output ./big.bin
-```
-
-`serve` 默认绑 `::`（同时接受 IPv6 与 IPv4）。要只监听某个地址就 `--bind <地址>`；
-**建议显式指定稳定地址**。
-
-## Windows ↔ Linux 跨机联调
-
-本内核的目标是公网 IPv6，因此 **IPv6 那条脚本才是主路径**：
-
-```bash
-# 主路径：Linux 绑全局 IPv6，Windows 用 [2409:…]:port 连接
-pwsh -File shell/groupmesh/tools/ipv6-test.ps1
-
-# 兜底：同一网段内的 IPv4（不提供任何 NAT 穿透，只是地址族兜底）
-pwsh -File shell/groupmesh/tools/lan-test.ps1
-```
-
-两者都会一条命令跑完整链路：Linux 侧建团体与共享项、Windows 加入、群主登记成员设备、
-启动共享节点、取 700 KB 文件并**比对 sha256**、验证越权与越界被拒。
-`ipv6-test.ps1` 还额外验证两件事：
-
-* **节点运行期间签发的名单更新会被立即接受**（不需要重启节点）——这覆盖了一个
-  真实缺陷：长驻节点若只在启动时读一次名单，新成员会被判为"不在名单里"而拒绝；
-* 注册记录里写入的端点是那个全局 IPv6 地址。
-
-两个脚本都依赖 `~/.ssh/config` 里的 `cubby-linux` 别名（由 `Cubby-OneClick.ps1` 维护）。
-
-`shell/groupmesh/tools/interop_fixture.py` 验证两端的确定性：同一种子必须算出相同的密钥与签名。
-
-```bash
-python shell/groupmesh/tools/interop_fixture.py --out fixture.json     # 一端生成
-python shell/groupmesh/tools/interop_fixture.py --check fixture.json   # 另一端比对
-```
+`shell/groupmesh` 是 `group-mesh` v2 的多空间业务协调层。所有后量子密码原语（ML-DSA-65、`X25519MLKEM768` TLS 1.3）、规范化签名字节拼装、四级单向本地密钥存储（`dpapi` / `passphrase` / `keyring` / `local_file`）与 P2P 16 字节二进制多路复用混合帧传输统一收口于 `native/net/agent`（`cubby-mesh-agent`）；Python 层不持有任何长期私钥或 WireGuard `PQ-PSK` 字节。
 
 ## 代码结构
 
 | 文件 | 职责 |
 | --- | --- |
-| `crypto_prims.py` | 原语封装：X25519 / Ed25519 / ChaCha20-Poly1305 / BLAKE2s / HKDF |
-| `records.py` | 规范化序列化与签名（保证跨平台字节一致） |
-| `identity.py` | 主体、设备、设备凭据、密钥绑定证明与落盘 |
-| `roster.py` | 团体名单：验证规则 1–6、并发收敛、宽限提示 |
-| `roster_history.py` | 名单历史记录的读写 |
-| `secret_store.py` | 身份密钥信封与系统密钥环 / DPAPI 保护 |
-| `shares.py` | 共享项声明与 ACL 判定 |
-| `registry.py` | 注册记录与注册表（seq 单调、防重放） |
-| `noise.py` | `Noise_XX_25519_ChaChaPoly_BLAKE2s` 握手与传输态 |
-| `transport.py` | 协商、授权、帧协议、请求应答 |
-| `node.py` | 节点服务端（路径安全、分块读写、暂存提交） |
-| `client.py` | 客户端封装（分块下载循环在这一层） |
-| `cli.py` / `selftest.py` | 命令行入口与自检 |
+| `agent_bridge.py` | 拉起用户态 `cubby-mesh-agent` 子进程，通过父子 `stdin`/`stdout` 匿名管道收发 16 字节二进制多路复用混合帧（控制帧高优插队、大块二进制直通零 Base64） |
+| `change_notifier.py` | 实例级单调递增版本号长轮询唤醒器（`wait_changed`，上限 64 等待者） |
+| `subnet_pool.py` | 三级多私网地址池（`100.64.0.0/10`、`10.0.0.0/8`、`172.16.0.0/12`）冷门优先 `/24` 选段、本机 OS 路由冲突检测与虚拟 IP 分配/轮换 |
+| `space_dag.py` | 空间策略 `SpacePolicy` + 名单 `SpaceRoster` 成对原子提交、轻量 Git DAG 分叉与最近共同祖先（LCA）权限投影、32 条上限有界待审批队列、WAL 两步预占免审口令账本与两档 `cubby:` 邀请码 |
+| `file_plane.py` | 按空间隔离的共享目录声明、基于有效 LCA 名单的 `group` / `admins` / `owner` 访问控制、256 KiB 二进制分块读写流、断点续传、按需物化占位与增量目录镜像 |
+| `coordinator.py` | 账号与多设备配对确认编排、恢复包导入导出、未入册对端 P2P 业务 RPC 白名单守卫、后台定时与变更驱动同步、无秘密 `TunnelPlan` 编译及 Windows `CubbyNetd` 服务管理 |
 
-## 后台同步
+## 调试验收
 
-插件加载后每 `sync_interval_seconds`（设置项，默认 60 秒）拉一次注册表与名单；
-名单/注册变更时立即 push 给已知对端。同步用专用连接，不复用 UI 连接池。
+先构建原生伴生进程与虚拟网卡守护进程：
 
-## 明确的未实现项
+```bash
+cargo build --manifest-path native/net/Cargo.toml --release --locked --bin cubby-netd --bin cubby-mesh-agent
+```
 
-内容寻址分块传输、Android 轻客户端、插件层按主体限权（当前按"本地使用者可信"模型）。
+随后运行后端与多实例集成测试：
 
-房间 / 语音 / 游戏面**不属于本插件**，由未来的 Companion 子插件承担。
+```bash
+venv/Scripts/python.exe -m unittest discover -s tests -p "test_group_mesh*.py"
+```

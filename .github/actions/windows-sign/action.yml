@@ -4,7 +4,8 @@ description: >-
   仓库 Secrets：官方仓库的 workflow 才能读到；fork 发起的 PR 读不到。缺少凭据时
   required=true 直接失败（正式发布不允许悄悄出未签名包），required=false 打印提示并跳过。
   这是自签名流程：签名只在信任该证书的机器上显示有效，不改变其它机器上的
-  SmartScreen / 安全软件判断。
+  SmartScreen / 安全软件判断。只签项目自建二进制，第三方已签名文件（如 wintun.dll）
+  不要列入 files，避免覆盖其原有签名。
 inputs:
   pfx-base64:
     description: PFX 文件内容的 Base64（放 Repository Secret，如 CUBBY_SIGN_PFX_BASE64）
@@ -15,7 +16,7 @@ inputs:
     required: false
     default: ''
   files:
-    description: 待签名文件，每行一个，相对仓库根
+    description: 待签名文件，每行一个，相对仓库根（不要包含第三方已签名文件）
     required: true
   required:
     description: "'true' = 缺少凭据时必须失败（正式发布）；'false' = 跳过"

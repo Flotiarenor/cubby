@@ -4,7 +4,7 @@
 #
 # 功能：
 #   1. 构建 Vue 前端
-#   2. 在 python:3.15-slim-trixie 容器内构建原生内核（glibc 2.41 基线）
+#   2. 在 python:3.15-slim-trixie 容器内构建原生内核与网络二进制（glibc 2.41 基线）
 #   3. 使用 PyInstaller 打包 Linux 可执行文件
 #   4. 校验产物、直跑产物内内核并压缩为 tar.gz 便携包
 #
@@ -17,9 +17,10 @@
 #       两个入口仍会把数据写进产物目录 —— 1.x 旧产物残留、以及便携模式（exe 旁放了
 #       portable.txt）。默认不删也不放行：发现残留直接中止打包。
 #
-# 前置：Python 3.15、python3-venv、node/npm、binutils、Docker。内核只在容器内由
+# 前置：Python 3.15、python3-venv、node/npm、binutils、Docker。原生二进制只在容器内由
 # tools/build_native.py 构建（容器装固定 Rust 工具链），不使用宿主 cargo 产物，保证
-# 打包出的 cubby-kernel 与 PyInstaller 产物同样以 glibc 2.41 为基线。
+# 打包出的 cubby-kernel / cubby-mesh-agent / cubby-netd 与 PyInstaller 产物同样以
+# glibc 2.41 为基线。
 #
 set -euo pipefail
 
@@ -182,10 +183,11 @@ if ! command -v objdump >/dev/null 2>&1; then
     exit 1
 fi
 
-# ── 3.5 构建原生内核（python:3.15-slim-trixie 容器）──────────────────
-# 内核与 Linux 发布产物同一 glibc 基线：容器 python 3.15 / glibc 2.41，宿主 glibc 不同时
-# 不得直接使用宿主 cargo 产物。channel/components 只从 native/rust-toolchain.toml 读。
-require_cmd docker "Docker（内核在 python:3.15-slim-trixie 容器内构建；https://docs.docker.com/get-docker/）"
+# ── 3.5 构建原生二进制（python:3.15-slim-trixie 容器）──────────────────
+# 内核、网络二进制与 Linux 发布产物同一 glibc 基线：容器 python 3.15 / glibc 2.41，
+# 宿主 glibc 不同时不得直接使用宿主 cargo 产物。channel/components 只从
+# native/rust-toolchain.toml 读。
+require_cmd docker "Docker（原生二进制在 python:3.15-slim-trixie 容器内构建；https://docs.docker.com/get-docker/）"
 RUST_TOOLCHAIN="$("$PY" - "$PROJECT_ROOT/native/rust-toolchain.toml" <<'PY'
 import sys
 import tomllib
@@ -203,7 +205,7 @@ if [ -z "$RUST_CHANNEL" ]; then
     exit 1
 fi
 
-info "构建原生内核（python:3.15-slim-trixie 容器，Rust $RUST_CHANNEL，glibc 2.41 基线）..."
+info "构建原生内核与网络二进制（python:3.15-slim-trixie 容器，Rust $RUST_CHANNEL，glibc 2.41 基线）..."
 docker run --rm \
     -v "$PROJECT_ROOT:/src" -w /src \
     -e RUST_CHANNEL="$RUST_CHANNEL" -e RUST_COMPONENTS="$RUST_COMPONENTS" \
@@ -224,7 +226,13 @@ if [ ! -f "$PROJECT_ROOT/native/bin/linux-x86_64/cubby-kernel" ]; then
     error "容器构建后未找到 native/bin/linux-x86_64/cubby-kernel"
     exit 1
 fi
-success "原生内核构建完成（trixie 容器）"
+for bin_name in cubby-mesh-agent cubby-netd; do
+    if [ ! -f "$PROJECT_ROOT/native/bin/linux-x86_64/$bin_name" ]; then
+        error "容器构建后未找到 native/bin/linux-x86_64/$bin_name"
+        exit 1
+    fi
+done
+success "原生二进制构建完成（trixie 容器）"
 
 # ── 4. PyInstaller 打包 ───────────────────────────────────────────
 info "PyInstaller 打包 Linux 版本..."
@@ -255,14 +263,23 @@ if [ ! -f "$WEB_LAUNCHER" ]; then
 fi
 chmod +x "$WEB_LAUNCHER"
 
-# 产物内核必须在产物内且带可执行位（spec_common.collect_data_files 收集；显式补 chmod
-# 不依赖 PyInstaller 对数据文件权限的行为）。
+# 产物内核与网络二进制必须在产物内且带可执行位（spec_common.collect_data_files 收集；
+# 显式补 chmod 不依赖 PyInstaller 对数据文件权限的行为）。
 KERNEL_BIN="$DIST_DIR/Cubby/native/bin/linux-x86_64/cubby-kernel"
 if [ ! -f "$KERNEL_BIN" ]; then
     error "产物里没有 native/bin/linux-x86_64/cubby-kernel：spec_common.collect_data_files 没生效"
     exit 1
 fi
 chmod +x "$KERNEL_BIN"
+MESH_AGENT_BIN="$DIST_DIR/Cubby/native/bin/linux-x86_64/cubby-mesh-agent"
+NETD_BIN="$DIST_DIR/Cubby/native/bin/linux-x86_64/cubby-netd"
+for bin_path in "$MESH_AGENT_BIN" "$NETD_BIN"; do
+    if [ ! -f "$bin_path" ]; then
+        error "产物里没有 $bin_path：spec_common.collect_data_files 没生效"
+        exit 1
+    fi
+    chmod +x "$bin_path"
+done
 # PyInstaller 会在 COLLECT 外留下一个多余的可执行文件，清理掉
 rm -f "$DIST_DIR/Cubby.bin"
 

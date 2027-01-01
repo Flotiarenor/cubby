@@ -118,11 +118,11 @@ RUNTIME_FIELD_READERS: Dict[str, List[Tuple[str, str]]] = {
 # `status.kind: "text"` 曾经可声明但从未被壳读取，已从白名单与插件 manifest 删除 ——
 # 与 RUNTIME_FIELD_READERS"每个字段都必须有读取方"是同一条原则。
 _ALLOWED_CHROME_KEYS = frozenset({
-    'brand', 'nav', 'sidebarOrder', 'toolbar', 'search', 'status', 'freshness', 'extensions',
+    'brand', 'rail', 'nav', 'sidebarOrder', 'toolbar', 'search', 'status', 'freshness', 'extensions',
 })
 _ALLOWED_CHROME_BRAND_KEYS = frozenset({'icon', 'title', 'subtitle', 'accent'})
-_ALLOWED_CHROME_NAV_KEYS = frozenset({'id', 'section', 'visible', 'items'})
-_ALLOWED_CHROME_ITEM_KEYS = frozenset({'id', 'label', 'icon', 'badge', 'visible'})
+_ALLOWED_CHROME_NAV_KEYS = frozenset({'id', 'section', 'visible', 'collapsible', 'collapsed', 'items'})
+_ALLOWED_CHROME_ITEM_KEYS = frozenset({'id', 'label', 'icon', 'badge', 'badgeVariant', 'meta', 'visible'})
 _ALLOWED_CHROME_ACTION_KEYS = frozenset({
     'id', 'label', 'icon', 'variant', 'kind', 'placement', 'visible', 'disabled', 'active',
 })
@@ -149,6 +149,9 @@ def _check_chrome_schema(frontend: dict, where: str) -> List[str]:
     unknown = set(chrome) - _ALLOWED_CHROME_KEYS
     if unknown:
         errors.append(f'{where} frontend.chrome 含未知字段 {sorted(unknown)}')
+
+    if 'rail' in chrome and not isinstance(chrome['rail'], bool):
+        errors.append(f'{where} frontend.chrome.rail 必须是 true/false')
 
     brand = chrome.get('brand')
     if not isinstance(brand, dict):
@@ -180,8 +183,9 @@ def _check_chrome_schema(frontend: dict, where: str) -> List[str]:
                 errors.append(f'{where} frontend.chrome.nav[{gi}].section 必须是字符串')
             if 'id' in group and (not isinstance(group['id'], str) or not group['id'].strip()):
                 errors.append(f'{where} frontend.chrome.nav[{gi}].id 必须是非空字符串')
-            if 'visible' in group and not isinstance(group['visible'], bool):
-                errors.append(f'{where} frontend.chrome.nav[{gi}].visible 必须是 true/false')
+            for bool_key in ('visible', 'collapsible', 'collapsed'):
+                if bool_key in group and not isinstance(group[bool_key], bool):
+                    errors.append(f'{where} frontend.chrome.nav[{gi}].{bool_key} 必须是 true/false')
             items = group.get('items')
             if not isinstance(items, list) or not items:
                 errors.append(f'{where} frontend.chrome.nav[{gi}].items 必须是非空数组')
@@ -206,6 +210,12 @@ def _check_chrome_schema(frontend: dict, where: str) -> List[str]:
                     errors.append(f'{at}.icon 必须是 icon:<名字>')
                 if 'badge' in item and not isinstance(item['badge'], str):
                     errors.append(f'{at}.badge 必须是字符串')
+                if 'badgeVariant' in item and (
+                        not isinstance(item['badgeVariant'], str)
+                        or item['badgeVariant'] not in ('default', 'danger', 'muted')):
+                    errors.append(f"{at}.badgeVariant 必须是 ['danger', 'default', 'muted'] 之一")
+                if 'meta' in item and not isinstance(item['meta'], str):
+                    errors.append(f'{at}.meta 必须是字符串')
                 if 'visible' in item and not isinstance(item['visible'], bool):
                     errors.append(f'{at}.visible 必须是 true/false')
 

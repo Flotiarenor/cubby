@@ -7,8 +7,9 @@
 
 1. 原生内核按平台键断言：Windows 期望 `cubby-kernel.exe` 存在即可；Linux 期望
    `cubby-kernel` 存在且带 POSIX 可执行位（少了 `chmod +x` 用户会报 Permission denied）；
-2. 许可文件随安装树分发：`licenses/THIRD_PARTY_NOTICES.md`、`licenses/LICENSE`、
-   `licenses/NOTICE` 与仓库 `licenses/**` 契约清单列出的每个文件都必须在产物里；
+2. 许可文件随安装树分发：产物 `licenses/` 只包含 `licenses/LICENSE`、`licenses/NOTICE`、
+   `licenses/THIRD_PARTY_NOTICES.md` 与去重聚合的 `licenses/THIRD_PARTY_LICENSES.txt`
+   且均非空，同时不得残留 `licenses/python/`、`licenses/rust/`、`licenses/wintun/` 散目录；
 3. PYZ 禁用模块机制按模块边界判定（默认列表为空；显式传入拒绝名时生效）；
 4. 既有断言（必需文件、web-only 启动器、禁止内容）不退化。
 
@@ -57,6 +58,11 @@ class BuildTreeGateTests(unittest.TestCase):
         self._write('cubby-web.sh', '#!/bin/sh\n', executable=True)
         self._write(check_build_tree.native_kernel_artifact(), b'fake-kernel', executable=True)
         self._write(check_build_tree.native_image_library_artifact(), b'fake-image-lib')
+        self._write(check_build_tree.native_mesh_agent_artifact(), b'fake-mesh-agent', executable=True)
+        self._write(check_build_tree.native_netd_artifact(), b'fake-netd', executable=True)
+        wintun_rel = check_build_tree.native_wintun_artifact()
+        if wintun_rel is not None:
+            self._write(wintun_rel, b'fake-wintun-dll')
         if os.name != 'nt':
             self._write('libpython3.15.so.1.0', b'fake-libpython')
 
@@ -78,7 +84,7 @@ class BuildTreeGateTests(unittest.TestCase):
         paths = _spec_common().license_artifact_paths()
         for rel in paths:
             if not (self.dist / rel).is_file():
-                self._write(rel, '')
+                self._write(rel, f'placeholder for {rel}\n')
         return paths
 
     def _run_main(self, *extra: str) -> tuple[int, str]:
@@ -207,6 +213,120 @@ class BuildTreeGateTests(unittest.TestCase):
         self.assertIn('进程内图像库', out)
         self.assertIn(image_rel, out)
 
+    # ---------- 原生网络二进制与 Windows wintun.dll ----------
+
+    def test_nt_branch_expects_net_binaries_and_wintun(self):
+        agent_rel = 'native/bin/windows-x86_64/cubby-mesh-agent.exe'
+        netd_rel = 'native/bin/windows-x86_64/cubby-netd.exe'
+        wintun_rel = 'native/bin/windows-x86_64/wintun.dll'
+        self._write(agent_rel, b'agent')
+        self._write(netd_rel, b'netd')
+        self._write(wintun_rel, b'wintun')
+
+        errors: list = []
+        check_build_tree.check_native_net_binaries(
+            self.dist, errors, platform='nt',
+            mesh_agent_rel=agent_rel, netd_rel=netd_rel, wintun_rel=wintun_rel,
+        )
+        self.assertEqual(errors, [])
+
+        (self.dist / agent_rel).unlink()
+        errors = []
+        check_build_tree.check_native_net_binaries(
+            self.dist, errors, platform='nt',
+            mesh_agent_rel=agent_rel, netd_rel=netd_rel, wintun_rel=wintun_rel,
+        )
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn('cubby-mesh-agent', errors[0])
+        self.assertIn(agent_rel, errors[0])
+
+        (self.dist / netd_rel).unlink()
+        errors = []
+        check_build_tree.check_native_net_binaries(
+            self.dist, errors, platform='nt',
+            mesh_agent_rel=agent_rel, netd_rel=netd_rel, wintun_rel=wintun_rel,
+        )
+        self.assertTrue(any('cubby-netd' in error for error in errors), errors)
+
+        (self.dist / wintun_rel).write_bytes(b'')
+        errors = []
+        check_build_tree.check_native_net_binaries(
+            self.dist, errors, platform='nt',
+            mesh_agent_rel=agent_rel, netd_rel=netd_rel, wintun_rel=wintun_rel,
+        )
+        self.assertTrue(any('wintun.dll' in error for error in errors), errors)
+
+        (self.dist / wintun_rel).unlink()
+        errors = []
+        check_build_tree.check_native_net_binaries(
+            self.dist, errors, platform='nt',
+            mesh_agent_rel=agent_rel, netd_rel=netd_rel, wintun_rel=wintun_rel,
+        )
+        self.assertTrue(any('wintun.dll' in error for error in errors), errors)
+
+    def test_posix_branch_requires_net_binary_exec_bits_without_wintun(self):
+        agent_rel = 'native/bin/linux-x86_64/cubby-mesh-agent'
+        netd_rel = 'native/bin/linux-x86_64/cubby-netd'
+        self._write(agent_rel, b'agent', executable=True)
+        self._write(netd_rel, b'netd', executable=True)
+
+        errors: list = []
+        check_build_tree.check_native_net_binaries(
+            self.dist, errors, platform='posix',
+            mesh_agent_rel=agent_rel, netd_rel=netd_rel,
+        )
+        self.assertEqual(errors, [])
+
+        with mock.patch.object(check_build_tree.os, 'access', return_value=False):
+            errors = []
+            check_build_tree.check_native_net_binaries(
+                self.dist, errors, platform='posix',
+                mesh_agent_rel=agent_rel, netd_rel=netd_rel,
+            )
+        self.assertEqual(len(errors), 2, errors)
+        self.assertTrue(all('可执行位' in error for error in errors), errors)
+        self.assertTrue(any(agent_rel in error for error in errors), errors)
+        self.assertTrue(any(netd_rel in error for error in errors), errors)
+
+    def test_net_binary_paths_use_native_platform_mapping(self):
+        platform_module = check_build_tree._native_platform_module()
+        key = platform_module.platform_key()
+        self.assertEqual(check_build_tree.native_mesh_agent_artifact(),
+                         platform_module.mesh_agent_relative_path(key))
+        self.assertEqual(check_build_tree.native_netd_artifact(),
+                         platform_module.netd_relative_path(key))
+        self.assertEqual(check_build_tree.native_wintun_artifact(),
+                         platform_module.wintun_relative_path(key))
+
+    def test_missing_mesh_agent_and_netd_are_reported_by_main(self):
+        self._add_all_licenses()
+        agent_rel = check_build_tree.native_mesh_agent_artifact()
+        (self.dist / agent_rel).unlink()
+
+        code, out = self._run_main()
+        self.assertEqual(code, 1)
+        self.assertIn('cubby-mesh-agent', out)
+        self.assertIn(agent_rel, out)
+
+        self._write(agent_rel, b'fake-mesh-agent', executable=True)
+        netd_rel = check_build_tree.native_netd_artifact()
+        (self.dist / netd_rel).unlink()
+        code, out = self._run_main()
+        self.assertEqual(code, 1)
+        self.assertIn('cubby-netd', out)
+        self.assertIn(netd_rel, out)
+
+    @unittest.skipIf(os.name != 'nt', 'Windows 产物才要求 wintun.dll')
+    def test_missing_wintun_is_reported_by_main_on_windows(self):
+        self._add_all_licenses()
+        wintun_rel = check_build_tree.native_wintun_artifact()
+        self.assertIsNotNone(wintun_rel)
+        (self.dist / str(wintun_rel)).unlink()
+
+        code, out = self._run_main()
+        self.assertEqual(code, 1)
+        self.assertIn('wintun.dll', out)
+
     def test_native_image_library_verify_abi_checks_version_and_errors(self):
         image_rel = check_build_tree.native_image_library_artifact()
 
@@ -242,24 +362,43 @@ class BuildTreeGateTests(unittest.TestCase):
 
     # ---------- 许可声明与许可文本 ----------
 
-    def test_missing_license_notices_and_text_are_reported(self):
+    def test_missing_and_empty_license_files_are_reported(self):
         paths = self._add_all_licenses()
-        notices = 'licenses/THIRD_PARTY_NOTICES.md'
-        self.assertIn(notices, paths)
-
-        (self.dist / notices).unlink()
-        errors: list = []
-        check_build_tree.check_licenses(self.dist, errors)
-        self.assertTrue(any('许可声明' in e and notices in e for e in errors), errors)
-
-        (self.dist / notices).write_text('# notices\n', encoding='utf-8')
-        license_texts = [p for p in paths if p.startswith(('licenses/python/', 'licenses/rust/'))]
-        self.assertTrue(license_texts, '仓库 licenses/ 下应当有许可文本可供断言')
-        victim = license_texts[0]
-        (self.dist / victim).unlink()
-        errors = []
-        check_build_tree.check_licenses(self.dist, errors)
-        self.assertTrue(any('许可文件' in e and victim in e for e in errors), errors)
+        self.assertEqual(
+            sorted(paths),
+            sorted([
+                'licenses/LICENSE',
+                'licenses/NOTICE',
+                'licenses/THIRD_PARTY_NOTICES.md',
+                'licenses/THIRD_PARTY_LICENSES.txt',
+            ]),
+            '许可契约应只列出发布包分发的 4 个文件',
+        )
+        expected_keywords = {
+            'licenses/LICENSE': '项目自身许可正文',
+            'licenses/NOTICE': '项目版权声明',
+            'licenses/THIRD_PARTY_NOTICES.md': '第三方许可声明',
+            'licenses/THIRD_PARTY_LICENSES.txt': '第三方许可聚合全文',
+        }
+        for rel, keyword in expected_keywords.items():
+            victim = self.dist / rel
+            original = victim.read_bytes()
+            with self.subTest(rel=rel, state='missing'):
+                victim.unlink()
+                errors: list = []
+                check_build_tree.check_licenses(self.dist, errors)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(rel, errors[0])
+                self.assertIn(keyword, errors[0])
+                victim.write_bytes(original)
+            with self.subTest(rel=rel, state='empty'):
+                victim.write_bytes(b'')
+                errors = []
+                check_build_tree.check_licenses(self.dist, errors)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(rel, errors[0])
+                self.assertIn('为空', errors[0])
+                victim.write_bytes(original)
 
     def test_missing_project_license_and_notice_are_reported(self):
         paths = self._add_all_licenses()
@@ -269,11 +408,32 @@ class BuildTreeGateTests(unittest.TestCase):
                 self.assertIn(rel, paths)
                 victim = self.dist / rel
                 self.assertTrue(victim.is_file(), rel)
+                original = victim.read_bytes()
                 victim.unlink()
                 errors: list = []
                 check_build_tree.check_licenses(self.dist, errors)
                 self.assertTrue(any(keyword in e and rel in e for e in errors), errors)
-                victim.write_text('', encoding='utf-8')
+                victim.write_bytes(original)
+
+    def test_scattered_license_directories_are_reported(self):
+        self._add_all_licenses()
+        self._write('licenses/python/demo-1.0/LICENSE', 'MIT\n')
+        self._write('licenses/rust/demo-0.1/LICENSE-MIT', 'MIT\n')
+        self._write('licenses/wintun/LICENSE.txt', 'Wintun\n')
+
+        errors: list = []
+        check_build_tree.check_licenses(self.dist, errors)
+        for prefix in ('licenses/python', 'licenses/rust', 'licenses/wintun'):
+            with self.subTest(prefix=prefix):
+                self.assertTrue(
+                    any(prefix in error and '零散' in error for error in errors),
+                    errors,
+                )
+
+        code, out = self._run_main()
+        self.assertEqual(code, 1)
+        self.assertIn('零散', out)
+        self.assertIn('licenses/python', out)
 
     def test_injected_license_contract_path_missing_is_reported(self):
         self._write('licenses/THIRD_PARTY_NOTICES.md', '# notices\n')

@@ -122,6 +122,32 @@ def native_image_library_artifact() -> str:
     return platform.image_library_relative_path(platform.platform_key())
 
 
+def native_mesh_agent_artifact() -> str:
+    """产物内当前平台网络伴生进程的相对路径（POSIX，相对产物根）。"""
+    platform = _native_platform_module()
+    return platform.mesh_agent_relative_path(platform.platform_key())
+
+
+def native_netd_artifact() -> str:
+    """产物内当前平台网络守护进程的相对路径（POSIX，相对产物根）。"""
+    platform = _native_platform_module()
+    return platform.netd_relative_path(platform.platform_key())
+
+
+def native_wintun_artifact() -> str | None:
+    """产物内当前平台 wintun.dll 的相对路径；非 Windows 返回 None。"""
+    platform = _native_platform_module()
+    return platform.wintun_relative_path(platform.platform_key())
+
+
+def _platform_artifact(platform: str, getter_name: str) -> str | None:
+    """按 `nt` / `posix` 平台名取对应平台键的产物相对路径（供跨平台断言用）。"""
+    module = _native_platform_module()
+    key = 'windows-x86_64' if platform == 'nt' else 'linux-x86_64'
+    value = getattr(module, getter_name)(key)
+    return None if value is None else str(value)
+
+
 def check_required_files(dist: Path, errors: list, platform: str | None = None) -> None:
     """静态必需文件 + 本平台的 web-only 启动器。"""
     for rel in [*REQUIRED, _web_only_launcher(platform)]:
@@ -144,8 +170,8 @@ def check_native_kernel(dist: Path, errors: list, platform: str | None = None,
             errors.append(f'无法确定当前平台的原生内核产物路径: {e}')
             return
     path = dist / kernel_rel
-    if not path.is_file():
-        errors.append(f'产物缺少原生内核: {kernel_rel}'
+    if not path.is_file() or path.stat().st_size <= 0:
+        errors.append(f'产物缺少或为空的原生内核: {kernel_rel}'
                       f'（当前平台 {plat}；打包前要构建内核并随包收集）')
         return
     if plat != 'nt' and not os.access(path, os.X_OK):
@@ -188,30 +214,133 @@ def check_native_image_library(dist: Path, errors: list,
         errors.append(f'进程内图像库 ABI 版本不匹配: {image_rel}（期望 1，实际 {version}）')
 
 
+def check_native_mesh_agent(dist: Path, errors: list, platform: str | None = None,
+                           mesh_agent_rel: str | None = None) -> None:
+    """产物必须带当前平台的网络伴生进程；非 Windows 产物还要求 POSIX 可执行位。"""
+    plat = _platform_name(platform)
+    if mesh_agent_rel is None:
+        try:
+            resolved = _platform_artifact(plat, 'mesh_agent_relative_path')
+            if resolved is None:
+                raise ValueError('平台映射未给出路径')
+            mesh_agent_rel = resolved
+        except Exception as e:
+            errors.append(f'无法确定当前平台的网络伴生进程产物路径: {e}')
+            return
+    path = dist / mesh_agent_rel
+    if not path.is_file() or path.stat().st_size <= 0:
+        errors.append(f'产物缺少或为空的原生网络伴生进程 cubby-mesh-agent: {mesh_agent_rel}'
+                      f'（当前平台 {plat}；打包前要随 tools/build_native.py 构建并收集）')
+        return
+    if plat != 'nt' and not os.access(path, os.X_OK):
+        errors.append(f'产物里的网络伴生进程 {mesh_agent_rel} 没有可执行位'
+                      f'（Linux 打包步骤漏了保持或补上 chmod +x，伴生进程会起不来）')
+
+
+def check_native_netd(dist: Path, errors: list, platform: str | None = None,
+                      netd_rel: str | None = None) -> None:
+    """产物必须带当前平台的网络守护进程；非 Windows 产物还要求 POSIX 可执行位。"""
+    plat = _platform_name(platform)
+    if netd_rel is None:
+        try:
+            resolved = _platform_artifact(plat, 'netd_relative_path')
+            if resolved is None:
+                raise ValueError('平台映射未给出路径')
+            netd_rel = resolved
+        except Exception as e:
+            errors.append(f'无法确定当前平台的网络守护进程产物路径: {e}')
+            return
+    path = dist / netd_rel
+    if not path.is_file() or path.stat().st_size <= 0:
+        errors.append(f'产物缺少或为空的原生网络守护进程 cubby-netd: {netd_rel}'
+                      f'（当前平台 {plat}；打包前要随 tools/build_native.py 构建并收集）')
+        return
+    if plat != 'nt' and not os.access(path, os.X_OK):
+        errors.append(f'产物里的网络守护进程 {netd_rel} 没有可执行位'
+                      f'（Linux 打包步骤漏了保持或补上 chmod +x，守护进程会起不来）')
+
+
+def check_wintun_dll(dist: Path, errors: list, platform: str | None = None,
+                     wintun_rel: str | None = None) -> None:
+    """Windows 产物必须带非空的 wintun.dll；非 Windows 产物不要求该驱动。"""
+    plat = _platform_name(platform)
+    if plat != 'nt':
+        return
+    if wintun_rel is None:
+        try:
+            resolved = _platform_artifact(plat, 'wintun_relative_path')
+            if resolved is None:
+                raise ValueError('平台映射未给出路径')
+            wintun_rel = resolved
+        except Exception as e:
+            errors.append(f'无法确定当前平台的 wintun.dll 产物路径: {e}')
+            return
+    if wintun_rel is None:
+        errors.append('无法确定 Windows 产物里的 wintun.dll 路径')
+        return
+    path = dist / wintun_rel
+    if not path.is_file() or path.stat().st_size <= 0:
+        errors.append(f'产物缺少 wintun.dll 或文件为空: {wintun_rel}'
+                      f'（Windows 虚拟网卡服务依赖该驱动）')
+
+
+def check_native_net_binaries(dist: Path, errors: list, platform: str | None = None,
+                              mesh_agent_rel: str | None = None,
+                              netd_rel: str | None = None,
+                              wintun_rel: str | None = None) -> None:
+    """产物必须带网络伴生进程、守护进程与 Windows 下的 wintun.dll。"""
+    plat = _platform_name(platform)
+    check_native_mesh_agent(dist, errors, platform=plat, mesh_agent_rel=mesh_agent_rel)
+    check_native_netd(dist, errors, platform=plat, netd_rel=netd_rel)
+    if plat == 'nt' and wintun_rel is None:
+        wintun_rel = _platform_artifact('nt', 'wintun_relative_path')
+    check_wintun_dll(dist, errors, platform=plat, wintun_rel=wintun_rel)
+
+
+SCATTERED_LICENSE_DIRS = ('licenses/python', 'licenses/rust', 'licenses/wintun')
+LICENSE_ARTIFACT_REASONS = {
+    'licenses/LICENSE': '项目自身许可正文',
+    'licenses/NOTICE': '项目版权声明',
+    'licenses/THIRD_PARTY_NOTICES.md': '第三方许可声明',
+    'licenses/THIRD_PARTY_LICENSES.txt': '第三方许可聚合全文',
+}
+
+
 def check_licenses(dist: Path, errors: list,
                    license_paths: list[str] | None = None) -> None:
-    """产物必须带项目许可与版权声明、第三方许可声明与契约清单列出的全部许可文件。"""
+    """产物必须带 4 个非空许可文件，且不得再残留零散的原始许可子目录。"""
     if license_paths is None:
         try:
             license_paths = list(_spec_common().license_artifact_paths())
         except Exception as e:
             errors.append(f'无法读取 spec_common 的许可清单: {e}')
             return
-    notices = 'licenses/THIRD_PARTY_NOTICES.md'
-    if not (dist / notices).is_file():
-        errors.append(f'产物缺少许可声明: {notices}'
-                      f'（THIRD_PARTY_NOTICES.md 必须随安装树分发）')
     for rel in license_paths:
-        if rel == notices:
-            continue
-        if not (dist / rel).is_file():
-            if rel == 'licenses/LICENSE':
-                reason = '项目自身许可正文'
-            elif rel == 'licenses/NOTICE':
-                reason = '项目版权声明'
-            else:
-                reason = 'THIRD_PARTY_NOTICES.md 列出的许可全文'
+        reason = LICENSE_ARTIFACT_REASONS.get(rel, '契约清单列出的许可文件')
+        path = dist / rel
+        if not path.is_file():
             errors.append(f'产物缺少许可文件: {rel}（{reason}要随安装树分发）')
+            continue
+        if path.stat().st_size <= 0:
+            errors.append(f'产物许可文件为空: {rel}（{reason}不能为空）')
+    for rel in SCATTERED_LICENSE_DIRS:
+        if (dist / rel).exists():
+            errors.append(
+                f'产物不应再残留零散的许可目录: {rel}'
+                f'（发布包只分发 licenses/ 下的 4 个许可文件）'
+            )
+    licenses_dir = dist / 'licenses'
+    if licenses_dir.is_dir():
+        expected_set = {Path(rel).as_posix() for rel in license_paths}
+        for file_path in sorted(p for p in licenses_dir.rglob('*') if p.is_file()):
+            rel = file_path.relative_to(dist).as_posix()
+            if any(rel.startswith(prefix + '/') for prefix in SCATTERED_LICENSE_DIRS):
+                continue
+            if rel not in expected_set:
+                errors.append(
+                    f'产物 licenses/ 含契约外文件: {rel}'
+                    f'（发布包只分发契约清单内的许可文件）'
+                )
 
 
 def _pyz_module_names(exe: Path) -> set:
@@ -344,6 +473,7 @@ def main(argv: list) -> int:
     check_required_files(dist, errors, platform)
     check_native_kernel(dist, errors, platform)
     check_native_image_library(dist, errors, platform=platform, verify_abi=args.verify_image_abi)
+    check_native_net_binaries(dist, errors, platform=platform)
     check_licenses(dist, errors)
 
     # Linux 产物必须自带当前解释器的 libpython 共享库：目标发行版不像构建容器那样在

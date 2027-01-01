@@ -371,8 +371,6 @@ class AppInstance:
         node = payload.setdefault('group-mesh', {})
         node.setdefault('port', self.node_port_setting)
         node.setdefault('bind', self.node_bind)
-        node.setdefault('principal_name', self.name)
-        node.setdefault('group_name', self.name)
 
         settings_dir = self.config_dir / 'plugins'
         settings_dir.mkdir(parents=True, exist_ok=True)
@@ -422,6 +420,7 @@ class MeshCluster:
                  *, node_bind: str = '127.0.0.1',
                  plugin_settings: Dict[str, Dict[str, Any]] | None = None) -> None:
         self.root = Path(root)
+        self.space_id: str = ''
         self.instances: List[AppInstance] = [
             AppInstance(name, self.root, node_bind=node_bind, plugin_settings=plugin_settings)
             for name in names
@@ -471,55 +470,34 @@ class MeshCluster:
         return result
 
     def form_group(self, group: str = 'harness') -> str:
-        """建团 →（群主）逐个加成员 → 分发邀请串，返回最终名单的邀请串。
-
-        **为什么不能"先加完所有人、再分发一份最终名单"**：`join_group` 只接受
-        **直接后继**（`prev` 必须等于当前名单的哈希）。一次加
-        两个人会得到 v3，而成员手里是 v1，`prev` 指向 v2 而不是 v1 —— 直接被拒。
-        所以按版本逐级推进：每加一名成员，所有非群主实例都更新到该版本。
-        """
+        """初始化各实例 v2 账号 → 群主创建空间 → 免审邀请码让全部成员实例入团。"""
         for instance in self.instances:
-            self.call(instance, 'init_identity', {'name': instance.name})
+            self.call(instance, 'create_account',
+                      {'name': instance.name, 'device_name': f'{instance.name}-dev'})
 
-        created = self.call(self.owner, 'create_group', {'group': group})
-        invite = created['invite']
+        created = self.call(self.owner, 'create_space', {'name': group})
+        self.space_id = str(created['space_id'])
+        inv_res = self.call(self.owner, 'get_invite',
+                            {'space_id': self.space_id, 'auto_approve': True,
+                             'max_uses': max(1, len(self.members) + 2)})
+        invite = str(inv_res['invite'])
         for member in self.members:
-            self.call(member, 'join_group', {'invite': invite})
-
-        for member in self.members:
-            keys = self.call(member, 'get_device_keys')
-            added = self.call(self.owner, 'add_member',
-                              {'principal': keys['principal'], 'device': keys['device'],
-                               'name': member.name})
-            invite = added['invite']
-            for peer in self.members:
-                self.call(peer, 'join_group', {'invite': invite})
+            joined = self.call(member, 'join_space', {'invite': invite})
+            assert joined['join']['state'] == 'in_roster', joined
         return invite
 
     def start_nodes(self) -> List[str]:
-        """每台实例都起共享节点，返回各自的真实监听地址（`host:port`）。
-
-        节点端口在设置里写 0 时由内核分配，因此**必须**从 `get_node_status()`
-        读真实值 —— 拿设置里的值会指向一个没人听的端口（插件注释里记着这条）。
-        """
+        """返回每台实例伴生进程监听的真实地址（`host:port`）。"""
         endpoints: List[str] = []
         for instance in self.instances:
-            result = instance.call('group-mesh', 'start_node')
-            if not isinstance(result, dict) or not result.get('success'):
-                raise AssertionError(f'{instance.name}.start_node 失败: {result}')
             status = wait_until(
                 lambda inst=instance: (inst.call('group-mesh', 'get_node_status') or {}).get('listening'),
                 30.0)
             if not status:
-                raise AssertionError(f'{instance.name} 的节点没有进入监听状态')
+                raise AssertionError(f'{instance.name} 的伴生节点没有进入监听状态')
             endpoints.append(str(status))
         return endpoints
 
     def link(self, consumer: AppInstance, endpoint: str, name: str = '') -> None:
-        """把 `consumer` 指向某个已起节点的实例（手工对端）。
-
-        回环地址不会被 `registry.local_addresses()` 注册，所以同机多实例之间**只能**
-        走这条路 —— 它同时也是带外填写地址这一引导手段。
-        """
-        self.call(consumer, 'peers', {'action': 'add', 'endpoint': endpoint,
-                                      'name': name or endpoint})
+        """兼容入口：v2 免审入团时已同步邀请方注册端点，此处保留为空操作。"""
+        _ = (consumer, endpoint, name)

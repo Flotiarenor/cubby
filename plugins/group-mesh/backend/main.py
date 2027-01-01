@@ -1,183 +1,127 @@
-"""group-mesh 插件入口：装配、API 表与壳钩子。
+"""group-mesh v2 插件入口：组件装配、完整 API 登记与壳生命周期钩子。
 
-本文件只做三件事：把组件装配起来、声明对壳暴露的 API、把壳按名调用的钩子一行委派
-给组件。业务逻辑不在这里（分层门禁 R2 把入口限制在 250 行以内），常量与设置项 schema
-在 `const.py`，其余按职责拆成组件。
-
-装配顺序就是依赖顺序：脉冲 → 对端事实 → 存储 → 注册表 → 连接池 → 节点 → 发现 →
-对端 / 团体 / 共享项 → 状态汇总 → 远端取回链 → 上传。反向依赖一律由构造参数注入。
-
-接缝说明：`load_sibling` 返回 `ModuleType`，装配出来的组件属性在静态检查里是 `Any`。
-这是有意的取舍 —— 需要检查的东西都在组件里；为了让接缝有类型而把插件目录塞进
-`sys.path` 会换来模块名冲突，代价更大。
-
-`get_data_root` / `get_protected_paths` 直接转发给组件，不用 `super()` 之外的东西：
-即使已无 mixin，显式写 `PluginBase.x(self)` 仍是"不依赖 MRO 顺序"的保证。
-
-数据布局（全部在 `get_data_root()` 之下，与插件设置文件分离）：
-
-    <data_root>/group-mesh/
-      identity/               主体与设备私钥（受保护路径，见 get_protected_paths）
-      identity/roster.json    当前团体名单
-      identity/shares.json    本机共享项声明（协议对象，可发给对端）
-      identity/share_roots.json  共享项的本地位置（本机事实，从不发出）
-      identity/registry.json  注册表
-      downloads/              从对端取回的文件（可用 download_dir 改到别处）
-      .cache/                 可重建的派生数据（目录快照、连接待用）
-
-**尚未接通**：内容寻址分块、Android 轻客户端；涉及主体的判定仍以本机主体为准
-（访问控制只到"有效令牌"这一层）。
+只做组件装配、API 表声明与壳钩子委派；密码学原语与二进制多路复用传输由伴生进程
+`cubby-mesh-agent` 承担，多空间 DAG、文件平面与无秘密 `TunnelPlan` 协调位于
+`shell.groupmesh`。
 """
 
-import threading
+from __future__ import annotations
+
 from pathlib import Path
 from typing import Any, Callable, ClassVar, Dict, List
 
 from shell.backend.freshness import engine_for
 from shell.backend.plugin_base import PluginBase
 from shell.backend.plugin_utils import load_sibling
+from shell.groupmesh.coordinator import MeshCoordinator
 
 _const = load_sibling(__file__, 'const', 'group_mesh')
-_pulse = load_sibling(__file__, 'pulse', 'group_mesh')
-_peer_facts = load_sibling(__file__, 'peer_facts', 'group_mesh')
-_storage = load_sibling(__file__, 'storage', 'group_mesh')
-_registry = load_sibling(__file__, 'registry', 'group_mesh')
-_connections = load_sibling(__file__, 'connections', 'group_mesh')
-_node = load_sibling(__file__, 'node', 'group_mesh')
-_discovery = load_sibling(__file__, 'discovery', 'group_mesh')
-_peers = load_sibling(__file__, 'peers', 'group_mesh')
-_group = load_sibling(__file__, 'group', 'group_mesh')
-_shares = load_sibling(__file__, 'shares', 'group_mesh')
-_share_paths = load_sibling(__file__, 'share_paths', 'group_mesh')
-_status = load_sibling(__file__, 'status', 'group_mesh')
-_remote = load_sibling(__file__, 'remote', 'group_mesh')
-_materialize = load_sibling(__file__, 'materialize', 'group_mesh')
-_mirror = load_sibling(__file__, 'mirror', 'group_mesh')
-_fetch = load_sibling(__file__, 'fetch', 'group_mesh')
-_uploads = load_sibling(__file__, 'uploads', 'group_mesh')
-_upload = load_sibling(__file__, 'upload', 'group_mesh')
+_account_api = load_sibling(__file__, 'account_api', 'group_mesh')
+_space_api = load_sibling(__file__, 'space_api', 'group_mesh')
+_tun_api = load_sibling(__file__, 'tun_api', 'group_mesh')
+_files_api = load_sibling(__file__, 'files_api', 'group_mesh')
 
 
 class GroupMeshPlugin(PluginBase):
-    """团体组网插件。
+    """团体组网 v2 插件入口。"""
 
-    ## 四种"位置"
-
-    | 位置 | 谁能读 | 性质 |
-    | --- | --- | --- |
-    | `identity/` | 只有本插件 | 私钥与名单，已申报受保护 |
-    | 共享根（可多个） | 团体成员（经协议） | 对外提供的内容 |
-    | `downloads/` | `/file?plugin=group-mesh` | 收下来的远端文件 |
-    | `.cache/` | 不对外 | 目录快照等可重建数据 |
-
-    **为什么共享根要有自己的文件**：`shares.json` 里的 `declaration` 是签名过的
-    协议对象（要发给对端、多一个本机字段签名就变），而路径、容量上限、目录是否
-    还在盘上都是本机事实。混在一坨里会让"位置状态"污染协议对象。因此这里把
-    位置单独存 `share_roots.json`，读回时再与声明合成 `LocalShare`。
-    """
-
-    #: 设置项声明是纯数据，放在 const.py（入口只做装配与委派）。
     settings_schema: ClassVar[List[Dict[str, Any]]] = _const.SETTINGS_SCHEMA
 
     def __init__(self, manifest: dict, config: dict) -> None:
         super().__init__(manifest, config)
         rules = _const.RULES
-        # 一把共用的锁：迁移前它就同时保护连接池、注册表合并与共享项读改写，
-        # 拆成多把会改变并发行为（见各组件顶部的说明）。
-        shared_lock = threading.Lock()
         global_data_root = Path(self.config['directories']['data_root']).resolve()
-        root = global_data_root / self.name
-        self.pulse = _pulse.SyncPulse(self)
-        self.facts = _peer_facts.PeerFacts(shared_lock)
-        self.storage = _storage.Storage(root, self, self.pulse)
-        self.registry_store = _registry.MeshRegistry(self.storage, shared_lock)
-        self.connections = _connections.ConnectionPool(shared_lock)
-        self.node = _node.Node(self.storage, self.registry_store, self.connections,
-                               self.pulse, self, _const.DEFAULT_PORT)
-        self.discovery = _discovery.Discovery(
-            self.storage, self.registry_store, self.connections, self.pulse,
-            self.facts, self.node)
-        self.peers = _peers.Peers(self.storage, self.registry_store, self.discovery,
-                                  self.node, self.facts, self.pulse, rules)
-        self.identity = _group.Group(self.storage, self, rules)
-        self.shares = _shares.Shares(
-            self.storage, self.node, self, shared_lock, rules,
-            global_data_root, lambda: engine_for(self),
-            paths=_share_paths.SharePaths())
-        self.report = _status.StatusReport(self.storage, self.node, self.discovery,
-                                           self.pulse, self.shares, self.facts, self,
-                                           _const.DEFAULT_PORT)
-        self.remote = _remote.Remote(self.storage, self.registry_store, self.connections,
-                                     rules)
-        self.materialize = _materialize.Materialize(
-            self.storage, self.registry_store, self.connections, rules)
-        self.mirror = _mirror.Mirror(self.storage, self.registry_store, self.connections,
-                                     self.materialize, rules, self.is_protected_path)
-        self.fetch = _fetch.Fetch(self.storage, self.materialize, self.remote, self, rules)
-        self.uploads = _uploads.UploadQueue(self.storage, rules)
-        self.upload = _upload.Uploader(self.storage, self.registry_store, self.uploads, rules)
+        plugin_root = global_data_root / self.name
+        self.coord = MeshCoordinator(
+            plugin_root,
+            global_data_root,
+            setting_getter=self.setting,
+            settings_saver=self.save_settings,
+        )
+        self.accounts = _account_api.AccountApi(self.coord, rules)
+        self.spaces = _space_api.SpaceApi(self.coord, rules)
+        self.tun = _tun_api.TunApi(self.coord, rules)
+        self.files = _files_api.FilesApi(self.coord, rules, lambda: engine_for(self))
 
     def register_api(self) -> Dict[str, Callable]:
         return {
-            'get_status': self.report.get_status,
-            'init_identity': self.identity.init_identity,
-            'get_device_keys': self.identity.get_device_keys,
-            'create_group': self.identity.create_group,
-            'join_group': self.identity.join_group,
-            'get_invite': self.identity.get_invite,
-            'add_member': self.identity.add_member,
-            'add_share': self.shares.add_share,
-            'remove_share': self.shares.remove_share,
-            'refresh_share_roots': self.shares.refresh_share_roots,
-            'peers': self.peers.action,
-            'my_endpoint': self.peers.my_endpoint,
-            'list_peers': self.peers.list_peers,
-            'list_remote': self.remote.list_remote,
-            'download_remote': self.remote.download_remote,
-            'upload_remote': self.upload.upload_remote,
-            'upload_status': self.uploads.status,
-            'cancel_upload': self.uploads.cancel,
-            'materialize_remote': self.materialize.materialize_remote,
-            'mirror_share': self.mirror.mirror_share,
-            'remote_cache': self.fetch.remote_cache,
-            'clear_remote_cache': self.fetch.clear_remote_cache,
-            'start_node': self.node.start,
-            'stop_node': self.node.stop,
-            'get_node_status': self.node.status,
-            # 前端的「设置」按钮走壳的统一设置弹窗（`frontend/js/app.js` 的
-            # openSettingsModal），它内部用 `Bridge.call('get_settings')` 取值、
-            # `Bridge.call('save_settings')` 落盘，即 `POST /api/group-mesh__<方法>`；
-            # 而 PluginManager 只会额外登记 `<插件>__get_settings_schema`。此前两个都没
-            # 登记，于是弹窗里全是 schema 默认值、点保存必然"保存失败"（与 image-cleaner
-            # 同一类缺陷，守卫见 tools/check_plugins.py 的设置 API 登记检查）。
+            'get_status': self.spaces.get_status,
+            'list_spaces': self.spaces.list_spaces,
+            'create_account': self.accounts.create_account,
+            'get_account': self.accounts.get_account,
+            'export_recovery_code': self.accounts.export_recovery_code,
+            'export_recovery_kit': self.accounts.export_recovery_kit,
+            'import_recovery_code': self.accounts.import_recovery_code,
+            'import_recovery_kit': self.accounts.import_recovery_kit,
+            'create_pair_code': self.accounts.create_pair_code,
+            'cancel_pair_code': self.accounts.cancel_pair_code,
+            'pair_device': self.accounts.pair_device,
+            'list_pair_requests': self.accounts.list_pair_requests,
+            'confirm_pair_request': self.accounts.confirm_pair_request,
+            'reject_pair_request': self.accounts.reject_pair_request,
+            'list_devices': self.accounts.list_devices,
+            'create_space': self.spaces.create_space,
+            'join_space': self.spaces.join_space,
+            'get_invite': self.spaces.get_invite,
+            'approve_join_request': self.spaces.approve_join_request,
+            'reject_join_request': self.spaces.reject_join_request,
+            'resend_join_request': self.spaces.resend_join_request,
+            'request_device_add': self.spaces.request_device_add,
+            'set_space_admins': self.spaces.set_space_admins,
+            'remove_device': self.spaces.remove_device,
+            'rotate_space_subnet': self.spaces.rotate_space_subnet,
+            'update_space_meta': self.spaces.update_space_meta,
+            'leave_space': self.spaces.leave_space,
+            'disband_space': self.spaces.disband_space,
+            'get_space_conflicts': self.spaces.get_space_conflicts,
+            'resolve_space_conflict': self.spaces.resolve_space_conflict,
+            'get_space_history': self.spaces.get_space_history,
+            'set_space_tun': self.tun.set_space_tun,
+            'get_tun_status': self.tun.get_tun_status,
+            'install_tun_service': self.tun.install_tun_service,
+            'uninstall_tun_service': self.tun.uninstall_tun_service,
+            'publish_service': self.spaces.publish_service,
+            'withdraw_service': self.spaces.withdraw_service,
+            'wait_changed': self.spaces.wait_changed,
             'get_settings': self.get_settings,
             'save_settings': self.save_settings,
+            'add_share': self.files.add_share,
+            'remove_share': self.files.remove_share,
+            'refresh_share_roots': self.files.refresh_share_roots,
+            'list_peers': self.files.list_peers,
+            'list_remote': self.files.list_remote,
+            'download_remote': self.files.download_remote,
+            'upload_remote': self.files.upload_remote,
+            'upload_status': self.files.upload_status,
+            'cancel_upload': self.files.cancel_upload,
+            'materialize_remote': self.files.materialize_remote,
+            'mirror_share': self.files.mirror_share,
+            'remote_cache': self.files.remote_cache,
+            'clear_remote_cache': self.files.clear_remote_cache,
+            'get_node_status': self.coord.get_node_status,
         }
 
-    # ===== 壳按名调用的钩子：名字与签名与迁移前完全一致 =====
+    # ── 壳按名调用的钩子 ──────────────────────────────────────────────────
 
     def get_data_root(self) -> Path:
-        return self.storage.root
+        return self.coord.root
+
+    def get_file_roots(self) -> List[Path]:
+        roots = [self.coord.root]
+        dl = self.downloads_dir
+        if dl != (self.coord.root / 'downloads'):
+            roots.append(dl)
+        return roots
 
     def get_protected_paths(self) -> List[Path]:
-        return self.storage.protected_paths(PluginBase.get_protected_paths(self))
+        base = PluginBase.get_protected_paths(self)
+        return [
+            *base,
+            self.coord.store.legacy_identity_dir,
+            self.coord.store.account_dir,
+        ]
 
     def get_extensions(self) -> List[dict]:
-        """把自己注册成"网络位置"提供方（壳共享目录组件的「网络位置」按钮用它）。
-
-        为什么是扩展而不是依赖：共享目录组件出现在**任意插件**的设置里
-        （image-viewer 的图片文件夹、media-player 的媒体目录…），壳不可能知道
-        group-mesh 这个名字，image-viewer 也不该为"可能有个远端图库"去声明依赖。
-        扩展机制里提供方与宿主互不认识，只认这一条 placement 约定。
-
-        刻意**不写 `host`**：组件会对所有宿主展示，提供方应当对所有宿主可用。
-
-        约定（见 `shell/frontend/public/shell/folder-picker.js`）：
-        * 组件用 `system_get_plugin_extensions(null, 'network-location')` 发现提供方；
-        * 提供方页面渲染在弹窗 iframe 里，选中后 `postMessage` 回填一个**本地目录**
-          （`{type:'cubby:network-location', action:'picked', path, label}`）——
-          路径是本地的是关键：所有消费方的后端都只认本地路径。
-        """
         return [{
             'placement': 'network-location',
             'id': 'group-mesh',
@@ -188,49 +132,27 @@ class GroupMeshPlugin(PluginBase):
         }]
 
     def is_content_placeholder(self, path: Any) -> bool:
-        return self.fetch.is_content_placeholder(path)
+        return self.coord.files.is_content_placeholder(path)
 
     def ensure_file(self, path: Any) -> None:
-        return self.fetch.ensure_file(path)
+        return self.coord.files.ensure_file(path)
 
     def freshness_spec(self) -> Dict[str, Any]:
-        return self.shares.spec()
-
-    def get_node_status(self) -> Dict[str, Any]:
-        return self.node.status()
-
-    def get_sync_status(self) -> Dict[str, Any]:
-        return self.discovery.status()
-
-    def get_share_roots(self) -> List[Dict[str, Any]]:
-        return self.shares.get_share_roots()
+        return self.files.freshness_spec()
 
     @property
     def cache_dir(self) -> Path:
-        """可重建派生数据的目录（实例上的路径访问器）。"""
-        return self.storage.cache_dir
+        return self.coord.root / '.cache'
 
     @property
     def downloads_dir(self) -> Path:
-        """取回文件的落点（实例上的路径访问器）。"""
-        return self.storage.downloads_dir
+        return self.coord.files.downloads_base_dir()
 
-    def on_settings_changed(self, changed_keys) -> None:
-        self.node.on_settings_changed(changed_keys)
+    def on_settings_changed(self, changed_keys: Any) -> None:
+        self.coord.on_settings_changed(changed_keys)
 
     def on_load(self) -> None:
-        self.storage.root.mkdir(parents=True, exist_ok=True)
-        self.uploads.begin_load()
-        self.uploads.restore()
-        # 后台同步随插件加载启动；`on_unload` 必须把它停掉，否则重载会留下线程。
-        self.discovery.start()
+        self.coord.start()
 
     def on_unload(self) -> None:
-        # 插件卸载必须留不下监听线程、上传线程与出站连接，否则重载会撞端口占用。
-        # 先立起卸载标志：取消是"到分块边界才生效"，而新实例可能已经开始读同一个
-        # 数据根了。
-        self.uploads.begin_unload()
-        self.discovery.stop()
-        self.uploads.cancel_all()
-        self.connections.close_all()
-        self.node.stop()
+        self.coord.stop()

@@ -1,10 +1,11 @@
 """内容页 ↔ 壳的 chrome 握手客户端（tests/js/chrome_client.mjs）的驱动。
 
 为什么需要：`cubby:ready` / `cubby:chrome` / `cubby:view` / `cubby:action` /
-`cubby:query` 这五条消息原先由四个内容页各写一份（document-reader / image-viewer /
-manga-library / media-player），协议改一处就要同步四处，漏一处只表现为"该插件点了没反应"。
+`cubby:query` 这五条消息原先由五个内容页各写一份（document-reader / group-mesh /
+image-viewer / manga-library / media-player），协议改一处就要同步五处，漏一处只表现为
+"该插件点了没反应"。
 握手收敛到 `/shell/chrome-client.js` 之后，本用例跑真实实现断言两件在界面上看不出来的事：
-来源校验（只认父窗口 + 同源）与"先监听、再 ready"的顺序；同时核对四份 app.js 确实都走
+来源校验（只认父窗口 + 同源）与"先监听、再 ready"的顺序；同时核对五份 app.js 确实都走
 这一份实现。
 
 环境无 node 时跳过（前端构建本身依赖 node，CI 上不会真的缺）。
@@ -26,13 +27,14 @@ PLUGIN_APPS = (
     'plugins/image-viewer/frontend/js/app.js',
     'plugins/manga-library/frontend/js/app.js',
     'plugins/media-player/frontend/js/app.js',
+    'plugins/group-mesh/frontend/js/app.js',
 )
 
 
 @unittest.skipUnless(shutil.which('node'), '未检测到 node，跳过 chrome 握手客户端用例')
 class ChromeClientTest(unittest.TestCase):
     def test_harness_reads_real_sources(self):
-        """用例引用的实现与四份 app.js 必须真的存在（改名后"全过"不能是空转）。"""
+        """用例引用的实现与五份 app.js 必须真的存在（改名后"全过"不能是空转）。"""
         for rel in (HARNESS, CLIENT, *(PROJECT_ROOT / p for p in PLUGIN_APPS)):
             self.assertTrue(rel.is_file(), f'用例引用的文件不存在: {rel}')
 

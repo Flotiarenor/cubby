@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -21,6 +22,89 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from tests.harness.app_instance import MeshCluster, boot_prerequisites
 from tests.harness.support import cleanup_tree, write_shared
+
+PAGE_PATH = PROJECT_ROOT / 'plugins' / 'group-mesh' / 'frontend' / 'network-location.html'
+DOC_PATH = PROJECT_ROOT / 'plugins' / 'group-mesh' / 'AGENTS.md'
+
+
+class NetworkLocationPageContractTest(unittest.TestCase):
+    """网络位置提供方页面：四步多空间流程、空间作用域契约与转义安全。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.html = PAGE_PATH.read_text(encoding='utf-8')
+
+    def test_four_step_flow_and_space_selector_ids(self) -> None:
+        for step in (
+            '1. 选择空间',
+            '2. 选择设备',
+            '3. 选择共享项',
+            '4. 选择本地落地目录',
+        ):
+            self.assertIn(step, self.html)
+        for dom_id in (
+            'nl-spaces',
+            'nl-peers',
+            'nl-shares',
+            'nl-dest-input',
+            'nl-dest',
+            'nl-pick',
+            'nl-run',
+            'nl-cancel',
+            'nl-note',
+        ):
+            self.assertIn(f'id="{dom_id}"', self.html, f'缺少 DOM 容器 #{dom_id}')
+
+    def test_all_remote_file_apis_are_space_scoped(self) -> None:
+        self.assertIn("call('list_spaces')", self.html)
+        peers_call = re.search(
+            r"call\('list_peers',\s*\{\s*space_id:\s*\w+,\s*refresh:\s*true\s*\}\)",
+            self.html,
+        )
+        self.assertIsNotNone(peers_call, 'list_peers 必须传 space_id 与 refresh: true')
+        remote_call = re.search(
+            r"call\('list_remote',\s*\{\s*space_id:\s*\w+,\s*device_id:\s*\w+\s*\}\)",
+            self.html,
+        )
+        self.assertIsNotNone(remote_call, 'list_remote 必须传 space_id 与 device_id')
+        mirror_call = re.search(
+            r"call\('mirror_share',\s*\{[^}]*space_id:\s*(?:state|snapshot)\.spaceId[^}]*"
+            r"device_id:\s*(?:state|snapshot)\.deviceId[^}]*"
+            r"share_id:\s*(?:state|snapshot)\.shareId[^}]*"
+            r"destination:\s*(?:state|snapshot)\.destination",
+            self.html,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(mirror_call, 'mirror_share 必须传 space_id 与完整目标参数')
+        self.assertIn('list_spaces', self.html)
+        self.assertIn('FolderPicker.openDirBrowser', self.html)
+        self.assertIn('normalizeDestination', self.html)
+        # 保留驱动器相对路径校验（Windows 盘符后缺分隔符）
+        self.assertIn(r'/^[A-Za-z]:[^\\/]/', self.html)
+
+    def test_template_icon_bug_is_fixed_and_no_v1_peer_copy(self) -> None:
+        self.assertNotIn('" + nlIcon(', self.html)
+        self.assertNotIn('" + nlIcon("', self.html)
+        self.assertIn("${nlIcon('monitor')}", self.html)
+        self.assertIn("${nlIcon('folder')}", self.html)
+        self.assertNotIn('对端', self.html)
+
+    def test_every_template_interpolation_is_escaped_or_a_literal_icon(self) -> None:
+        expressions = re.findall(r'\$\{([^{}]*)\}', self.html)
+        self.assertTrue(expressions, '页面应通过模板渲染列表条目')
+        for expr in expressions:
+            normalized = expr.strip()
+            self.assertTrue(
+                normalized.startswith('esc(')
+                or re.fullmatch(r"nlIcon\('[a-z0-9-]+'\)", normalized),
+                f'未转义的模板插值：${{{normalized}}}',
+            )
+
+    def test_agents_doc_lists_the_space_selector_dom_ids(self) -> None:
+        doc = DOC_PATH.read_text(encoding='utf-8')
+        self.assertIn('`#nl-spaces`', doc)
+        self.assertIn('network-location.html', doc)
+
 
 _BOOT_OK, _BOOT_REASON = boot_prerequisites()
 @unittest.skipUnless(_BOOT_OK, f'本机无法启动应用实例（{_BOOT_REASON}）')
@@ -54,7 +138,8 @@ class NetworkLocationTest(unittest.TestCase):
         cls.cluster.start()
         cls.cluster.form_group()
         cls.cluster.call(cls.cluster.owner, 'add_share',
-                         {'share_id': cls.SHARE_ID, 'path': str(cls.shared), 'read': 'group'})
+                         {'space_id': cls.cluster.space_id,
+                          'share_id': cls.SHARE_ID, 'path': str(cls.shared), 'read': 'group'})
         cls.cluster.link(cls.cluster.members[0], cls.cluster.start_nodes()[0], name='owner')
         # 目标目录由"用户"提供：这里就是测试进程自己的临时目录，与实例数据根无关
         cls.destination = cls._root / 'mirror-target'
@@ -66,7 +151,8 @@ class NetworkLocationTest(unittest.TestCase):
 
     def _mirror(self, destination=None, **extra):
         return self.cluster.call(self.consumer, 'mirror_share',
-                                 {'device_id': '', 'share_id': self.SHARE_ID,
+                                 {'space_id': self.cluster.space_id,
+                                  'device_id': '', 'share_id': self.SHARE_ID,
                                   'destination': str(destination or self.destination), **extra})
 
     def test_shell_offers_the_provider_to_the_folder_picker(self):
@@ -121,7 +207,8 @@ class NetworkLocationTest(unittest.TestCase):
         """目标目录不存在时的两条边界：补建最后一级，但绝不在缺失的上级下乱造。"""
         def raw(destination):
             return self.consumer.call('group-mesh', 'mirror_share',
-                                      {'device_id': '', 'share_id': self.SHARE_ID,
+                                      {'space_id': self.cluster.space_id,
+                                       'device_id': '', 'share_id': self.SHARE_ID,
                                        'destination': str(destination)})
 
         # 上级存在、叶子不存在 → 建出来并取回（用户"放到图库下这个新文件夹"是常见意图）
@@ -146,10 +233,10 @@ class NetworkLocationTest(unittest.TestCase):
             self.assertFalse(result['success'])
             self.assertIn('绝对路径', result['error'])
 
-        # 程序数据与身份目录之内一律拒绝（与 add_share 同一套边界）
+        # 程序数据与身份目录重叠（含子目录与祖先目录）一律拒绝（与 add_share 同一套边界）
         result = raw(Path(self.consumer.data_root) / 'group-mesh' / 'x')
         self.assertFalse(result['success'])
-        self.assertIn('不得位于', result['error'])
+        self.assertIn('不得与程序受保护数据目录重叠', result['error'])
 
 
 

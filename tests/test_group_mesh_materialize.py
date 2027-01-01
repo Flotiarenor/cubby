@@ -72,11 +72,14 @@ class MaterializedDirectoryTest(unittest.TestCase):
         cls.cluster.start()
         cls.cluster.form_group()
         cls.cluster.call(cls.cluster.owner, 'add_share',
-                         {'share_id': cls.SHARE_ID, 'path': str(cls.shared), 'read': 'group'})
+                         {'space_id': cls.cluster.space_id,
+                          'share_id': cls.SHARE_ID, 'path': str(cls.shared), 'read': 'group'})
         cls.cluster.link(cls.cluster.members[0], cls.cluster.start_nodes()[0], name='owner')
-        listed = cls.cluster.members[0].call('group-mesh', 'list_remote', {'device_id': ''})
+        listed = cls.cluster.members[0].call('group-mesh', 'list_remote',
+                                             {'space_id': cls.cluster.space_id, 'device_id': ''})
         cls.peer_id = listed['peer_device_id']
-        cls.cache_root = cache_root_of(cls.cluster.members[0], cls.peer_id, cls.SHARE_ID)
+        cls.cache_root = cache_root_of(cls.cluster.members[0], cls.peer_id, cls.SHARE_ID,
+                                       cls.cluster.space_id)
 
     @property
     def consumer(self):
@@ -85,7 +88,8 @@ class MaterializedDirectoryTest(unittest.TestCase):
     def _materialize(self) -> dict:
         """重新物化整个共享项（对账、mtime 保真都发生在这里）。"""
         return self.cluster.call(self.consumer, 'materialize_remote',
-                                 {'device_id': '', 'share_id': self.SHARE_ID})
+                                 {'space_id': self.cluster.space_id,
+                                  'device_id': '', 'share_id': self.SHARE_ID})
 
     def _fetch(self, name: str):
         """按 `/file` 取一个物化条目（会触发按需取字节）。"""
@@ -165,7 +169,7 @@ class MaterializedDirectoryTest(unittest.TestCase):
         self._materialize()
         group_mesh_data = Path(self.consumer.data_root) / 'group-mesh'
         downloads = group_mesh_data / 'downloads'
-        staging = group_mesh_data / '.cache' / 'staging'
+        staging = group_mesh_data / 'spaces' / self.cluster.space_id / '.cache' / 'staging'
         before = sorted(p.name for p in downloads.rglob('*')) if downloads.exists() else []
 
         status, body, _headers = self._fetch(self.FETCHED)
@@ -242,17 +246,20 @@ class PlaceholderAgainstImageViewerTest(unittest.TestCase):
         cls.cluster.start()
         cls.cluster.form_group()
         cls.cluster.call(cls.cluster.owner, 'add_share',
-                         {'share_id': cls.SHARE_ID, 'path': str(cls.shared), 'read': 'group'})
+                         {'space_id': cls.cluster.space_id,
+                          'share_id': cls.SHARE_ID, 'path': str(cls.shared), 'read': 'group'})
         cls.cluster.link(cls.cluster.members[0], cls.cluster.start_nodes()[0], name='owner')
-        listed = cls.cluster.members[0].call('group-mesh', 'list_remote', {'device_id': ''})
+        listed = cls.cluster.members[0].call('group-mesh', 'list_remote',
+                                             {'space_id': cls.cluster.space_id, 'device_id': ''})
         cls.cache_root = cache_root_of(cls.cluster.members[0], listed['peer_device_id'],
-                                        cls.SHARE_ID)
+                                        cls.SHARE_ID, cls.cluster.space_id)
 
         # 必须先物化再登记额外根：`_extra_roots()` 每次调用都重算，并且要求目录
         # 当时就存在 —— 目录还不存在时这个根会被**静默忽略**（第一版就踩了：夹具
         # 里先登记后物化，于是 list_roots 里根本找不到它）。
         cls.cluster.call(cls.cluster.members[0], 'materialize_remote',
-                         {'device_id': '', 'share_id': cls.SHARE_ID})
+                         {'space_id': cls.cluster.space_id,
+                          'device_id': '', 'share_id': cls.SHARE_ID})
 
         # 通过插件自己的设置 API 把物化目录加成额外图片目录（不重启实例）：
         # `save_folder` 接受"只传一个 dict"的形态 → 存为全局设置并触发
@@ -288,7 +295,8 @@ class PlaceholderAgainstImageViewerTest(unittest.TestCase):
         local = self._local_photo()
         local.unlink(missing_ok=True)
         self.cluster.call(self.consumer, 'materialize_remote',
-                          {'device_id': '', 'share_id': self.SHARE_ID})
+                          {'space_id': self.cluster.space_id,
+                           'device_id': '', 'share_id': self.SHARE_ID})
         self.consumer.call('image-viewer', 'regenerate_thumbs',
                            rel_paths=[self.virtual_photo])
         self.consumer.call('image-viewer', 'refresh')

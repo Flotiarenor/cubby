@@ -13,8 +13,11 @@ import type { SchemaAction } from '../core/plugin-content'
 import { freshnessEventScope, freshnessSyncTarget } from '../core/plugin-chrome-protocol'
 import type {
   PluginChromeNavItem,
+  PluginChromeRailItem,
   PluginChromeSpec,
   PluginChromeState,
+  PluginChromeStatusAction,
+  PluginChromeStatusItem,
   PluginChromeToolbarAction,
   PluginManifest,
 } from '../core/plugin-loader'
@@ -54,6 +57,36 @@ const chrome = computed<PluginChromeSpec>(
   () => props.plugin.chrome || { brand: {}, nav: [] },
 )
 const brand = computed(() => chrome.value.brand || {})
+const sidebarBrandTitle = computed(() => (
+  ui.value.brand?.title !== undefined
+    ? ui.value.brand.title
+    : (brand.value.title || props.plugin.displayName)
+))
+const sidebarBrandSubtitle = computed(() => (
+  ui.value.brand?.subtitle !== undefined
+    ? ui.value.brand.subtitle
+    : (brand.value.subtitle || '')
+))
+const showRail = computed(() => chrome.value.rail === true)
+const railItems = computed<PluginChromeRailItem[]>(() => ui.value.rail?.items || [])
+const railActiveId = computed(() => ui.value.rail?.activeId || '')
+const railFooter = computed(() => ui.value.rail?.footerAction || null)
+
+function railShortText(item: PluginChromeRailItem): string {
+  const raw = (item.short || item.label || '').trim()
+  if (!raw) return '·'
+  return Array.from(raw).slice(0, 2).join('')
+}
+
+function onRailSelect(id: string): void {
+  if (!id) return
+  emit('action', 'chrome:rail-select', { id })
+}
+
+function onRailFooter(): void {
+  const footer = railFooter.value
+  emit('action', 'chrome:rail-footer', { id: footer?.id || 'add' })
+}
 const ui = computed<PluginChromeState>(() => props.state || {
   title: brand.value.title || props.plugin.displayName,
   subtitle: brand.value.subtitle || '',
@@ -77,6 +110,8 @@ const actions = computed<PluginChromeToolbarAction[]>(() => {
 const leadingActions = computed(() => actions.value.filter(action => action.placement === 'leading'))
 const trailingActions = computed(() => actions.value.filter(action => action.placement !== 'leading'))
 
+const collapsedOverrides = ref<Record<string, boolean>>({})
+
 /** 运行期导航补丁：组可按 group id / 序号替换 items 或整体显隐；项按 item id 显隐/改徽标。 */
 const navGroups = computed(() => (chrome.value.nav || []).map((group, index) => {
   const key = group.id || String(index)
@@ -89,18 +124,40 @@ const navGroups = computed(() => (chrome.value.nav || []).map((group, index) => 
         badge: patch.badge !== undefined
           ? patch.badge
           : (ui.value.badges?.[item.id] !== undefined ? ui.value.badges[item.id] : item.badge),
+        badgeVariant: patch.badgeVariant !== undefined ? patch.badgeVariant : item.badgeVariant,
+        meta: patch.meta !== undefined ? patch.meta : item.meta,
         visible: patch.visible !== undefined ? patch.visible : item.visible,
       }
     })
     .filter(item => item.visible !== false)
+  const collapsible = groupPatch.collapsible !== undefined ? !!groupPatch.collapsible : !!group.collapsible
+  const defaultCollapsed = groupPatch.collapsed !== undefined ? !!groupPatch.collapsed : !!group.collapsed
   return {
     key,
     sectionKey: 'nav:' + key,
     section: group.section,
     visible: groupPatch.visible !== undefined ? groupPatch.visible : group.visible,
+    collapsible,
+    defaultCollapsed,
     items,
   }
 }).filter(group => group.visible !== false && group.items.length > 0))
+
+function isGroupCollapsed(group: { key: string; collapsible: boolean; defaultCollapsed: boolean }): boolean {
+  if (!group.collapsible) return false
+  if (Object.prototype.hasOwnProperty.call(collapsedOverrides.value, group.key)) {
+    return collapsedOverrides.value[group.key]
+  }
+  return group.defaultCollapsed
+}
+
+function toggleNavGroup(group: { key: string; collapsible: boolean; defaultCollapsed: boolean }): void {
+  if (!group.collapsible) return
+  collapsedOverrides.value = {
+    ...collapsedOverrides.value,
+    [group.key]: !isGroupCollapsed(group),
+  }
+}
 
 /** 侧栏 section：导航组 + 扩展区，按 manifest 的 sidebarOrder 排序。 */
 const sidebarSections = computed(() => {
@@ -179,9 +236,17 @@ const statusKind = computed(() => statusSpec.value.kind || 'dot-text')
 const statusEq = computed(() => (
   statusKind.value === 'eq-text' && ui.value.status.state === 'ok'
 ))
-const statusItems = computed(() => (
+const statusItems = computed<PluginChromeStatusItem[]>(() => (
   ui.value.statusItems?.length ? ui.value.statusItems : (statusSpec.value.items || [])
 ))
+const statusRich = computed(() => (
+  statusItems.value.some(item => (item.actions && item.actions.length > 0) || !!item.subtext)
+))
+
+function onStatusAction(itemId: string, action: PluginChromeStatusAction): void {
+  if (!itemId || !action?.id) return
+  emit('action', 'chrome:status-action', { itemId, actionId: action.id })
+}
 const activeExtensionId = ref('')
 const activeView = computed(() => (
   activeExtensionId.value
@@ -600,7 +665,59 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="plugin-page" :style="pageStyle" :data-active-view="activeView">
+  <div
+    class="plugin-page"
+    :class="{ 'plugin-page--has-rail': showRail }"
+    :style="pageStyle"
+    :data-active-view="activeView"
+  >
+    <aside v-if="showRail" class="plugin-rail" aria-label="空间列表">
+      <div class="plugin-rail-list obx-scroll">
+        <button
+          v-for="item in railItems"
+          :key="item.id"
+          type="button"
+          class="plugin-rail-item"
+          :class="{ active: railActiveId === item.id }"
+          :data-rail-id="item.id"
+          :title="item.label"
+          :aria-label="item.label"
+          :aria-current="railActiveId === item.id ? 'true' : undefined"
+          @click="onRailSelect(item.id)"
+        >
+          <span class="plugin-rail-pill" aria-hidden="true"></span>
+          <span class="plugin-rail-avatar">
+            <Icon v-if="item.icon && item.icon.startsWith('icon:')" :name="item.icon" />
+            <span v-else class="plugin-rail-short">{{ railShortText(item) }}</span>
+          </span>
+          <span
+            v-if="item.statusDot && item.statusDot !== 'idle'"
+            class="plugin-rail-dot"
+            :data-state="item.statusDot"
+            aria-hidden="true"
+          ></span>
+          <span
+            v-if="item.badge"
+            class="plugin-rail-badge"
+            :data-variant="item.badgeVariant || 'danger'"
+          >{{ item.badge }}</span>
+        </button>
+      </div>
+      <template v-if="railFooter">
+        <div v-if="railItems.length" class="plugin-rail-divider" aria-hidden="true"></div>
+        <button
+          type="button"
+          class="plugin-rail-add"
+          :title="railFooter.label"
+          :aria-label="railFooter.label"
+          @click="onRailFooter"
+        >
+          <Icon v-if="railFooter.icon && railFooter.icon.startsWith('icon:')" :name="railFooter.icon" />
+          <span v-else aria-hidden="true">+</span>
+        </button>
+      </template>
+    </aside>
+
     <aside
       class="plugin-chrome-sidebar"
       data-obx-splitter="--sub-sidebar-width"
@@ -613,28 +730,49 @@ onBeforeUnmount(() => {
           <Icon :name="brand.icon || 'icon:package'" />
         </div>
         <div class="plugin-brand-text">
-          <div class="plugin-brand-title">{{ brand.title || plugin.displayName }}</div>
-          <div class="plugin-brand-sub">{{ brand.subtitle || '' }}</div>
+          <div class="plugin-brand-title">{{ sidebarBrandTitle }}</div>
+          <div class="plugin-brand-sub">{{ sidebarBrandSubtitle }}</div>
         </div>
       </div>
 
       <nav class="plugin-nav obx-scroll">
         <template v-for="section in sidebarSections" :key="section.key">
           <template v-if="section.kind === 'nav'">
-            <div v-if="section.group.section" class="plugin-nav-label">{{ section.group.section }}</div>
             <button
-              v-for="item in section.group.items"
-              :key="item.id"
+              v-if="section.group.section && section.group.collapsible"
               type="button"
-              class="obx-nav-item plugin-nav-item"
-              :class="{ active: activeView === item.id }"
-              :data-view-id="item.id"
-              @click="selectNav(item.id)"
+              class="plugin-nav-label plugin-nav-label--collapsible"
+              :aria-expanded="isGroupCollapsed(section.group) ? 'false' : 'true'"
+              @click="toggleNavGroup(section.group)"
             >
-              <Icon v-if="item.icon" :name="item.icon" />
-              <span class="plugin-nav-text">{{ item.label }}</span>
-              <span v-if="badgeFor(item)" class="plugin-nav-count">{{ badgeFor(item) }}</span>
+              <Icon
+                name="icon:chevron-down"
+                class="plugin-nav-chevron"
+                :class="{ 'is-collapsed': isGroupCollapsed(section.group) }"
+              />
+              <span>{{ section.group.section }}</span>
             </button>
+            <div v-else-if="section.group.section" class="plugin-nav-label">{{ section.group.section }}</div>
+            <template v-if="!isGroupCollapsed(section.group)">
+              <button
+                v-for="item in section.group.items"
+                :key="item.id"
+                type="button"
+                class="obx-nav-item plugin-nav-item"
+                :class="{ active: activeView === item.id }"
+                :data-view-id="item.id"
+                @click="selectNav(item.id)"
+              >
+                <Icon v-if="item.icon" :name="item.icon" />
+                <span class="plugin-nav-text">{{ item.label }}</span>
+                <span v-if="item.meta" class="plugin-nav-meta">{{ item.meta }}</span>
+                <span
+                  v-if="badgeFor(item)"
+                  class="plugin-nav-count"
+                  :data-variant="item.badgeVariant || 'default'"
+                >{{ badgeFor(item) }}</span>
+              </button>
+            </template>
           </template>
           <PluginExtensions
             v-else
@@ -646,8 +784,37 @@ onBeforeUnmount(() => {
         </template>
       </nav>
 
-      <div v-if="showStatus" class="plugin-status" :data-status-kind="statusKind">
-        <template v-if="statusItems.length">
+      <div
+        v-if="showStatus"
+        class="plugin-status"
+        :class="{ 'plugin-status--rich': statusRich }"
+        :data-status-kind="statusKind"
+      >
+        <template v-if="statusItems.length && statusRich">
+          <div v-for="item in statusItems" :key="item.id" class="plugin-status-row">
+            <div class="plugin-status-main">
+              <div class="plugin-status-head">
+                <span class="plugin-status-dot" :data-state="item.state || 'idle'"></span>
+                <span class="plugin-status-text" :title="item.text">{{ item.text }}</span>
+              </div>
+              <div v-if="item.subtext" class="plugin-status-sub" :title="item.subtext">{{ item.subtext }}</div>
+            </div>
+            <div v-if="item.actions && item.actions.length" class="plugin-status-actions">
+              <button
+                v-for="act in item.actions"
+                :key="act.id"
+                type="button"
+                class="btn btn-sm plugin-status-btn"
+                :class="{
+                  'btn-primary': act.variant === 'primary',
+                  'btn-danger': act.variant === 'danger',
+                }"
+                @click="onStatusAction(item.id, act)"
+              >{{ act.label }}</button>
+            </div>
+          </div>
+        </template>
+        <template v-else-if="statusItems.length">
           <span v-for="item in statusItems" :key="item.id" class="plugin-status-item">
             <span class="plugin-status-dot" :data-state="item.state || 'idle'"></span>
             <span class="plugin-status-text" :title="item.text">{{ item.text }}</span>

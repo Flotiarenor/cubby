@@ -75,10 +75,13 @@ export declare function freshnessEventScope(report: unknown, fallback: unknown):
 /** 「拿不到统一刷新概览」的说明文案：403 / 管理员错误与旧内核分开表述 */
 export declare function freshnessOverviewErrorText(error: unknown): string
 
+/** `rail.items` 单次上报的条数上限 */
+export declare const RAIL_ITEMS_MAX: number
+
 /**
  * 把一条 `cubby:chrome` 补丁并进当前状态，返回新状态（不修改入参）：
- * 字符串字段覆盖、badges 整份替换并丢空值、actions/nav/search 按键合并、
- * status 缺省回退、statusItems 只接受数组。
+ * 字符串字段覆盖、brand 侧栏标题覆盖、rail 整份替换、badges 整份替换并丢空值、
+ * actions/nav/search 按键合并、status 缺省回退、statusItems 只接受数组。
  */
 export declare function mergeChromeState(
   state: PluginChromeState,

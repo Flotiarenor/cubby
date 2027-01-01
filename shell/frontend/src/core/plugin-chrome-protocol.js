@@ -175,11 +175,16 @@ export function freshnessOverviewErrorText(error) {
     : '当前内核不提供统一刷新状态。'
 }
 
+/** `rail.items` 单次上报的条数上限（防内容页灌入异常大列表撑坏侧栏）。 */
+export const RAIL_ITEMS_MAX = 64;
+
 /**
  * 把一条 `cubby:chrome` 补丁并进当前状态，返回新状态（不修改入参）。
  *
  * 规则来自内容页的用法：
  * - `title` / `subtitle` / `view` 只接受字符串，其它类型忽略（保留旧值）；
+ * - `brand` 仅按字符串字段（`title` / `subtitle`）合并覆盖侧栏品牌文案；
+ * - `rail` 为对象时整份替换（`items` 截断至 {@link RAIL_ITEMS_MAX}），为 `null` 时清空；
  * - `freshness_scope` 先按 {@link normalizeFreshnessScope} 归一化；非法值落成空串
  *   （=「全部根」）而**不保留旧值**：旧值只在错误的目录上同步，比全根同步更糟；
  * - `badges` 整份替换并丢掉空值 —— 内容页靠"发一个空值"来清除某个角标；
@@ -196,6 +201,33 @@ export function mergeChromeState(state, data) {
   if (typeof data.title === 'string') next.title = data.title
   if (typeof data.subtitle === 'string') next.subtitle = data.subtitle
   if (typeof data.view === 'string') next.view = data.view
+  if (data.brand && typeof data.brand === 'object' && !Array.isArray(data.brand)) {
+    const brand = { ...(next.brand || {}) }
+    if (typeof data.brand.title === 'string') brand.title = data.brand.title
+    if (typeof data.brand.subtitle === 'string') brand.subtitle = data.brand.subtitle
+    next.brand = brand
+  }
+  if (data.rail === null) {
+    delete next.rail
+  } else if (data.rail && typeof data.rail === 'object' && !Array.isArray(data.rail)) {
+    const items = Array.isArray(data.rail.items)
+      ? data.rail.items
+        .filter((item) => item && typeof item === 'object' && typeof item.id === 'string' && item.id)
+        .slice(0, RAIL_ITEMS_MAX)
+      : []
+    const footer = data.rail.footerAction && typeof data.rail.footerAction === 'object'
+      ? {
+          id: typeof data.rail.footerAction.id === 'string' ? data.rail.footerAction.id : 'add',
+          label: String(data.rail.footerAction.label || '新建或加入'),
+          ...(typeof data.rail.footerAction.icon === 'string' ? { icon: data.rail.footerAction.icon } : {}),
+        }
+      : null
+    next.rail = {
+      activeId: typeof data.rail.activeId === 'string' ? data.rail.activeId : '',
+      items,
+      footerAction: footer,
+    }
+  }
   if (Object.prototype.hasOwnProperty.call(data, 'freshness_scope')) {
     const scope = normalizeFreshnessScope(data.freshness_scope)
     next.freshness_scope = scope === null ? '' : scope

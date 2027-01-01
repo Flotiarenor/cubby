@@ -133,6 +133,24 @@ check('statusItems 只接受数组：发错类型保留旧值，空数组才是�
   assert.deepEqual(protocol.mergeChromeState(state, { statusItems: [] }).statusItems, []);
 });
 
+check('brand 与 rail 补丁：brand 只合并字符串标题，rail 整份替换并限制 64 项', () => {
+  const next = protocol.mergeChromeState(baseState(), {
+    brand: { title: '我的设备', subtitle: '100.64.10.0/24' },
+    rail: {
+      activeId: 'sp1',
+      items: Array.from({ length: 70 }, (_, idx) => ({ id: `sp${idx}`, label: `空间 ${idx}` })),
+      footerAction: { id: 'add', label: '创建或加入空间' },
+    },
+  });
+  assert.deepEqual(next.brand, { title: '我的设备', subtitle: '100.64.10.0/24' });
+  assert.equal(next.rail.activeId, 'sp1');
+  assert.equal(next.rail.items.length, 64);
+  assert.deepEqual(next.rail.footerAction, { id: 'add', label: '创建或加入空间' });
+
+  const cleared = protocol.mergeChromeState(next, { rail: null });
+  assert.equal(cleared.rail, undefined);
+});
+
 check('不就地修改传入状态（App.vue 用赋值替换整条记录）', () => {
   const state = baseState();
   const snapshot = JSON.parse(JSON.stringify(state));

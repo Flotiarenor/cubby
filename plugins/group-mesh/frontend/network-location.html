@@ -3,16 +3,16 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>从团体共享项添加网络位置</title>
+  <title>从团体组网共享项添加网络位置</title>
   <!--
     「网络位置」提供方页面（壳共享目录组件 FolderPicker 会把它嵌进弹窗 iframe）。
 
-    它只做三件事：选设备 → 选共享项 → 选一个**本地目录**，然后把该目录回填给组件。
-    路径必须是本地的：所有消费方（image-viewer / media-player 的目录设置）后端都只认
-    本地路径，组件的 `getPaths()` 语义也因此完全不变。
+    四步流程：选择空间 → 选择设备 → 选择共享项 → 选择本地落地目录，然后把该目录回填给组件。
+    全部文件接口都按多空间契约传入 space_id。路径必须是本地的：所有消费方（image-viewer /
+    media-player 的目录设置）后端都只认本地路径，组件的 `getPaths()` 语义也因此完全不变。
 
     回填协议（提供方 → 宿主）：
-      {type: 'cubby:network-location', action: 'picked', path: '<本地绝对目录>', label: '团体组网 · 设备/共享'}
+      {type: 'cubby:network-location', action: 'picked', path: '<本地绝对目录>', label: '团体组网 · 空间 · 设备/共享项'}
       {type: 'cubby:network-location', action: 'cancelled'}
     宿主会校验消息来源（必须是它嵌的那个 iframe），所以这里用 '*' 作为 targetOrigin 也安全。
 
@@ -35,11 +35,15 @@
     .nl-item {
       display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px;
       border: 1px solid var(--border, #33343a); background: var(--bg-surface, #1e1f24);
-      cursor: pointer; font-size: 12px;
+      color: var(--text-primary, #e8e8ea); cursor: pointer; font-size: 12px;
+      width: 100%; box-sizing: border-box; text-align: left; font-family: inherit;
     }
     .nl-item:hover { background: var(--bg-hover, #26272d); }
     .nl-item.is-active { border-color: var(--accent, #4c8dff); }
-    .nl-item .nl-sub { margin-left: auto; color: var(--text-muted, #7c7d86); font-size: 11px; }
+    .nl-item.is-disabled { opacity: .55; cursor: not-allowed; }
+    .nl-item.is-disabled:hover { background: var(--bg-surface, #1e1f24); }
+    .nl-ico { display: inline-flex; align-items: center; flex-shrink: 0; }
+    .nl-item .nl-sub { margin-left: auto; color: var(--text-muted, #7c7d86); font-size: 11px; text-align: right; }
     /* 列表空态用壳的 .empty-state--inline（base.css），本页不再自带 .nl-empty */
     .nl-path {
       display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px;
@@ -54,10 +58,11 @@
     }
     .nl-actions { display: flex; gap: 8px; margin-top: 10px; }
     .nl-note { color: var(--text-muted, #7c7d86); font-size: 11px; line-height: 1.5; margin-top: 8px; }
+    .nl-note.is-error { color: var(--danger, #e5484d); }
     .btn {
       padding: 4px 10px; font-size: 12px; border-radius: 6px; cursor: pointer;
       border: 1px solid var(--border, #33343a); background: var(--bg-surface, #1e1f24);
-      color: var(--text-primary, #e8e8ea);
+      color: var(--text-primary, #e8e8ea); font-family: inherit;
     }
     .btn:disabled { opacity: .45; cursor: default; }
     .btn-primary { background: var(--accent, #4c8dff); border-color: var(--accent, #4c8dff); color: #fff; }
@@ -65,49 +70,139 @@
 </head>
 <body>
   <div class="nl-step">
-    <h4>1. 选择设备</h4>
-    <div class="nl-list" id="nl-peers"><div class="empty-state empty-state--inline">正在读取设备…</div></div>
+    <h4>1. 选择空间</h4>
+    <div class="nl-list obx-scroll" id="nl-spaces" aria-label="空间列表">
+      <div class="empty-state empty-state--inline">
+        <div class="empty-state-text">正在读取空间…</div>
+      </div>
+    </div>
   </div>
   <div class="nl-step">
-    <h4>2. 选择共享项</h4>
-    <div class="nl-list" id="nl-shares"><div class="empty-state empty-state--inline">请先选择设备</div></div>
+    <h4>2. 选择设备</h4>
+    <div class="nl-list obx-scroll" id="nl-peers" aria-label="空间成员设备">
+      <div class="empty-state empty-state--inline">
+        <div class="empty-state-text">请先选择空间</div>
+        <div class="empty-state-hint">选择空间后会列出该空间内的其他成员设备。</div>
+      </div>
+    </div>
   </div>
   <div class="nl-step">
-    <h4>3. 选择本地落地目录</h4>
+    <h4>3. 选择共享项</h4>
+    <div class="nl-list obx-scroll" id="nl-shares" aria-label="共享项列表">
+      <div class="empty-state empty-state--inline">
+        <div class="empty-state-text">请先选择设备</div>
+        <div class="empty-state-hint">共享项按空间与成员设备隔离。</div>
+      </div>
+    </div>
+  </div>
+  <div class="nl-step">
+    <h4>4. 选择本地落地目录</h4>
     <div class="nl-pick-row">
       <input type="text" id="nl-dest-input" placeholder="可直接粘贴绝对路径，如 D:\图库\朋友的相册">
-      <button class="btn" id="nl-pick">浏览…</button>
+      <button type="button" class="btn" id="nl-pick">浏览…</button>
     </div>
     <div class="nl-path" id="nl-dest">尚未选择目录</div>
   </div>
   <div class="nl-actions">
-    <button class="btn btn-primary" id="nl-run" disabled>取回到该目录</button>
-    <button class="btn" id="nl-cancel">取消</button>
+    <button type="button" class="btn btn-primary" id="nl-run" disabled>取回到该目录</button>
+    <button type="button" class="btn" id="nl-cancel">取消</button>
   </div>
-  <p class="nl-note" id="nl-note">
-    会把该共享项的文件**完整取到**你选的目录（不是留占位），因此这是一个普通本地文件夹：
+  <p class="nl-note" id="nl-note" role="status" aria-live="polite">
+    会把该共享项的文件完整取到你选的本地目录（不是留占位），因此这是一个普通本地文件夹：
     可以自己备份、自己删，也可以直接加进图片相册 / 媒体播放器的目录列表。
   </p>
 
   <script>
     const MESSAGE_TYPE = 'cubby:network-location';
-    const state = { deviceId: '', shareId: '', destination: '', busy: false };
-
-    const el = (id) => document.getElementById(id);
-    const esc = (text) => (window.Utils ? Utils.escapeHtml(text) : String(text == null ? '' : text));
-
-// 图标走壳的图标集（引导脚本已内联 sprite）。`Icons` 缺失时（本页脱离壳单独打开调试）
-// 返回空串 —— 不要写 emoji 兜底，否则 emoji 字面量留在源码里，门禁永远清不掉。
-const nlIcon = (name) => (window.Icons && typeof window.Icons.html === 'function')
-  ? window.Icons.html('icon:' + name)
-  : '';
-    const call = (method, args) => Bridge.call(method, args || {});
-    const toast = (message, isError) => {
-      if (!window.Toast) return;
-      (isError ? Toast.error : Toast.success)(message);
+    const DEFAULT_NOTE = '会把该共享项的文件完整取到你选的本地目录（不是留占位），因此这是一个普通本地文件夹：可以自己备份、自己删，也可以直接加进图片相册 / 媒体播放器的目录列表。';
+    const state = {
+      spaceId: '',
+      deviceId: '',
+      shareId: '',
+      destination: '',
+      busy: false,
+      spaces: [],
+      peers: [],
+      shares: [],
+      spaceSeq: 0,
+      peerSeq: 0,
+      shareSeq: 0,
     };
 
-    function setNote(text) { el('nl-note').textContent = text; }
+    const el = (id) => document.getElementById(id);
+    const safeText = (text) => String(text == null ? '' : text)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+    const esc = (text) => (window.Utils && typeof window.Utils.escapeHtml === 'function')
+      ? window.Utils.escapeHtml(text)
+      : safeText(text);
+
+    // 图标走壳的图标集（引导脚本已内联 sprite）。`Icons` 缺失时（本页脱离壳单独打开调试）
+    // 返回空串 —— 不要写 emoji 兜底，否则 emoji 字面量留在源码里，门禁永远清不掉。
+    const nlIcon = (name) => (window.Icons && typeof window.Icons.html === 'function')
+      ? window.Icons.html('icon:' + name)
+      : '';
+
+    const call = (method, args) => Bridge.call(method, args || {});
+    const toastSuccess = (message) => {
+      if (window.Toast && typeof window.Toast.success === 'function') {
+        window.Toast.success(message);
+      }
+    };
+    const errorText = (err) => {
+      if (err && typeof err === 'object' && err.message) return String(err.message);
+      return String(err == null ? '' : err);
+    };
+
+    function setNote(text, isError) {
+      const note = el('nl-note');
+      if (!note) return;
+      note.textContent = text;
+      if (note.classList) note.classList.toggle('is-error', Boolean(isError));
+    }
+
+    function loadingState(text) {
+      return '<div class="empty-state empty-state--inline">'
+        + '<div class="empty-state-text"><span class="nl-ico obx-anim-spin">'
+        + nlIcon('loader') + '</span>' + esc(text) + '</div></div>';
+    }
+
+    function emptyState(text, hint) {
+      return '<div class="empty-state empty-state--inline">'
+        + '<div class="empty-state-text">' + esc(text) + '</div>'
+        + (hint ? '<div class="empty-state-hint">' + esc(hint) + '</div>' : '')
+        + '</div>';
+    }
+
+    function guideState(text, hint, retryAttr, retryLabel) {
+      return '<div class="empty-state empty-state--inline">'
+        + '<div class="empty-state-text">' + esc(text) + '</div>'
+        + '<div class="empty-state-hint">' + esc(hint) + '</div>'
+        + '<button type="button" class="btn btn-sm" ' + esc(retryAttr) + '="1">'
+        + esc(retryLabel) + '</button>'
+        + '</div>';
+    }
+
+    function bindRetry(containerId, attr, handler) {
+      const box = el(containerId);
+      if (!box) return;
+      box.querySelectorAll('[' + attr + ']').forEach((button) => {
+        button.addEventListener('click', handler);
+      });
+    }
+
+    function markActive(containerId, dataKey, activeValue) {
+      const box = el(containerId);
+      if (!box) return;
+      box.querySelectorAll('[data-' + dataKey + ']').forEach((item) => {
+        const active = (item.dataset[dataKey] || '') === activeValue;
+        if (item.classList) item.classList.toggle('is-active', active);
+        if (item.setAttribute) item.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+    }
 
     function reply(payload) {
       // 父窗口就是 FolderPicker 的弹窗（它自己校验 event.source），targetOrigin 用 '*' 即可
@@ -115,87 +210,335 @@ const nlIcon = (name) => (window.Icons && typeof window.Icons.html === 'function
       catch (e) { /* 独立打开时没有可用的父窗口 */ }
     }
 
-    async function loadPeers() {
+    function spaceUsable(space) {
+      if (!space) return false;
+      const id = String(space.id || '').trim();
+      if (!id) return false;
+      return !space.disbanded && space.role !== 'pending';
+    }
+
+    function spaceSubText(space) {
+      const parts = [];
+      if (space.subnet) parts.push(String(space.subnet));
+      if (space.disbanded) {
+        parts.push('已解散');
+      } else if (space.role === 'pending') {
+        parts.push('待审批入册');
+      } else {
+        const roles = { owner: '群主', admin: '管理员', member: '成员' };
+        if (roles[space.role]) parts.push(roles[space.role]);
+      }
+      if (space.conflicted) parts.push('分叉待解决');
+      return parts.join(' · ');
+    }
+
+    function renderSpaces(spaces) {
+      const html = spaces.map((space) => {
+        if (!space) return '';
+        const id = String(space.id || '').trim();
+        if (!id) return '';
+        const name = String(space.name || '').trim() || ('空间 ' + id.slice(0, 8));
+        const sub = spaceSubText(space);
+        if (!spaceUsable(space)) {
+          return `<div class="nl-item is-disabled" aria-disabled="true">
+            <span class="nl-ico">${nlIcon('users')}</span>
+            <span class="nl-name">${esc(name)}</span>
+            <span class="nl-sub">${esc(sub)}</span>
+          </div>`;
+        }
+        return `<button type="button" class="nl-item" data-space="${esc(id)}" aria-pressed="false">
+          <span class="nl-ico">${nlIcon('users')}</span>
+          <span class="nl-name">${esc(name)}</span>
+          <span class="nl-sub">${esc(sub)}</span>
+        </button>`;
+      }).join('');
+      el('nl-spaces').innerHTML = html;
+      el('nl-spaces').querySelectorAll('[data-space]').forEach((item) => {
+        item.addEventListener('click', () => selectSpace(item.dataset.space || ''));
+      });
+    }
+
+    function renderPeers(peers) {
+      const html = peers.map((peer) => {
+        if (!peer) return '';
+        const id = String(peer.device_id || '').trim();
+        if (!id) return '';
+        const name = String(peer.name || peer.member_name || '').trim() || id;
+        const parts = [peer.online ? '在线' : '离线'];
+        if (peer.member_name && peer.member_name !== name) parts.push(String(peer.member_name));
+        if (peer.vip) parts.push(String(peer.vip));
+        else if (Array.isArray(peer.endpoint) && peer.endpoint.length) parts.push(peer.endpoint.join(':'));
+        const sub = parts.join(' · ');
+        return `<button type="button" class="nl-item" data-device="${esc(id)}" aria-pressed="false">
+          <span class="nl-ico">${nlIcon('monitor')}</span>
+          <span class="nl-name">${esc(name)}</span>
+          <span class="nl-sub">${esc(sub)}</span>
+        </button>`;
+      }).join('');
+      el('nl-peers').innerHTML = html;
+      el('nl-peers').querySelectorAll('[data-device]').forEach((item) => {
+        item.addEventListener('click', () => selectDevice(item.dataset.device || ''));
+      });
+    }
+
+    function renderShares(shares) {
+      const html = shares.map((share) => {
+        if (!share) return '';
+        const id = String(share.share_id || '').trim();
+        if (!id) return '';
+        let sub = '';
+        if (share.writable === true) sub = '可读写';
+        else if (share.writable === false) sub = '只读';
+        else if (share.acl && share.acl.read) sub = '可读';
+        return `<button type="button" class="nl-item" data-share="${esc(id)}" aria-pressed="false">
+          <span class="nl-ico">${nlIcon('folder')}</span>
+          <span class="nl-name">${esc(id)}</span>
+          <span class="nl-sub">${esc(sub)}</span>
+        </button>`;
+      }).join('');
+      el('nl-shares').innerHTML = html;
+      el('nl-shares').querySelectorAll('[data-share]').forEach((item) => {
+        item.addEventListener('click', () => selectShare(item.dataset.share || ''));
+      });
+    }
+
+    function resetDownstream() {
+      state.spaceId = '';
+      state.deviceId = '';
+      state.shareId = '';
+      state.peers = [];
+      state.shares = [];
+      state.peerSeq += 1;
+      state.shareSeq += 1;
+      el('nl-peers').innerHTML = emptyState('请先选择空间', '选择空间后会列出该空间内的其他成员设备。');
+      el('nl-shares').innerHTML = emptyState('请先选择设备', '共享项按空间与成员设备隔离。');
+      updateRunButton();
+    }
+
+    async function readAccountSafe() {
       try {
-        const result = await call('list_peers', { refresh: true });
-        const peers = (result && result.peers) || [];
-        if (!peers.length) {
-          el('nl-peers').innerHTML =
-            '<div class="empty-state empty-state--inline">没有可用设备：先在「团体组网」的“对端”里登记一台设备的地址。</div>';
+        const result = await call('get_account');
+        if (result && result.success !== false && result.account) return result.account;
+      } catch (e) {
+        /* 读不到账号信息时退回通用空间引导，不阻断空间列表 */
+      }
+      return null;
+    }
+
+    async function loadSpaces() {
+      const seq = ++state.spaceSeq;
+      state.spaces = [];
+      resetDownstream();
+      el('nl-spaces').innerHTML = loadingState('正在读取空间…');
+      try {
+        const result = await call('list_spaces');
+        if (seq !== state.spaceSeq) return;
+        if (!result || result.success === false) {
+          const message = (result && result.error) || '后端没有返回可用的空间列表';
+          el('nl-spaces').innerHTML = guideState('读取空间失败', message, 'data-retry-spaces', '重试');
+          bindRetry('nl-spaces', 'data-retry-spaces', loadSpaces);
           return;
         }
-        el('nl-peers').innerHTML = peers.map((peer) => `
-          <div class="nl-item" data-device="${esc(peer.device_id || '')}">
-            <span>" + nlIcon("monitor") + "</span><span>${esc(peer.name || peer.device_id || '未命名设备')}</span>
-            <span class="nl-sub">${esc((peer.endpoint || []).join(':'))}</span>
-          </div>`).join('');
-        el('nl-peers').querySelectorAll('[data-device]').forEach((item) => {
-          item.addEventListener('click', () => selectPeer(item.dataset.device));
-        });
-      } catch (e) {
-        el('nl-peers').innerHTML = `<div class="empty-state empty-state--inline">读取设备失败：${esc(e)}</div>`;
+        const spaces = Array.isArray(result.spaces) ? result.spaces : [];
+        state.spaces = spaces;
+        if (!spaces.length) {
+          const account = await readAccountSafe();
+          if (seq !== state.spaceSeq) return;
+          if (account && account.initialized === false) {
+            el('nl-spaces').innerHTML = guideState(
+              '尚未初始化个人账号',
+              '请先打开「团体组网」创建个人账号或绑定已有账号，然后回到这里重新读取空间。',
+              'data-retry-spaces', '重新读取'
+            );
+          } else if (account && account.initialized === true) {
+            el('nl-spaces').innerHTML = guideState(
+              '还没有加入任何空间',
+              '请先在「团体组网」创建新空间或通过邀请码加入一个空间，然后回到这里重新读取。',
+              'data-retry-spaces', '重新读取'
+            );
+          } else {
+            el('nl-spaces').innerHTML = guideState(
+              '还没有可用的空间',
+              '请先在「团体组网」创建或加入空间（若尚未初始化账号，请先创建个人账号），然后回到这里重新读取。',
+              'data-retry-spaces', '重新读取'
+            );
+          }
+          bindRetry('nl-spaces', 'data-retry-spaces', loadSpaces);
+          return;
+        }
+        renderSpaces(spaces);
+        const usable = spaces.filter(spaceUsable);
+        if (!usable.length) {
+          el('nl-peers').innerHTML = guideState(
+            '当前没有可用空间',
+            '待审批入册或已解散的空间无法取用共享项；请在「团体组网」完成审批或加入其他空间后重新读取。',
+            'data-retry-spaces', '重新读取'
+          );
+          bindRetry('nl-peers', 'data-retry-spaces', loadSpaces);
+          return;
+        }
+        if (usable.length === 1) {
+          selectSpace(String(usable[0].id || '').trim());
+        }
+      } catch (err) {
+        if (seq !== state.spaceSeq) return;
+        el('nl-spaces').innerHTML = guideState(
+          '读取空间失败', errorText(err), 'data-retry-spaces', '重试'
+        );
+        bindRetry('nl-spaces', 'data-retry-spaces', loadSpaces);
       }
     }
 
-    async function selectPeer(deviceId) {
+    function selectSpace(spaceId) {
+      if (!spaceId) return;
+      const space = state.spaces.find((item) => String((item && item.id) || '') === spaceId);
+      if (!space || !spaceUsable(space)) return;
+      state.spaceId = spaceId;
+      state.deviceId = '';
+      state.shareId = '';
+      state.peers = [];
+      state.shares = [];
+      state.shareSeq += 1;
+      markActive('nl-spaces', 'space', spaceId);
+      el('nl-shares').innerHTML = emptyState('请先选择设备', '共享项按空间与成员设备隔离。');
+      updateRunButton();
+      loadPeers(spaceId);
+    }
+
+    async function loadPeers(spaceId) {
+      const seq = ++state.peerSeq;
+      el('nl-peers').innerHTML = loadingState('正在读取设备…');
+      try {
+        const result = await call('list_peers', { space_id: spaceId, refresh: true });
+        if (seq !== state.peerSeq || state.spaceId !== spaceId) return;
+        if (!result || result.success === false) {
+          const message = (result && result.error) || '后端没有返回可用的设备列表';
+          el('nl-peers').innerHTML = guideState('读取设备失败', message, 'data-retry-peers', '重试');
+          bindRetry('nl-peers', 'data-retry-peers', () => {
+            if (state.spaceId) loadPeers(state.spaceId);
+          });
+          return;
+        }
+        const peers = Array.isArray(result.peers) ? result.peers : [];
+        state.peers = peers;
+        const rows = peers.filter((peer) => peer && String(peer.device_id || '').trim());
+        if (!rows.length) {
+          el('nl-peers').innerHTML = guideState(
+            '该空间还没有其他可用设备',
+            '邀请成员加入这个空间，或在「团体组网」中绑定另一台设备后重新读取。',
+            'data-retry-peers', '重新读取'
+          );
+          bindRetry('nl-peers', 'data-retry-peers', () => {
+            if (state.spaceId) loadPeers(state.spaceId);
+          });
+          return;
+        }
+        renderPeers(rows);
+      } catch (err) {
+        if (seq !== state.peerSeq || state.spaceId !== spaceId) return;
+        el('nl-peers').innerHTML = guideState(
+          '读取设备失败', errorText(err), 'data-retry-peers', '重试'
+        );
+        bindRetry('nl-peers', 'data-retry-peers', () => {
+          if (state.spaceId) loadPeers(state.spaceId);
+        });
+      }
+    }
+
+    function selectDevice(deviceId) {
+      if (!deviceId || !state.spaceId) return;
       state.deviceId = deviceId;
       state.shareId = '';
-      el('nl-peers').querySelectorAll('.nl-item').forEach((item) => {
-        item.classList.toggle('is-active', item.dataset.device === deviceId);
-      });
-      el('nl-shares').innerHTML = '<div class="empty-state empty-state--inline">正在读取共享项…</div>';
+      state.shares = [];
+      markActive('nl-peers', 'device', deviceId);
       updateRunButton();
+      loadShares(state.spaceId, deviceId);
+    }
+
+    async function loadShares(spaceId, deviceId) {
+      const seq = ++state.shareSeq;
+      el('nl-shares').innerHTML = loadingState('正在读取共享项…');
       try {
-        const result = await call('list_remote', { device_id: deviceId });
-        if (!result || !result.success) {
-          el('nl-shares').innerHTML = `<div class="empty-state empty-state--inline">${esc((result && result.error) || '读取失败')}</div>`;
+        const result = await call('list_remote', { space_id: spaceId, device_id: deviceId });
+        if (seq !== state.shareSeq || state.spaceId !== spaceId || state.deviceId !== deviceId) return;
+        if (!result || result.success === false) {
+          const message = (result && result.error) || '后端没有返回可用的共享项列表';
+          el('nl-shares').innerHTML = guideState('读取共享项失败', message, 'data-retry-shares', '重试');
+          bindRetry('nl-shares', 'data-retry-shares', () => {
+            if (state.spaceId && state.deviceId) loadShares(state.spaceId, state.deviceId);
+          });
           return;
         }
-        const shares = result.shares || [];
-        if (!shares.length) {
-          el('nl-shares').innerHTML =
-            '<div class="empty-state empty-state--inline">这台设备没有对你开放的共享项。</div>';
+        const shares = Array.isArray(result.shares) ? result.shares : [];
+        state.shares = shares;
+        const rows = shares.filter((share) => share && String(share.share_id || '').trim());
+        if (!rows.length) {
+          el('nl-shares').innerHTML = guideState(
+            '这台设备在这个空间没有对你开放的共享项',
+            '请确认对方已在「团体组网」的文件共享里共享文件夹，并授予你的账号读取权限。',
+            'data-retry-shares', '重新读取'
+          );
+          bindRetry('nl-shares', 'data-retry-shares', () => {
+            if (state.spaceId && state.deviceId) loadShares(state.spaceId, state.deviceId);
+          });
           return;
         }
-        el('nl-shares').innerHTML = shares.map((share) => `
-          <div class="nl-item" data-share="${esc(share.share_id || '')}">
-            <span>" + nlIcon("folder") + "</span><span>${esc(share.share_id || '')}</span>
-            <span class="nl-sub">${esc(share.acl && share.acl.read ? '可读' : '')}</span>
-          </div>`).join('');
-        el('nl-shares').querySelectorAll('[data-share]').forEach((item) => {
-          item.addEventListener('click', () => selectShare(item.dataset.share));
+        renderShares(rows);
+      } catch (err) {
+        if (seq !== state.shareSeq || state.spaceId !== spaceId || state.deviceId !== deviceId) return;
+        el('nl-shares').innerHTML = guideState(
+          '读取共享项失败', errorText(err), 'data-retry-shares', '重试'
+        );
+        bindRetry('nl-shares', 'data-retry-shares', () => {
+          if (state.spaceId && state.deviceId) loadShares(state.spaceId, state.deviceId);
         });
-      } catch (e) {
-        el('nl-shares').innerHTML = `<div class="empty-state empty-state--inline">读取共享项失败：${esc(e)}</div>`;
       }
     }
 
     function selectShare(shareId) {
+      if (!shareId) return;
       state.shareId = shareId;
-      el('nl-shares').querySelectorAll('.nl-item').forEach((item) => {
-        item.classList.toggle('is-active', item.dataset.share === shareId);
-      });
+      markActive('nl-shares', 'share', shareId);
       updateRunButton();
     }
 
     function updateRunButton() {
-      el('nl-run').disabled = state.busy || !state.deviceId || !state.shareId || !state.destination;
+      const button = el('nl-run');
+      if (!button) return;
+      button.disabled = state.busy
+        || !state.spaceId
+        || !state.deviceId
+        || !state.shareId
+        || !state.destination;
     }
 
     async function pickDestination() {
-      // 复用壳的目录选择器：与「浏览…」同一个实现，用户熟悉的那套
-      const picked = await FolderPicker.openDirBrowser(state.destination || '');
-      if (!picked) return;
-      applyPickedDestination(picked);
+      if (!window.FolderPicker || typeof window.FolderPicker.openDirBrowser !== 'function') {
+        setNote('当前环境无法打开目录浏览器，请直接填写本地绝对路径。', true);
+        return;
+      }
+      try {
+        // 复用壳的目录选择器：与「浏览…」同一个实现，用户熟悉的那套
+        const picked = await window.FolderPicker.openDirBrowser(state.destination || '');
+        if (!picked) return;
+        applyPickedDestination(picked);
+      } catch (err) {
+        setNote('打开目录浏览器失败：' + errorText(err), true);
+      }
     }
 
     function normalizeDestination(raw) {
       // 去掉首尾空白、**包裹的引号**（资源管理器"复制路径"或聊天里粘过来常常带引号）、
-      // 以及末尾的分隔符。注意这只用于**传给后端**的值，不回写输入框（见 syncFromInput）。
-      return String(raw == null ? '' : raw)
+      // 以及普通路径末尾多余的分隔符；盘符根（D:\、D:/）与根目录（/）必须保留分隔符。
+      // 注意这只用于**传给后端**的值，不回写输入框（见 syncFromInput）。
+      const cleaned = String(raw == null ? '' : raw)
         .trim()
-        .replace(/^["']|["']$/g, '')
-        .replace(/[\\/]+$/, '');
+        .replace(/^["']|["']$/g, '');
+      if (!cleaned) return '';
+      if (/^[\\/]+$/.test(cleaned)) return '/';
+      const driveRoot = cleaned.match(/^([A-Za-z]:)[\\/]+$/);
+      if (driveRoot) return driveRoot[1] + (cleaned.includes('/') ? '/' : '\\');
+      return cleaned.replace(/[\\/]+$/, '');
     }
 
     /**
@@ -239,44 +582,76 @@ const nlIcon = (name) => (window.Icons && typeof window.Icons.html === 'function
       return '';
     }
 
+    function pickedLabel(result, snap) {
+      const spaceId = snap ? snap.spaceId : state.spaceId;
+      const deviceId = snap ? snap.deviceId : state.deviceId;
+      const shareId = snap ? snap.shareId : state.shareId;
+      const spaceName = (snap && snap.spaceName)
+        || String(((state.spaces.find((item) => String((item && item.id) || '') === spaceId) || {}).name) || '').trim()
+        || spaceId.slice(0, 8);
+      const peer = state.peers.find((item) => String((item && item.device_id) || '') === deviceId) || {};
+      const deviceName = (snap && snap.deviceName)
+        || String(peer.name || peer.member_name || '').trim()
+        || deviceId.slice(0, 8);
+      const shareName = String((result && result.share_id) || shareId || '').trim();
+      return '团体组网 · ' + spaceName + ' · ' + deviceName + '/' + shareName;
+    }
+
     async function run() {
       // 以**输入框当前的值**为准，不依赖 `input` 事件一定触发过：自动化（send_keys）、
       // 输入法、以及"先粘贴再立刻点按钮"都可能让事件还没到，按钮却已经可点。
       syncFromInput();
       const problem = destinationProblem(state.destination);
       if (problem) {
-        toast(problem, true);
-        setNote(problem);
+        setNote(problem, true);
         return;
       }
       if (!state.destination) {
-        toast('请先选择或填写落地目录', true);
+        setNote('请先选择或填写本地落地目录。', true);
         return;
       }
+      if (!state.spaceId || !state.deviceId || !state.shareId) {
+        setNote('请先依次选择空间、设备与共享项。', true);
+        return;
+      }
+      if (state.busy) return;
+      const snapSpace = state.spaces.find((item) => String((item && item.id) || '') === state.spaceId) || {};
+      const snapPeer = state.peers.find((item) => String((item && item.device_id) || '') === state.deviceId) || {};
+      const snapshot = {
+        spaceId: state.spaceId,
+        deviceId: state.deviceId,
+        shareId: state.shareId,
+        destination: state.destination,
+        spaceName: String(snapSpace.name || '').trim() || state.spaceId.slice(0, 8),
+        deviceName: String(snapPeer.name || snapPeer.member_name || '').trim() || state.deviceId.slice(0, 8),
+      };
       state.busy = true;
       updateRunButton();
       setNote('正在取回…（文件多时请耐心等待，同一个目录重复执行只会补差异）');
       try {
         const result = await call('mirror_share', {
-          device_id: state.deviceId, share_id: state.shareId, destination: state.destination,
+          space_id: snapshot.spaceId,
+          device_id: snapshot.deviceId,
+          share_id: snapshot.shareId,
+          destination: snapshot.destination,
         });
-        if (!result || !result.success) {
-          toast((result && result.error) || '取回失败', true);
-          setNote(`取回失败：${(result && result.error) || '未知原因'}`);
+        if (!result || result.success === false) {
+          setNote('取回失败：' + ((result && result.error) || '未知原因'), true);
           return;
         }
-        const label = `团体组网 · ${result.name || state.deviceId.slice(0, 8)}/${state.shareId}`;
-        const parts = [`取回 ${result.fetched} 个文件`,
-                       `跳过 ${result.unchanged} 个（已一致）`];
-        if (result.error_count) parts.push(`失败 ${result.error_count} 个`);
+        const root = String(result.root || snapshot.destination);
+        const fetched = Number(result.fetched) || 0;
+        const unchanged = Number(result.unchanged) || 0;
+        const errorCount = Number(result.error_count) || 0;
+        const parts = ['取回 ' + fetched + ' 个文件', '跳过 ' + unchanged + ' 个（已一致）'];
+        if (errorCount) parts.push('失败 ' + errorCount + ' 个');
         if (result.truncated) parts.push('达到条目上限，只取了一部分');
-        toast(`已取回 ${result.fetched} 个文件`);
-        setNote(`${parts.join('，')}。目录：${result.root}`);
+        toastSuccess('已取回 ' + fetched + ' 个文件');
+        setNote(parts.join('，') + '。目录：' + root);
         // 回填给组件：它会把该目录加进列表（去重 + 规范化），宿主插件保存时写入设置
-        reply({ action: 'picked', path: result.root, label });
-      } catch (e) {
-        toast(`取回失败：${e}`, true);
-        setNote(`取回失败：${e}`);
+        reply({ action: 'picked', path: root, label: pickedLabel(result, snapshot) });
+      } catch (err) {
+        setNote('取回失败：' + errorText(err), true);
       } finally {
         state.busy = false;
         updateRunButton();
@@ -293,7 +668,8 @@ const nlIcon = (name) => (window.Icons && typeof window.Icons.html === 'function
     });
     el('nl-run').addEventListener('click', run);
     el('nl-cancel').addEventListener('click', () => reply({ action: 'cancelled' }));
-    loadPeers();
+    updateHint();
+    loadSpaces();
   </script>
 </body>
 </html>

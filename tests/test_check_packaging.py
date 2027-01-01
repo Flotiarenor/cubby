@@ -188,6 +188,9 @@ class CollectDataFilesPayloadTests(unittest.TestCase):
         _copy_minimal_project(self.root)
         kernel_rel = self.spec.native_kernel_relative_path()
         image_rel = self.spec.native_image_library_relative_path()
+        mesh_agent_rel = self.spec.native_mesh_agent_relative_path()
+        netd_rel = self.spec.native_netd_relative_path()
+        wintun_rel = self.spec.native_wintun_relative_path()
 
         artifacts = _artifact_rels(self.spec.collect_data_files(self.root), self.root)
 
@@ -195,44 +198,108 @@ class CollectDataFilesPayloadTests(unittest.TestCase):
         self.assertEqual(artifacts[kernel_rel], Path(kernel_rel).parent.as_posix())
         self.assertIn(image_rel, artifacts)
         self.assertEqual(artifacts[image_rel], Path(image_rel).parent.as_posix())
+        self.assertEqual(artifacts[mesh_agent_rel], Path(mesh_agent_rel).parent.as_posix())
+        self.assertEqual(artifacts[netd_rel], Path(netd_rel).parent.as_posix())
         self.assertEqual(Path(image_rel).parent, Path(kernel_rel).parent,
                          '图像库与内核必须落在同一目录')
+        self.assertEqual(Path(mesh_agent_rel).parent, Path(kernel_rel).parent,
+                         '网络伴生进程与内核必须落在同一目录')
+        self.assertEqual(Path(netd_rel).parent, Path(kernel_rel).parent,
+                         '网络守护进程与内核必须落在同一目录')
+        if wintun_rel is not None:
+            self.assertEqual(artifacts[wintun_rel], Path(wintun_rel).parent.as_posix())
         self.assertEqual(artifacts['licenses/THIRD_PARTY_NOTICES.md'], 'licenses')
         self.assertEqual(artifacts['licenses/LICENSE'], 'licenses')
         self.assertEqual(artifacts['licenses/NOTICE'], 'licenses')
-        self.assertEqual(artifacts['licenses/README.md'], 'licenses')
-        self.assertEqual(artifacts['licenses/python/demo-1.0/LICENSE'], 'licenses/python/demo-1.0')
-        self.assertEqual(artifacts['licenses/rust/demo-0.1/LICENSE-MIT'], 'licenses/rust/demo-0.1')
+        self.assertEqual(artifacts['licenses/THIRD_PARTY_LICENSES.txt'], 'licenses')
+        license_artifacts = sorted(
+            rel for rel in artifacts if rel.startswith('licenses/')
+        )
+        self.assertEqual(
+            license_artifacts,
+            sorted([
+                'licenses/LICENSE',
+                'licenses/NOTICE',
+                'licenses/THIRD_PARTY_NOTICES.md',
+                'licenses/THIRD_PARTY_LICENSES.txt',
+            ]),
+            '发布包 licenses/ 只应收集 4 个契约文件',
+        )
+        for scattered in (
+            'licenses/README.md',
+            'licenses/python/demo-1.0/LICENSE',
+            'licenses/rust/demo-0.1/LICENSE-MIT',
+            'licenses/wintun/LICENSE.txt',
+        ):
+            with self.subTest(scattered=scattered):
+                self.assertNotIn(scattered, artifacts, '原始许可目录不应再随发布包分发')
 
         expected = self.spec.artifact_required_paths(self.root)
         self.assertEqual(expected[0], kernel_rel)
         self.assertIn(image_rel, expected)
+        self.assertIn(mesh_agent_rel, expected)
+        self.assertIn(netd_rel, expected)
+        if wintun_rel is not None:
+            self.assertIn(wintun_rel, expected)
+        else:
+            self.assertFalse(any('wintun.dll' in path for path in expected),
+                             '非 Windows 产物不要求 wintun.dll')
         self.assertIn('licenses/THIRD_PARTY_NOTICES.md', expected)
         self.assertIn('licenses/LICENSE', expected)
         self.assertIn('licenses/NOTICE', expected)
+        self.assertIn('licenses/THIRD_PARTY_LICENSES.txt', expected)
+        expected_required = {
+            kernel_rel,
+            image_rel,
+            mesh_agent_rel,
+            netd_rel,
+            'licenses/LICENSE',
+            'licenses/NOTICE',
+            'licenses/THIRD_PARTY_NOTICES.md',
+            'licenses/THIRD_PARTY_LICENSES.txt',
+        }
+        if wintun_rel is not None:
+            expected_required.add(wintun_rel)
+        self.assertEqual(
+            set(expected),
+            expected_required,
+            '契约清单应只包含当前平台原生二进制与 4 个发布许可文件',
+        )
         for artifact in expected:
             with self.subTest(artifact=artifact):
                 self.assertIn(artifact, artifacts)
 
         native_bins = {rel for rel in artifacts if rel.startswith('native/bin/')}
-        self.assertEqual(native_bins, {kernel_rel, image_rel}, '其它平台键的产物不能进包')
+        expected_bins = {kernel_rel, image_rel, mesh_agent_rel, netd_rel}
+        if wintun_rel is not None:
+            expected_bins.add(wintun_rel)
+        self.assertEqual(native_bins, expected_bins, '其它平台键的产物不能进包')
         leaked = [rel for rel in artifacts if rel.startswith('native/target/')]
         self.assertEqual(leaked, [], 'native/target/ 绝不进包')
+        leaked_net = [rel for rel in artifacts if rel.startswith('native/net/target/')]
+        self.assertEqual(leaked_net, [], 'native/net/target/ 绝不进包')
 
     def test_missing_items_fail_with_named_reason(self):
         """每个负例只缺对应一项，其余（含内核与许可）齐全，报错文本要指向缺失项。"""
         kernel_rel = self.spec.native_kernel_relative_path()
         image_rel = self.spec.native_image_library_relative_path()
+        mesh_agent_rel = self.spec.native_mesh_agent_relative_path()
+        netd_rel = self.spec.native_netd_relative_path()
+        wintun_rel = self.spec.native_wintun_relative_path()
         cases = [
             ('shell/frontend/dist/index.html', '前端'),
             ('plugins', '插件'),
             (kernel_rel, '原生内核'),
             (image_rel, '图像库'),
+            (mesh_agent_rel, 'cubby-mesh-agent'),
+            (netd_rel, 'cubby-netd'),
             ('THIRD_PARTY_NOTICES.md', '许可声明'),
             ('LICENSE', '项目许可正文'),
             ('NOTICE', '项目版权声明'),
-            ('licenses', '许可文本'),
+            ('licenses/THIRD_PARTY_LICENSES.txt', '聚合'),
         ]
+        if wintun_rel is not None:
+            cases.append((wintun_rel, 'wintun.dll'))
         for rel, keyword in cases:
             with self.subTest(rel=rel), tempfile.TemporaryDirectory() as td:
                 root = Path(td)
@@ -245,6 +312,14 @@ class CollectDataFilesPayloadTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as ctx:
                     self.spec.collect_data_files(root)
                 self.assertIn(keyword, str(ctx.exception))
+
+    def test_empty_aggregate_license_fails_collect(self):
+        _copy_minimal_project(self.root)
+        (self.root / 'licenses' / 'THIRD_PARTY_LICENSES.txt').write_bytes(b'')
+        with self.assertRaises(SystemExit) as ctx:
+            self.spec.collect_data_files(self.root)
+        self.assertIn('THIRD_PARTY_LICENSES.txt', str(ctx.exception))
+        self.assertIn('为空', str(ctx.exception))
 
     def test_unsupported_platform_fails_collect(self):
         _copy_minimal_project(self.root, 'native/bin/fake-key/cubby-kernel')
@@ -275,6 +350,16 @@ class CollectDataFilesPayloadTests(unittest.TestCase):
         self.assertEqual(self.spec.native_image_library_relative_path(), expected_image)
         self.assertEqual(check_build_tree.native_image_library_artifact(), expected_image)
         self.assertEqual(Path(expected_image).parent, Path(expected).parent)
+        expected_agent = platform_module.mesh_agent_relative_path(platform_module.platform_key())
+        self.assertEqual(self.spec.native_mesh_agent_relative_path(), expected_agent)
+        self.assertEqual(check_build_tree.native_mesh_agent_artifact(), expected_agent)
+        expected_netd = platform_module.netd_relative_path(platform_module.platform_key())
+        self.assertEqual(self.spec.native_netd_relative_path(), expected_netd)
+        self.assertEqual(check_build_tree.native_netd_artifact(), expected_netd)
+        self.assertEqual(self.spec.native_wintun_relative_path(),
+                         platform_module.wintun_relative_path(platform_module.platform_key()))
+        self.assertEqual(check_build_tree.native_wintun_artifact(),
+                         platform_module.wintun_relative_path(platform_module.platform_key()))
 
 
 class WindowsVersionInfoTests(unittest.TestCase):
