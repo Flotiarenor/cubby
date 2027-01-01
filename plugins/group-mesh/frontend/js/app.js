@@ -28,8 +28,41 @@
     visible: true,
     disposed: false,
     watchGeneration: 0,
-    historyItems: []
+    historyItems: [],
+    profiles: {},
+    roles: [],
+    roleAssignments: {},
+    rolesSpaceId: '',
+    rolesFetchedSpaceId: '',
+    rolesSupported: true,
+    activeProfilePub: '',
+    profileTagPickerOpen: false,
+    profileDraftAvatarB64: null,
+    profileDraftAvatarMime: null,
+    profileDraftAvatarClear: false,
+    editingRoleId: ''
   };
+
+  var AVATAR_STORAGE_PREFIX = 'gm_avatar_v1:';
+  var AVATAR_CACHE_LIMIT = 64;
+  var AVATAR_MIME_WHITELIST = {
+    'image/png': true,
+    'image/jpeg': true,
+    'image/webp': true,
+    'image/gif': true
+  };
+  var ROLE_COLOR_PRESETS = [
+    '#22d3ee', '#38bdf8', '#818cf8', '#a78bfa', '#f472b6',
+    '#fb7185', '#f97316', '#f59e0b', '#34d399', '#94a3b8'
+  ];
+  var ROLE_ICON_PRESETS = [
+    [0x1F451], [0x2B50], [0x1F525], [0x1F3AE], [0x1F3A8], [0x1F3B5], [0x1F319],
+    [0x1F30A], [0x1F34A], [0x1F6E1, 0xFE0F], [0x1F48E], [0x2728], [0x26A1], [0x1F33F]
+  ].map(function (cps) { return String.fromCodePoint.apply(null, cps); });
+  var DEFAULT_OWNER_ICON = String.fromCodePoint(0x1F451);
+  var DEFAULT_ADMIN_ICON = String.fromCodePoint(0x1F6E1, 0xFE0F);
+  var avatarMemory = {};
+  var avatarInFlight = {};
 
   var chromeClient = null;
 
@@ -119,6 +152,338 @@
       hash = ((hash << 5) - hash + text.charCodeAt(i)) | 0;
     }
     return Math.abs(hash) % 360;
+  }
+
+  function sanitizeHexColor(raw) {
+    var val = String(raw || '').trim();
+    return /^#[0-9a-fA-F]{3,8}$/.test(val) ? val : '';
+  }
+
+  function isSafeAvatarMime(mime) {
+    return Object.prototype.hasOwnProperty.call(AVATAR_MIME_WHITELIST, String(mime || '').toLowerCase());
+  }
+
+  function isSafeAvatarUrl(url) {
+    var val = String(url || '').trim();
+    if (!val || /[\u0000-\u001f\u007f]/.test(val)) { return false; }
+    if (/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(val)) { return true; }
+    if (val.charAt(0) === '/' && val.charAt(1) !== '/') { return true; }
+    return /^https?:\/\//i.test(val);
+  }
+
+  function readAvatarFromStorage(sha) {
+    if (!sha) { return ''; }
+    try {
+      var raw = window.localStorage.getItem(AVATAR_STORAGE_PREFIX + sha);
+      if (!raw) { return ''; }
+      if (isSafeAvatarUrl(raw)) { return raw; }
+    } catch (_e) { /* localStorage 不可用时仅使用内存缓存 */ }
+    return '';
+  }
+
+  function writeAvatarToStorage(sha, dataUrl) {
+    if (!sha || !isSafeAvatarUrl(dataUrl)) { return; }
+    try {
+      var keys = [];
+      for (var i = 0; i < window.localStorage.length; i += 1) {
+        var k = window.localStorage.key(i);
+        if (k && k.indexOf(AVATAR_STORAGE_PREFIX) === 0) {
+          keys.push(k);
+        }
+      }
+      if (keys.length >= AVATAR_CACHE_LIMIT) {
+        window.localStorage.removeItem(keys[0]);
+      }
+      window.localStorage.setItem(AVATAR_STORAGE_PREFIX + sha, dataUrl);
+    } catch (_e) {
+      try {
+        for (var j = window.localStorage.length - 1; j >= 0; j -= 1) {
+          var key = window.localStorage.key(j);
+          if (key && key.indexOf(AVATAR_STORAGE_PREFIX) === 0) {
+            window.localStorage.removeItem(key);
+            break;
+          }
+        }
+        window.localStorage.setItem(AVATAR_STORAGE_PREFIX + sha, dataUrl);
+      } catch (_e2) { /* 忽略配额限制 */ }
+    }
+  }
+
+  function extractAvatarUrl(res) {
+    if (!res || res.success === false) { return ''; }
+    if (res.data_url && isSafeAvatarUrl(res.data_url)) { return String(res.data_url); }
+    if (res.url && isSafeAvatarUrl(res.url)) { return String(res.url); }
+    var b64 = String(res.avatar_b64 || res.data_b64 || '').trim();
+    var mime = String(res.avatar_mime || res.mime || 'image/webp').toLowerCase().trim();
+    if (!b64 || !isSafeAvatarMime(mime)) { return ''; }
+    var candidate = 'data:' + mime + ';base64,' + b64.replace(/\s+/g, '');
+    return isSafeAvatarUrl(candidate) ? candidate : '';
+  }
+
+  function getCachedAvatarUrl(sha) {
+    var key = String(sha || '').trim();
+    if (!key) { return ''; }
+    if (Object.prototype.hasOwnProperty.call(avatarMemory, key)) {
+      return avatarMemory[key];
+    }
+    var stored = readAvatarFromStorage(key);
+    if (stored) {
+      avatarMemory[key] = stored;
+      return stored;
+    }
+    return '';
+  }
+
+  function requestAvatar(sha) {
+    var key = String(sha || '').trim();
+    if (!key || getCachedAvatarUrl(key) || avatarInFlight[key]) { return; }
+    avatarInFlight[key] = true;
+    call('get_avatar', { avatar_sha256: key }).then(function (res) {
+      delete avatarInFlight[key];
+      var url = extractAvatarUrl(res);
+      if (!url) { return; }
+      avatarMemory[key] = url;
+      writeAvatarToStorage(key, url);
+      if (state.status) {
+        renderMemberDrawer(state.status);
+        if (state.activeProfilePub) { renderProfilePopover(state.activeProfilePub); }
+      }
+      if (window.GroupMeshChat && typeof window.GroupMeshChat.rerenderMessages === 'function') {
+        window.GroupMeshChat.rerenderMessages();
+      }
+    }).catch(function () {
+      delete avatarInFlight[key];
+    });
+  }
+
+  function defaultSystemRoles() {
+    return [
+      { id: 'owner', name: '群主', color: '#22d3ee', icon: DEFAULT_OWNER_ICON, is_system: true, sort_order: 0 },
+      { id: 'admin', name: '管理员', color: '#f59e0b', icon: DEFAULT_ADMIN_ICON, is_system: true, sort_order: 10 },
+      { id: 'member', name: '成员', color: '', icon: '', is_system: true, sort_order: 100 }
+    ];
+  }
+
+  function normalizeRoleItem(raw, idx) {
+    if (!raw || typeof raw !== 'object') { return null; }
+    var rid = String(raw.id || raw.role_id || '').trim();
+    if (!rid) { return null; }
+    var isSys = Boolean(raw.is_system || raw.system || rid === 'owner' || rid === 'admin' || rid === 'member');
+    var fallbackName = rid === 'owner' ? '群主' : (rid === 'admin' ? '管理员' : (rid === 'member' ? '成员' : rid));
+    return {
+      id: rid,
+      name: String(raw.name || raw.label || fallbackName).trim() || fallbackName,
+      color: sanitizeHexColor(raw.color || ''),
+      icon: String(raw.icon || '').trim().slice(0, 4),
+      is_system: isSys,
+      sort_order: typeof raw.sort_order === 'number'
+        ? raw.sort_order
+        : (typeof raw.position === 'number' ? raw.position : (isSys ? (rid === 'owner' ? 0 : (rid === 'admin' ? 10 : 100)) : 50 + idx))
+    };
+  }
+
+  function mergeRolesPayload(rawRoles, rawAssignments) {
+    var byId = {};
+    defaultSystemRoles().forEach(function (r) { byId[r.id] = r; });
+    var list = [];
+    if (Array.isArray(rawRoles)) {
+      list = rawRoles;
+    } else if (rawRoles && typeof rawRoles === 'object' && Array.isArray(rawRoles.roles)) {
+      list = rawRoles.roles;
+      if (!rawAssignments && rawRoles.assignments && typeof rawRoles.assignments === 'object') {
+        rawAssignments = rawRoles.assignments;
+      }
+    }
+    var derivedAssignments = {};
+    var hasMemberAccounts = false;
+    list.forEach(function (item, idx) {
+      var norm = normalizeRoleItem(item, idx);
+      if (!norm) { return; }
+      byId[norm.id] = norm;
+      if (!norm.is_system && item && Array.isArray(item.member_accounts)) {
+        hasMemberAccounts = true;
+        item.member_accounts.forEach(function (acct) {
+          var key = String(acct || '').trim();
+          if (!key) { return; }
+          if (!derivedAssignments[key]) { derivedAssignments[key] = []; }
+          if (derivedAssignments[key].indexOf(norm.id) < 0) {
+            derivedAssignments[key].push(norm.id);
+          }
+        });
+      }
+    });
+    var merged = Object.keys(byId).map(function (k) { return byId[k]; });
+    merged.sort(function (a, b) {
+      if (a.sort_order !== b.sort_order) { return a.sort_order - b.sort_order; }
+      return a.name.localeCompare(b.name, 'zh-CN');
+    });
+    state.roles = merged;
+    if (rawAssignments && typeof rawAssignments === 'object') {
+      state.roleAssignments = rawAssignments;
+    } else if (hasMemberAccounts) {
+      state.roleAssignments = derivedAssignments;
+    }
+  }
+
+  function syncProfilesAndRolesFromStatus(st) {
+    if (!st) { return; }
+    var incomingProfiles = (st.profiles && typeof st.profiles === 'object') ? st.profiles : {};
+    state.profiles = incomingProfiles;
+    Object.keys(incomingProfiles).forEach(function (acct) {
+      var p = incomingProfiles[acct];
+      if (p && p.avatar_sha256) {
+        requestAvatar(p.avatar_sha256);
+      }
+    });
+    if (st.account && st.account.account_pub && st.account.avatar_sha256) {
+      requestAvatar(st.account.avatar_sha256);
+    }
+    var sp = st.space;
+    var sid = sp ? String(sp.id || '') : '';
+    if (sid !== state.rolesSpaceId) {
+      state.rolesSpaceId = sid;
+      state.roleAssignments = {};
+      state.roles = defaultSystemRoles();
+      state.rolesSupported = true;
+    }
+    var statusRoles = st.roles || (sp && sp.roles) || null;
+    if (statusRoles) {
+      mergeRolesPayload(statusRoles, st.role_assignments || null);
+    } else if (!state.roles.length) {
+      state.roles = defaultSystemRoles();
+    }
+    // 从 roster 成员对象里提取可能附带的 role_ids / custom_role_ids
+    if (st.roster && Array.isArray(st.roster.members)) {
+      st.roster.members.forEach(function (m) {
+        if (!m || !m.account_pub) { return; }
+        var ids = m.role_ids || m.custom_role_ids || m.roles;
+        if (Array.isArray(ids)) {
+          state.roleAssignments[m.account_pub] = ids.map(String);
+        }
+      });
+    }
+  }
+
+  function loadSpaceRoles(spaceId) {
+    if (!spaceId) { return Promise.resolve(); }
+    return call('list_space_roles', { space_id: spaceId }).then(function (res) {
+      if (state.activeSpaceId !== spaceId) { return; }
+      if (!res || res.success === false) {
+        if (res && res.code === 'unsupported') {
+          state.rolesSupported = false;
+        }
+        return;
+      }
+      state.rolesSupported = true;
+      mergeRolesPayload(res.roles || [], res.assignments || res.member_roles || null);
+      if (state.status) {
+        renderMemberDrawer(state.status);
+        if (state.activeProfilePub) { renderProfilePopover(state.activeProfilePub); }
+      }
+      if (window.GroupMeshChat && typeof window.GroupMeshChat.rerenderMessages === 'function') {
+        window.GroupMeshChat.rerenderMessages();
+      }
+      renderRolesModal();
+    }).catch(function () {
+      /* 后端尚未上线该 API 时优雅降级为默认系统角色 */
+    });
+  }
+
+  function findRoleById(roleId) {
+    for (var i = 0; i < state.roles.length; i += 1) {
+      if (state.roles[i].id === roleId) { return state.roles[i]; }
+    }
+    return null;
+  }
+
+  function findRosterMember(accountPub) {
+    var st = state.status;
+    if (!st || !st.roster || !Array.isArray(st.roster.members)) { return null; }
+    for (var i = 0; i < st.roster.members.length; i += 1) {
+      if (st.roster.members[i] && st.roster.members[i].account_pub === accountPub) {
+        return st.roster.members[i];
+      }
+    }
+    return null;
+  }
+
+  function memberSystemRoleKey(accountPub) {
+    var st = state.status;
+    var policy = (st && st.policy) || {};
+    if (policy.owner_account && accountPub === policy.owner_account) { return 'owner'; }
+    var admins = Array.isArray(policy.admins) ? policy.admins : [];
+    for (var i = 0; i < admins.length; i += 1) {
+      if (admins[i] && admins[i].account_pub === accountPub) { return 'admin'; }
+    }
+    return 'member';
+  }
+
+  function memberCustomRoleIds(accountPub) {
+    var raw = state.roleAssignments[accountPub];
+    if (!Array.isArray(raw)) { return []; }
+    return raw.filter(function (rid) {
+      var r = findRoleById(rid);
+      return Boolean(r && !r.is_system);
+    });
+  }
+
+  function memberDisplayGroupRole(accountPub) {
+    var sysKey = memberSystemRoleKey(accountPub);
+    var customIds = memberCustomRoleIds(accountPub);
+    var assignedCustom = customIds.map(findRoleById).filter(Boolean);
+    assignedCustom.sort(function (a, b) { return a.sort_order - b.sort_order; });
+    if (sysKey === 'owner') {
+      return findRoleById('owner') || { id: 'owner', name: '群主', color: '#22d3ee', icon: DEFAULT_OWNER_ICON, is_system: true, sort_order: 0 };
+    }
+    if (assignedCustom.length) {
+      return assignedCustom[0];
+    }
+    return findRoleById(sysKey) || { id: sysKey, name: sysKey === 'admin' ? '管理员' : '成员', color: '', icon: '', is_system: true, sort_order: sysKey === 'admin' ? 10 : 100 };
+  }
+
+  function getMemberProfileInfo(accountPub) {
+    var acct = String(accountPub || '');
+    var member = findRosterMember(acct);
+    var prof = state.profiles[acct] || {};
+    var isSelf = Boolean(state.status && state.status.account && state.status.account.account_pub === acct);
+    var selfAcct = isSelf ? state.status.account : {};
+    var displayName = String(prof.display_name || selfAcct.display_name || (member && member.name) || selfAcct.name || '成员');
+    var bio = String(prof.bio || selfAcct.bio || '');
+    var avatarSha = String(prof.avatar_sha256 || selfAcct.avatar_sha256 || '');
+    var avatarUrl = avatarSha ? getCachedAvatarUrl(avatarSha) : '';
+    if (avatarSha && !avatarUrl) {
+      requestAvatar(avatarSha);
+    }
+    var groupRole = memberDisplayGroupRole(acct);
+    return {
+      account_pub: acct,
+      display_name: displayName,
+      bio: bio,
+      avatar_sha256: avatarSha,
+      avatar_url: avatarUrl,
+      system_role: memberSystemRoleKey(acct),
+      role_color: groupRole ? sanitizeHexColor(groupRole.color) : '',
+      group_role: groupRole
+    };
+  }
+
+  function canManageRoles() {
+    var st = state.status;
+    if (!st || !st.space || st.space.disbanded) { return false; }
+    var caps = st.capabilities || {};
+    if (typeof caps.can_manage_roles === 'boolean') { return caps.can_manage_roles; }
+    if (typeof caps.can_set_admins === 'boolean' && caps.can_set_admins) { return true; }
+    return st.space.role === 'owner' || st.space.role === 'admin';
+  }
+
+  function avatarCircleHtml(name, seed, sizeClass, avatarUrl, avatarSha) {
+    var hue = avatarHue(seed || name);
+    var safeUrl = isSafeAvatarUrl(avatarUrl) ? avatarUrl : '';
+    var inner = safeUrl
+      ? ('<img class="gm-avatar-img" src="' + escapeHtml(safeUrl) + '" alt=""' +
+          (avatarSha ? (' data-avatar-sha="' + escapeHtml(avatarSha) + '"') : '') + '>')
+      : escapeHtml(avatarInitial(name));
+    return '<span class="' + sizeClass + '" aria-hidden="true" style="--gm-hue:' + hue + '">' + inner + '</span>';
   }
 
   function toast(message) {
@@ -271,10 +636,10 @@
     if (channel) {
       return {
         title: '# ' + formatChannelName(channel.channel_id, channel.name),
-        sub: channel.topic || '成员私密签名频道'
+        sub: channel.topic || '私密频道'
       };
     }
-    return { title: '# 文字频道', sub: '成员私密签名频道' };
+    return { title: '# 文字频道', sub: '私密频道' };
   }
 
   function pushChrome() {
@@ -439,8 +804,8 @@
 
       statusItems.push({
         id: 'account-pq',
-        text: (acct.name || '账号') + ' · ' + (acct.primary ? '主设备' : '从属设备'),
-        subtext: '后量子控制面在线',
+        text: (acct.name || '账号') + ' · ' + (acct.primary ? '主设备' : '关联设备'),
+        subtext: (st && st.node && st.node.running) ? '服务就绪' : '等待服务启动',
         state: (st && st.node && st.node.running) ? 'ok' : 'idle'
       });
     }
@@ -593,7 +958,7 @@
               '<div>' +
                 '<strong>新设备请求绑定到你的账号：' + escapeHtml(req.device_name) + '</strong>' +
                 '<div class="gm-hint-inline gm-mono">设备指纹：' + escapeHtml(shortKey(req.device_key_fp)) +
-                  ' · TLS：' + escapeHtml(shortKey(req.tls_fp)) + '</div>' +
+                  ' · 指纹：' + escapeHtml(shortKey(req.tls_fp)) + '</div>' +
               '</div>' +
               '<div class="gm-actions">' +
                 '<button type="button" class="btn btn-sm btn-primary" data-confirm-pair="' + escapeHtml(req.offer_id) + '">确认绑定并入册</button>' +
@@ -720,16 +1085,16 @@
       body.innerHTML =
         '<div class="gm-hero-intro">' +
           '<h1>欢迎使用团体组网</h1>' +
-          '<p>创建个人后量子账号后，系统会自动为你建立「我的设备」私人空间；你也可以通过配对码绑定已有账号，或从加密恢复包恢复主设备身份。</p>' +
+          '<p>创建个人账号后，系统会自动为你建立「我的设备」私人空间；你也可以通过配对码绑定已有账号，或从加密恢复包恢复主设备身份。</p>' +
         '</div>' +
         '<div class="gm-onboard-grid">' +
           '<section class="gm-card">' +
             '<div class="gm-card-title"><h2>创建新个人账号</h2></div>' +
             '<label class="gm-field"><span>你的昵称</span>' +
-              '<input type="text" id="onboard-account-name" maxlength="60" placeholder="例如：阿泽">' +
+              '<input type="text" id="onboard-account-name" maxlength="60" placeholder="输入你的昵称">' +
             '</label>' +
             '<label class="gm-field"><span>本机设备名称（可选）</span>' +
-              '<input type="text" id="onboard-device-name" maxlength="60" placeholder="例如：书房台式机">' +
+              '<input type="text" id="onboard-device-name" maxlength="60" placeholder="输入本机设备名（可选）">' +
             '</label>' +
             '<div class="gm-actions">' +
               '<button type="button" class="btn btn-primary" id="btn-create-account">创建账号并初始化</button>' +
@@ -741,7 +1106,7 @@
               '<textarea id="onboard-pair-code" rows="2" placeholder="粘贴主设备显示的 cubby-pair: 配对码"></textarea>' +
             '</label>' +
             '<label class="gm-field"><span>本机设备名称（可选）</span>' +
-              '<input type="text" id="onboard-pair-devname" maxlength="60" placeholder="例如：随身笔记本">' +
+              '<input type="text" id="onboard-pair-devname" maxlength="60" placeholder="输入本机设备名（可选）">' +
             '</label>' +
             '<div class="gm-actions">' +
               '<button type="button" class="btn" id="btn-submit-pair-device">请求配对绑定</button>' +
@@ -783,18 +1148,34 @@
 
   function roleBadgeInfo(role, disbanded) {
     if (disbanded) {
-      return { cls: 'gm-badge gm-badge-danger', text: '已解散' };
+      return { cls: 'gm-badge gm-badge-danger', text: '已解散', color: '', icon: '' };
     }
+    var custom = (role === 'owner' || role === 'admin' || role === 'member') ? findRoleById(role) : null;
     if (role === 'owner') {
-      return { cls: 'gm-badge gm-badge-owner', text: '群主' };
+      return {
+        cls: 'gm-badge gm-badge-owner',
+        text: (custom && custom.name) || '群主',
+        color: (custom && custom.color) || '',
+        icon: (custom && custom.icon) || ''
+      };
     }
     if (role === 'admin') {
-      return { cls: 'gm-badge gm-badge-admin', text: '管理员' };
+      return {
+        cls: 'gm-badge gm-badge-admin',
+        text: (custom && custom.name) || '管理员',
+        color: (custom && custom.color) || '',
+        icon: (custom && custom.icon) || ''
+      };
     }
     if (role === 'pending') {
-      return { cls: 'gm-badge gm-badge-warn', text: '待审批' };
+      return { cls: 'gm-badge gm-badge-warn', text: '待审批', color: '', icon: '' };
     }
-    return { cls: 'gm-badge', text: '成员' };
+    return {
+      cls: 'gm-badge',
+      text: (custom && custom.name) || '成员',
+      color: (custom && custom.color) || '',
+      icon: (custom && custom.icon) || ''
+    };
   }
 
   function renderOverviewPanel(st) {
@@ -871,7 +1252,7 @@
         annEl.textContent = sp.announcement;
       } else {
         annEl.className = 'gm-announcement gm-announcement-empty';
-        annEl.textContent = '暂无空间公告。群主或获授权的管理员可在此发布联机房间号、端口说明或团队通知。';
+        annEl.textContent = '暂无公告';
       }
     }
 
@@ -889,8 +1270,7 @@
       if (!services.length) {
         svcBody.innerHTML =
           '<div class="empty-state empty-state--inline">' +
-            '<div class="empty-state-text">当前空间暂无已发布的在线服务</div>' +
-            '<div class="empty-state-hint">成员可将本机开启的游戏联机服、HTTP 页面或 TCP 端口发布到这里，其他人点击即可复制虚拟网直连地址。</div>' +
+            '<div class="empty-state-text">暂无已发布服务</div>' +
           '</div>';
       } else {
         var kindLabels = { game: '游戏联机', http: '网页服务', tcp: 'TCP 服务', other: '其他' };
@@ -920,16 +1300,16 @@
     if (!prot) { return '<span class="gm-badge">未知</span>'; }
     var tier = typeof prot === 'string' ? prot : (prot.tier || prot.mode || '');
     if (tier === 'dpapi') {
-      return '<span class="gm-badge gm-badge-ok">Windows DPAPI 用户级硬件加密</span>';
+      return '<span class="gm-badge gm-badge-ok">系统账户加密保护</span>';
     }
     if (tier === 'passphrase') {
-      return '<span class="gm-badge gm-badge-ok">Argon2id 环境变量口令加密</span>';
+      return '<span class="gm-badge gm-badge-ok">口令加密保护</span>';
     }
     if (tier === 'keyring') {
-      return '<span class="gm-badge gm-badge-ok">系统密钥环 (Keyring) 加密</span>';
+      return '<span class="gm-badge gm-badge-ok">系统密钥环保护</span>';
     }
     if (tier === 'local_file') {
-      return '<span class="gm-badge gm-badge-warn">无头模式本地权限文件 (0600) · 建议配置 CUBBY_SECRET_KEY</span>';
+      return '<span class="gm-badge gm-badge-warn">本地受限权限文件（建议配置环境变量口令）</span>';
     }
     return '<span class="gm-badge">' + escapeHtml(String(tier)) + '</span>';
   }
@@ -957,10 +1337,10 @@
         '<div class="gm-kv">' +
           '<div class="gm-kv-key">账号昵称</div><div class="gm-kv-val">' + escapeHtml(acct.name || '-') + '</div>' +
           '<div class="gm-kv-key">本机角色</div><div class="gm-kv-val">' +
-            (acct.primary ? '<span class="gm-badge gm-badge-owner">主设备 (Primary)</span>' : '<span class="gm-badge">从属设备 (Subordinate)</span>') +
+            (acct.primary ? '<span class="gm-badge gm-badge-owner">主设备</span>' : '<span class="gm-badge">关联设备</span>') +
             ' · ' + escapeHtml(acct.device_name || '-') + '</div>' +
           '<div class="gm-kv-key">本地密钥保护</div><div class="gm-kv-val">' + protectorBadgeHtml(acct.protector) + '</div>' +
-          '<div class="gm-kv-key">控制面握手</div><div class="gm-kv-val"><span class="gm-badge gm-badge-ok">TLS 1.3 X25519MLKEM768 + ML-DSA-65</span></div>' +
+          '<div class="gm-kv-key">连接安全</div><div class="gm-kv-val"><span class="gm-badge gm-badge-ok">端到端加密已开启</span></div>' +
           '<div class="gm-kv-key">监听端点</div><div class="gm-kv-val gm-mono">' + escapeHtml(node.listening || '未监听') + '</div>' +
           '<div class="gm-kv-key">设备标识</div><div class="gm-kv-val gm-mono">' + escapeHtml(acct.device_id || '-') + '</div>' +
         '</div>';
@@ -984,17 +1364,17 @@
       var d = tun.daemon || {};
       var pqBadge = d.available
         ? (d.data_plane_pq
-          ? '<span class="gm-badge gm-badge-ok">WireGuard + 后量子导出 PQ-PSK</span>'
-          : '<span class="gm-badge gm-badge-muted">未建立活跃对端 PSK（待对端连入后注入）</span>')
+          ? '<span class="gm-badge gm-badge-ok">虚拟隧道加密已就绪</span>'
+          : '<span class="gm-badge gm-badge-muted">等待对端连入后自动协商密钥</span>')
         : '<span class="gm-badge gm-badge-muted">守护进程未运行</span>';
       tunBody.innerHTML =
         '<div class="gm-kv">' +
           '<div class="gm-kv-key">服务状态</div><div class="gm-kv-val">' + escapeHtml((tun.service && tun.service.status_text) || '-') + '</div>' +
           '<div class="gm-kv-key">虚拟网卡</div><div class="gm-kv-val gm-mono">' +
             escapeHtml(d.interface_name || 'cubby0') + ' · 已启用空间 ' + escapeHtml(String((tun.local && tun.local.active_spaces) || 0)) + ' 个</div>' +
-          '<div class="gm-kv-key">数据面保护</div><div class="gm-kv-val">' + pqBadge + '</div>' +
+          '<div class="gm-kv-key">隧道保护</div><div class="gm-kv-val">' + pqBadge + '</div>' +
           '<div class="gm-kv-key">节点转发角色</div><div class="gm-kv-val">' +
-            escapeHtml((tun.local && tun.local.tun_role === 'hub') ? '中继节点 (Hub)' : '普通直连节点 (Dynamic)') + '</div>' +
+            escapeHtml((tun.local && tun.local.tun_role === 'hub') ? '中继节点' : '普通直连节点') + '</div>' +
         '</div>';
     }
 
@@ -1104,15 +1484,15 @@
       return;
     }
     box.innerHTML =
-      '<div class="gm-hint">空间名单 DAG 签名提交历史（最近 ' + Math.min(12, state.historyItems.length) + ' 条）：</div>' +
+      '<div class="gm-hint">空间成员变更记录（最近 ' + Math.min(12, state.historyItems.length) + ' 条）：</div>' +
       state.historyItems.slice(0, 12).map(function (h) {
         return (
           '<div class="gm-row-item">' +
             '<div>' +
               '<strong class="gm-mono">v' + escapeHtml(String(h.version)) + '</strong> ' +
               '<span class="gm-mono">' + escapeHtml(String(h.roster_id).slice(0, 12)) + '</span> ' +
-              (h.is_head ? '<span class="gm-badge gm-badge-accent">当前 Head</span> ' : '') +
-              (h.resolution ? '<span class="gm-badge gm-badge-ok">冲突合并节点</span> ' : '') +
+              (h.is_head ? '<span class="gm-badge gm-badge-accent">当前版本</span> ' : '') +
+              (h.resolution ? '<span class="gm-badge gm-badge-ok">冲突合并</span> ' : '') +
               '<span class="gm-hint-inline">网段 ' + escapeHtml(h.subnet) + ' · 策略 v' + escapeHtml(String(h.policy_version)) + '</span>' +
             '</div>' +
             '<span class="gm-hint-inline">' + escapeHtml(formatTime(h.created_at)) + '</span>' +
@@ -1125,6 +1505,7 @@
     var drawer = el('member-drawer');
     var titleEl = el('member-drawer-title');
     var body = el('member-drawer-body');
+    var rolesBtn = el('btn-open-roles-modal');
     if (!drawer || !body) { return; }
 
     var sp = st && st.space;
@@ -1133,6 +1514,9 @@
       return;
     }
     drawer.hidden = false;
+    if (rolesBtn) {
+      rolesBtn.hidden = !canManageRoles();
+    }
     var members = st.roster.members || [];
     var deviceCount = 0;
     members.forEach(function (member) {
@@ -1142,66 +1526,536 @@
       titleEl.textContent = '成员 · ' + members.length + ' 人 / ' + deviceCount + ' 台';
     }
 
-    var policy = st.policy || {};
-    var ownerAcct = policy.owner_account || '';
-    var adminSet = {};
-    (policy.admins || []).forEach(function (a) { adminSet[a.account_pub] = true; });
     var myAcct = (st.account && st.account.account_pub) || '';
-    var myDev = (st.account && st.account.device_key) || '';
-    var canRemove = Boolean(st.capabilities && st.capabilities.can_remove_member);
+    var groupsMap = {};
+    var groupOrder = [];
+    members.forEach(function (m) {
+      if (!m) { return; }
+      var role = memberDisplayGroupRole(m.account_pub || '');
+      var gid = role ? role.id : 'member';
+      if (!groupsMap[gid]) {
+        groupsMap[gid] = { role: role, members: [] };
+        groupOrder.push(gid);
+      }
+      groupsMap[gid].members.push(m);
+    });
+    groupOrder.sort(function (a, b) {
+      var ra = groupsMap[a].role || { sort_order: 100, name: '' };
+      var rb = groupsMap[b].role || { sort_order: 100, name: '' };
+      if (ra.sort_order !== rb.sort_order) { return ra.sort_order - rb.sort_order; }
+      return String(ra.name).localeCompare(String(rb.name), 'zh-CN');
+    });
+
+    var groupsHtml = groupOrder.map(function (gid) {
+      var g = groupsMap[gid];
+      var r = g.role || { name: '成员', color: '', icon: '' };
+      var headerColor = sanitizeHexColor(r.color);
+      var rowsHtml = g.members.map(function (m) {
+        var prof = getMemberProfileInfo(m.account_pub || '');
+        var devs = Array.isArray(m.devices) ? m.devices : [];
+        var devSummary = devs.map(function (d) { return d.device_name || '设备'; }).join(' · ');
+        var subText = prof.bio
+          ? prof.bio.replace(/\s+/g, ' ').trim()
+          : (devSummary || (devs.length + ' 台已登记设备'));
+        var nameStyle = prof.role_color ? (' style="color:' + escapeHtml(prof.role_color) + '"') : '';
+        return (
+          '<button type="button" class="gm-member-row" data-open-profile="' + escapeHtml(m.account_pub || '') + '">' +
+            avatarCircleHtml(prof.display_name, m.account_pub || prof.display_name, 'gm-avatar-md', prof.avatar_url, prof.avatar_sha256) +
+            '<span class="gm-member-row-text">' +
+              '<span class="gm-member-row-name"' + nameStyle + '>' +
+                escapeHtml(prof.display_name) +
+                (m.account_pub === myAcct ? '<span class="gm-self-tag">我</span>' : '') +
+              '</span>' +
+              '<span class="gm-member-row-sub">' + escapeHtml(subText) + '</span>' +
+            '</span>' +
+          '</button>'
+        );
+      }).join('');
+      return (
+        '<section class="gm-member-group">' +
+          '<div class="gm-member-group-head"' + (headerColor ? (' style="color:' + escapeHtml(headerColor) + '"') : '') + '>' +
+            (r.icon ? '<span class="gm-member-group-icon" aria-hidden="true">' + escapeHtml(r.icon) + '</span>' : '') +
+            '<span class="gm-member-group-name">' + escapeHtml(r.name) + '</span>' +
+            '<span class="gm-member-group-count"> - ' + escapeHtml(String(g.members.length)) + '</span>' +
+          '</div>' +
+          '<div class="gm-member-group-list">' + rowsHtml + '</div>' +
+        '</section>'
+      );
+    }).join('');
 
     body.innerHTML =
-      '<div class="gm-drawer-note">成员 / 已登记设备 + 虚拟 IP：仅列出空间名单已登记的设备，不表示设备实时可达或已连接。</div>' +
-      '<div class="gm-member-list">' +
-      members.map(function (m) {
-      var mName = String(m.name || '成员');
-      var mRole = m.account_pub === ownerAcct ? 'owner' : (adminSet[m.account_pub] ? 'admin' : 'member');
-      var bInfo = roleBadgeInfo(mRole, false);
-      var hue = avatarHue(m.account_pub || mName);
-      var allowRemovePerson = canRemove && (
-        sp.role === 'owner'
-          ? (m.account_pub !== ownerAcct || (m.devices || []).length > 1)
-          : (mRole === 'member')
+      '<div class="gm-drawer-note">成员 / 已登记设备 · 虚拟 IP（仅列出名单已登记设备，不表示设备实时可达）</div>' +
+      '<div class="gm-member-list">' + groupsHtml + '</div>';
+  }
+
+  // ── OOPZ 风格成员资料浮卡 ───────────────────────────────────────────────
+
+  function hideProfilePopover() {
+    state.activeProfilePub = '';
+    state.profileTagPickerOpen = false;
+    var pop = el('profile-popover');
+    if (pop) { pop.hidden = true; }
+  }
+
+  function renderProfilePopover(accountPub) {
+    var pop = el('profile-popover');
+    if (!pop || !accountPub || !state.status) { return; }
+    var st = state.status;
+    var member = findRosterMember(accountPub);
+    var prof = getMemberProfileInfo(accountPub);
+    var myAcct = (st.account && st.account.account_pub) || '';
+    var myDev = (st.account && st.account.device_key) || '';
+    var isSelf = Boolean(myAcct && myAcct === accountPub);
+    var hue = avatarHue(accountPub || prof.display_name);
+    var bannerColor = prof.role_color || ('hsl(' + hue + ' 68% 54%)');
+    var sysRoleObj = findRoleById(prof.system_role) || { id: prof.system_role, name: prof.system_role === 'owner' ? '群主' : (prof.system_role === 'admin' ? '管理员' : '成员'), color: '', icon: '' };
+    var customIds = memberCustomRoleIds(accountPub);
+    var customRoles = customIds.map(findRoleById).filter(Boolean);
+    var allCustomRoles = state.roles.filter(function (r) { return !r.is_system; });
+    var allowAssignRoles = canManageRoles();
+    var canRemove = Boolean(st.capabilities && st.capabilities.can_remove_member);
+    var allowRemovePerson = canRemove && st.space && (
+      st.space.role === 'owner'
+        ? (prof.system_role !== 'owner' || (member && (member.devices || []).length > 1))
+        : (prof.system_role === 'member')
+    );
+    var devices = (member && Array.isArray(member.devices)) ? member.devices : [];
+
+    var pills = [];
+    pills.push(
+      '<span class="gm-profile-pill"' +
+        (sanitizeHexColor(sysRoleObj.color)
+          ? (' style="--gm-pill-c:' + escapeHtml(sanitizeHexColor(sysRoleObj.color)) + '"')
+          : '') + '>' +
+        (sysRoleObj.icon ? ('<span>' + escapeHtml(sysRoleObj.icon) + '</span> ') : '') +
+        escapeHtml(sysRoleObj.name) +
+      '</span>'
+    );
+    customRoles.forEach(function (r) {
+      pills.push(
+        '<span class="gm-profile-pill"' +
+          (sanitizeHexColor(r.color)
+            ? (' style="--gm-pill-c:' + escapeHtml(sanitizeHexColor(r.color)) + '"')
+            : '') + '>' +
+          (r.icon ? ('<span>' + escapeHtml(r.icon) + '</span> ') : '') +
+          escapeHtml(r.name) +
+        '</span>'
       );
+    });
+    if (allowAssignRoles) {
+      pills.push(
+        '<button type="button" class="gm-profile-pill gm-profile-pill-add" id="btn-toggle-profile-tags"' +
+          ' title="分配角色标签" aria-label="分配角色标签">+</button>'
+      );
+    }
+
+    var tagPickerHtml = '';
+    if (allowAssignRoles && state.profileTagPickerOpen) {
+      if (allCustomRoles.length) {
+        tagPickerHtml =
+          '<div class="gm-profile-tag-picker">' +
+            allCustomRoles.map(function (r) {
+              var checked = customIds.indexOf(r.id) >= 0;
+              return (
+                '<button type="button" class="gm-profile-tag-opt' + (checked ? ' is-selected' : '') + '"' +
+                  ' data-toggle-member-role="' + escapeHtml(r.id) + '"' +
+                  ' data-member-acct="' + escapeHtml(accountPub) + '">' +
+                  (r.icon ? ('<span>' + escapeHtml(r.icon) + '</span> ') : '') +
+                  '<span>' + escapeHtml(r.name) + '</span>' +
+                  '<span class="gm-profile-tag-check">' + (checked ? (iconHtml('check') || '已选') : '') + '</span>' +
+                '</button>'
+              );
+            }).join('') +
+            '<button type="button" class="gm-profile-tag-manage" id="btn-profile-manage-roles">管理角色与标签…</button>' +
+          '</div>';
+      } else {
+        tagPickerHtml =
+          '<div class="gm-profile-tag-picker">' +
+            '<span class="gm-hint-inline">还没有自定义标签</span>' +
+            '<button type="button" class="gm-profile-tag-manage" id="btn-profile-manage-roles">去创建标签…</button>' +
+          '</div>';
+      }
+    }
+
+    var devicesHtml = devices.map(function (d) {
+      var isSelfDev = d.device_key === myDev;
       return (
-        '<div class="gm-person-group">' +
-          '<div class="gm-person-head">' +
-            '<span class="gm-avatar-sm" aria-hidden="true" style="--gm-hue:' + hue + '">' + escapeHtml(avatarInitial(mName)) + '</span>' +
-            '<span class="gm-person-name">' + escapeHtml(mName) + (m.account_pub === myAcct ? '<span class="gm-self-tag">我</span>' : '') + '</span>' +
-            '<span class="' + bInfo.cls + ' gm-role-chip">' + bInfo.text + '</span>' +
+        '<div class="gm-profile-dev-row">' +
+          '<div class="gm-profile-dev-meta">' +
+            '<span class="gm-profile-dev-name">' + escapeHtml(d.device_name || '设备') + (isSelfDev ? ' · 本机' : '') + '</span>' +
+            (d.vip
+              ? '<button type="button" class="gm-vip-pill gm-vip-pill--ghost" data-copy-text="' + escapeHtml(d.vip) + '" title="点击复制虚拟 IP">' + escapeHtml(d.vip) + '</button>'
+              : '') +
           '</div>' +
-          '<div class="gm-device-list">' +
-          (m.devices || []).map(function (d) {
-            var isSelfDev = d.device_key === myDev;
-            return (
-              '<div class="gm-device-item">' +
-                '<div class="gm-device-meta">' +
-                  '<span class="gm-device-name">' + escapeHtml(d.device_name || '设备') + (isSelfDev ? ' · 本机' : '') + '</span>' +
-                  (d.vip
-                    ? '<button type="button" class="gm-vip-pill gm-vip-pill--ghost" data-copy-text="' + escapeHtml(d.vip) + '" title="点击复制虚拟 IP">' + escapeHtml(d.vip) + '</button>'
-                    : '') +
-                '</div>' +
-                (allowRemovePerson && !isSelfDev
-                  ? '<button type="button" class="btn btn-sm btn-danger gm-device-remove" data-remove-device="' + escapeHtml(d.device_key) + '" aria-label="移除设备">移除</button>'
-                  : '') +
-              '</div>'
-            );
-          }).join('') +
+          (allowRemovePerson && !isSelfDev
+            ? '<button type="button" class="btn btn-sm btn-danger gm-device-remove" data-remove-device="' + escapeHtml(d.device_key) + '">移除</button>'
+            : '') +
+        '</div>'
+      );
+    }).join('');
+
+    pop.innerHTML =
+      '<div class="gm-profile-banner" style="--gm-banner-c:' + escapeHtml(bannerColor) + '">' +
+        '<button type="button" class="gm-profile-close" id="btn-close-profile-popover" aria-label="关闭">×</button>' +
+      '</div>' +
+      '<div class="gm-profile-body">' +
+        '<div class="gm-profile-top-row">' +
+          avatarCircleHtml(prof.display_name, accountPub || prof.display_name, 'gm-avatar-lg', prof.avatar_url, prof.avatar_sha256) +
+          (isSelf
+            ? '<button type="button" class="btn btn-sm" id="btn-open-profile-edit">编辑资料</button>'
+            : '') +
+        '</div>' +
+        '<div class="gm-profile-name-row">' +
+          '<strong class="gm-profile-name"' + (prof.role_color ? (' style="color:' + escapeHtml(prof.role_color) + '"') : '') + '>' +
+            escapeHtml(prof.display_name) +
+          '</strong>' +
+          (isSelf ? '<span class="gm-badge gm-badge-muted">我</span>' : '') +
+        '</div>' +
+        '<button type="button" class="gm-profile-id gm-mono" data-copy-text="' + escapeHtml(accountPub) + '" title="点击复制成员 ID">' +
+          'ID: ' + escapeHtml(shortKey(accountPub)) +
+        '</button>' +
+        '<div class="gm-profile-bio' + (prof.bio ? '' : ' is-empty') + '">' +
+          escapeHtml(prof.bio || (isSelf ? '点击「编辑资料」写一句个人简介吧' : '暂无个人简介')) +
+        '</div>' +
+        '<div class="gm-profile-pills">' + pills.join('') + '</div>' +
+        tagPickerHtml +
+        (devices.length
+          ? '<div class="gm-profile-devices">' +
+              '<div class="gm-profile-section-label">已登记设备 · ' + escapeHtml(String(devices.length)) + ' 台</div>' +
+              devicesHtml +
+            '</div>'
+          : '') +
+      '</div>';
+  }
+
+  function openProfilePopover(accountPub, anchorEl) {
+    var acct = String(accountPub || '').trim();
+    if (!acct) { return; }
+    var pop = el('profile-popover');
+    if (!pop) { return; }
+    if (!pop.hidden && state.activeProfilePub === acct) {
+      hideProfilePopover();
+      return;
+    }
+    state.activeProfilePub = acct;
+    state.profileTagPickerOpen = false;
+    renderProfilePopover(acct);
+    pop.hidden = false;
+    if (anchorEl && typeof anchorEl.getBoundingClientRect === 'function') {
+      var rect = anchorEl.getBoundingClientRect();
+      var pw = pop.offsetWidth || 308;
+      var ph = pop.offsetHeight || 320;
+      var left = rect.left - pw - 10;
+      if (left < 12) {
+        left = Math.min(window.innerWidth - pw - 12, rect.right + 10);
+      }
+      if (left < 12) {
+        left = Math.max(12, Math.round((window.innerWidth - pw) / 2));
+      }
+      var top = rect.top;
+      if (top + ph > window.innerHeight - 12) {
+        top = Math.max(12, window.innerHeight - ph - 12);
+      }
+      pop.style.left = Math.round(left) + 'px';
+      pop.style.top = Math.round(top) + 'px';
+    }
+  }
+
+  // ── 编辑个人资料弹窗 & 前端 128×128 居中裁切压缩 ────────────────────────
+
+  function renderProfileEditPreview(name, seed, dataUrl, sha) {
+    var box = el('profile-edit-avatar-preview');
+    if (!box) { return; }
+    box.innerHTML = avatarCircleHtml(name, seed, 'gm-avatar-xl', dataUrl, sha);
+  }
+
+  function openProfileEditModal() {
+    var st = state.status;
+    if (!st || !st.account) { return; }
+    hideProfilePopover();
+    var myAcct = st.account.account_pub || '';
+    var prof = getMemberProfileInfo(myAcct);
+    state.profileDraftAvatarB64 = null;
+    state.profileDraftAvatarMime = null;
+    state.profileDraftAvatarClear = false;
+    if (el('profile-display-name')) { el('profile-display-name').value = prof.display_name || ''; }
+    if (el('profile-bio-input')) { el('profile-bio-input').value = prof.bio || ''; }
+    if (el('profile-bio-counter')) {
+      el('profile-bio-counter').textContent = Array.from(prof.bio || '').length + ' / 200';
+    }
+    if (el('profile-avatar-hint')) {
+      el('profile-avatar-hint').textContent = '自动居中裁切并压缩为 128×128 小图';
+    }
+    if (el('btn-clear-avatar')) {
+      el('btn-clear-avatar').hidden = !prof.avatar_url;
+    }
+    if (el('profile-modal-note')) {
+      el('profile-modal-note').hidden = true;
+      el('profile-modal-note').textContent = '';
+    }
+    renderProfileEditPreview(prof.display_name, myAcct, prof.avatar_url, prof.avatar_sha256);
+    openModal('profile-modal');
+  }
+
+  function compressAvatarFile(file) {
+    return new Promise(function (resolve, reject) {
+      if (!file || !file.type || !/^image\/(png|jpeg|webp|gif)$/i.test(file.type)) {
+        reject(new Error('仅支持 PNG、JPEG、WebP 或 GIF 图片'));
+        return;
+      }
+      var objUrl = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () {
+        try {
+          var size = 128;
+          var canvas = document.createElement('canvas');
+          canvas.width = size;
+          canvas.height = size;
+          var ctx = canvas.getContext('2d');
+          var sw = img.naturalWidth || img.width;
+          var sh = img.naturalHeight || img.height;
+          var side = Math.min(sw, sh);
+          var sx = Math.max(0, (sw - side) / 2);
+          var sy = Math.max(0, (sh - side) / 2);
+          ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+          var dataUrl = canvas.toDataURL('image/webp', 0.84);
+          var mime = 'image/webp';
+          if (dataUrl.indexOf('data:image/webp;base64,') !== 0) {
+            dataUrl = canvas.toDataURL('image/jpeg', 0.84);
+            mime = 'image/jpeg';
+          }
+          var comma = dataUrl.indexOf(',');
+          var b64 = comma >= 0 ? dataUrl.slice(comma + 1) : '';
+          var approxBytes = Math.floor(b64.length * 0.75);
+          URL.revokeObjectURL(objUrl);
+          resolve({ dataUrl: dataUrl, b64: b64, mime: mime, bytes: approxBytes });
+        } catch (err) {
+          URL.revokeObjectURL(objUrl);
+          reject(err);
+        }
+      };
+      img.onerror = function () {
+        URL.revokeObjectURL(objUrl);
+        reject(new Error('无法读取该图片文件'));
+      };
+      img.src = objUrl;
+    });
+  }
+
+  function saveProfileFromModal() {
+    var displayName = (el('profile-display-name') && el('profile-display-name').value || '').trim();
+    var bio = (el('profile-bio-input') && el('profile-bio-input').value || '').trim();
+    if (!displayName) {
+      showError('显示昵称不能为空');
+      return;
+    }
+    if (Array.from(bio).length > 200) {
+      showError('个人简介最多 200 字');
+      return;
+    }
+    var payload = { display_name: displayName, bio: bio };
+    if (state.profileDraftAvatarClear) {
+      payload.avatar_b64 = '';
+      payload.avatar_mime = '';
+    } else if (state.profileDraftAvatarB64) {
+      payload.avatar_b64 = state.profileDraftAvatarB64;
+      payload.avatar_mime = state.profileDraftAvatarMime || 'image/webp';
+    }
+    call('update_profile', payload).then(function (res) {
+      if (!res || res.success === false) {
+        var note = el('profile-modal-note');
+        if (res && res.code === 'unsupported' && note) {
+          note.textContent = '当前版本后端尚未启用个人资料保存接口。';
+          note.hidden = false;
+          return;
+        }
+        showError((res && res.error) || '保存个人资料失败');
+        return;
+      }
+      if (state.profileDraftAvatarB64 && res.avatar_sha256) {
+        var url = 'data:' + (state.profileDraftAvatarMime || 'image/webp') + ';base64,' + state.profileDraftAvatarB64;
+        avatarMemory[res.avatar_sha256] = url;
+        writeAvatarToStorage(res.avatar_sha256, url);
+      }
+      closeModal('profile-modal');
+      toast('已保存个人资料');
+      refresh();
+    }).catch(function (err) {
+      showError(String(err && err.message ? err.message : err));
+    });
+  }
+
+  // ── 角色与标签管理弹窗 ──────────────────────────────────────────────────
+
+  function renderRolesSwatches() {
+    var iconBox = el('role-icon-swatches');
+    if (iconBox) {
+      iconBox.innerHTML = ROLE_ICON_PRESETS.map(function (em) {
+        return '<button type="button" class="gm-emoji-chip" data-pick-role-icon="' + escapeHtml(em) + '">' + escapeHtml(em) + '</button>';
+      }).join('');
+    }
+    var colorBox = el('role-color-swatches');
+    if (colorBox) {
+      colorBox.innerHTML = ROLE_COLOR_PRESETS.map(function (c) {
+        return '<button type="button" class="gm-color-swatch" data-pick-role-color="' + escapeHtml(c) +
+          '" style="background:' + escapeHtml(c) + '" aria-label="选择颜色 ' + escapeHtml(c) + '"></button>';
+      }).join('');
+    }
+  }
+
+  function resetRoleEditor() {
+    state.editingRoleId = '';
+    if (el('role-editor-title')) { el('role-editor-title').textContent = '新建自定义标签'; }
+    if (el('role-edit-name')) { el('role-edit-name').value = ''; }
+    if (el('role-edit-icon')) { el('role-edit-icon').value = ''; }
+    if (el('role-edit-color')) { el('role-edit-color').value = '#22d3ee'; }
+    if (el('btn-role-save')) { el('btn-role-save').textContent = '添加标签'; }
+    if (el('btn-role-reset')) { el('btn-role-reset').hidden = true; }
+  }
+
+  function startEditRole(roleId) {
+    var r = findRoleById(roleId);
+    if (!r) { return; }
+    state.editingRoleId = r.id;
+    if (el('role-editor-title')) {
+      el('role-editor-title').textContent = r.is_system ? ('编辑系统角色：' + r.name) : ('编辑标签：' + r.name);
+    }
+    if (el('role-edit-name')) { el('role-edit-name').value = r.name || ''; }
+    if (el('role-edit-icon')) { el('role-edit-icon').value = r.icon || ''; }
+    if (el('role-edit-color')) { el('role-edit-color').value = sanitizeHexColor(r.color) || '#22d3ee'; }
+    if (el('btn-role-save')) { el('btn-role-save').textContent = '保存修改'; }
+    if (el('btn-role-reset')) { el('btn-role-reset').hidden = false; }
+  }
+
+  function renderRolesModal() {
+    var listEl = el('roles-list');
+    if (!listEl) { return; }
+    if (!state.roles.length) {
+      state.roles = defaultSystemRoles();
+    }
+    listEl.innerHTML = state.roles.map(function (r) {
+      var safeC = sanitizeHexColor(r.color);
+      return (
+        '<div class="gm-role-item">' +
+          '<div class="gm-role-item-main">' +
+            '<span class="gm-profile-pill"' + (safeC ? (' style="--gm-pill-c:' + escapeHtml(safeC) + '"') : '') + '>' +
+              (r.icon ? ('<span>' + escapeHtml(r.icon) + '</span> ') : '') +
+              escapeHtml(r.name) +
+            '</span>' +
+            (r.is_system ? '<span class="gm-hint-inline">系统角色</span>' : '<span class="gm-hint-inline">自定义标签</span>') +
+          '</div>' +
+          '<div class="gm-actions">' +
+            '<button type="button" class="btn btn-sm" data-edit-role="' + escapeHtml(r.id) + '">编辑</button>' +
+            (!r.is_system
+              ? '<button type="button" class="btn btn-sm btn-danger" data-delete-role="' + escapeHtml(r.id) + '">删除</button>'
+              : '') +
           '</div>' +
         '</div>'
       );
-    }).join('') + '</div>';
+    }).join('');
+  }
+
+  function openRolesModal() {
+    if (!state.activeSpaceId) { return; }
+    hideProfilePopover();
+    renderRolesSwatches();
+    resetRoleEditor();
+    renderRolesModal();
+    openModal('roles-modal');
+    loadSpaceRoles(state.activeSpaceId);
+  }
+
+  function saveRoleFromEditor() {
+    if (!state.activeSpaceId) { return; }
+    var name = (el('role-edit-name') && el('role-edit-name').value || '').trim();
+    var icon = (el('role-edit-icon') && el('role-edit-icon').value || '').trim().slice(0, 4);
+    var color = sanitizeHexColor((el('role-edit-color') && el('role-edit-color').value) || '');
+    if (!name) {
+      showError('角色或标签名称不能为空');
+      return;
+    }
+    var payload = {
+      space_id: state.activeSpaceId,
+      name: name,
+      color: color,
+      icon: icon
+    };
+    if (state.editingRoleId) {
+      payload.role_id = state.editingRoleId;
+    }
+    call('upsert_space_role', payload).then(function (res) {
+      if (!res || res.success === false) {
+        if (res && res.code === 'unsupported') {
+          toast('当前版本后端暂不支持保存自定义角色');
+          return;
+        }
+        showError((res && res.error) || '保存角色失败');
+        return;
+      }
+      if (Array.isArray(res.roles)) {
+        mergeRolesPayload(res.roles, null);
+      }
+      resetRoleEditor();
+      toast('已保存角色设置');
+      loadSpaceRoles(state.activeSpaceId);
+      refresh();
+    }).catch(function (err) {
+      showError(String(err && err.message ? err.message : err));
+    });
+  }
+
+  function toggleMemberRole(accountPub, roleId) {
+    if (!state.activeSpaceId || !accountPub || !roleId) { return; }
+    var current = memberCustomRoleIds(accountPub).slice();
+    var idx = current.indexOf(roleId);
+    if (idx >= 0) {
+      current.splice(idx, 1);
+    } else {
+      current.push(roleId);
+    }
+    state.roleAssignments[accountPub] = current;
+    renderProfilePopover(accountPub);
+    renderMemberDrawer(state.status);
+    call('set_member_roles', {
+      space_id: state.activeSpaceId,
+      account_pub: accountPub,
+      role_ids: current
+    }).then(function (res) {
+      if (!res || res.success === false) {
+        if (res && res.code === 'unsupported') {
+          toast('当前版本后端暂不支持分配自定义标签');
+        } else {
+          showError((res && res.error) || '更新成员标签失败');
+        }
+        loadSpaceRoles(state.activeSpaceId);
+        return;
+      }
+      if (Array.isArray(res.roles)) {
+        mergeRolesPayload(res.roles, null);
+        renderMemberDrawer(state.status);
+        if (state.activeProfilePub) { renderProfilePopover(state.activeProfilePub); }
+      }
+      toast('已更新成员标签');
+      if (window.GroupMeshChat && typeof window.GroupMeshChat.rerenderMessages === 'function') {
+        window.GroupMeshChat.rerenderMessages();
+      }
+    }).catch(function () {
+      toast('当前版本后端暂不支持分配自定义标签');
+      loadSpaceRoles(state.activeSpaceId);
+    });
   }
 
   function renderAll() {
     var st = state.status;
     if (!st) { return; }
+    syncProfilesAndRolesFromStatus(st);
     renderBanners(st);
     var inOnboarding = renderOnboarding(st);
     if (!inOnboarding && st.space) {
       renderOverviewPanel(st);
       renderDiagnosticsPanel(st);
       renderMemberDrawer(st);
+      if (state.activeProfilePub) { renderProfilePopover(state.activeProfilePub); }
       if (window.GroupMeshFiles) {
         window.GroupMeshFiles.setSpaceContext(st.space.id, st.local_shares || []);
       }
@@ -1212,6 +2066,7 @@
         window.GroupMeshLan.setStatus(st);
       }
     } else {
+      hideProfilePopover();
       renderMemberDrawer(null);
       if (window.GroupMeshChat) {
         window.GroupMeshChat.setSpaceContext('');
@@ -1241,6 +2096,10 @@
         state.epoch = res.epoch;
       }
       renderAll();
+      if (state.activeSpaceId && state.activeSpaceId !== state.rolesFetchedSpaceId && state.rolesSupported) {
+        state.rolesFetchedSpaceId = state.activeSpaceId;
+        loadSpaceRoles(state.activeSpaceId);
+      }
       if (state.panel === 'diagnostics' && state.activeSpaceId) {
         loadSpaceHistory(state.activeSpaceId);
       }
@@ -1447,10 +2306,91 @@
     if (closeMembers) {
       closeMembers.addEventListener('click', function () {
         state.membersOpen = false;
+        hideProfilePopover();
         renderMemberDrawer(state.status);
         pushChrome();
       });
     }
+    var openRolesBtn = el('btn-open-roles-modal');
+    if (openRolesBtn) {
+      openRolesBtn.addEventListener('click', openRolesModal);
+    }
+
+    // 个人资料编辑表单
+    var pickAvatarBtn = el('btn-pick-avatar');
+    var avatarFileInput = el('profile-avatar-file');
+    if (pickAvatarBtn && avatarFileInput) {
+      pickAvatarBtn.addEventListener('click', function () { avatarFileInput.click(); });
+      avatarFileInput.addEventListener('change', function () {
+        var file = avatarFileInput.files && avatarFileInput.files[0];
+        avatarFileInput.value = '';
+        if (!file) { return; }
+        compressAvatarFile(file).then(function (result) {
+          state.profileDraftAvatarB64 = result.b64;
+          state.profileDraftAvatarMime = result.mime;
+          state.profileDraftAvatarClear = false;
+          var nameVal = (el('profile-display-name') && el('profile-display-name').value) || '我';
+          renderProfileEditPreview(nameVal, 'draft', result.dataUrl, '');
+          if (el('profile-avatar-hint')) {
+            el('profile-avatar-hint').textContent = '已裁切压缩为 128×128（' + formatSize(result.bytes) + '）';
+          }
+          if (el('btn-clear-avatar')) { el('btn-clear-avatar').hidden = false; }
+        }).catch(function (err) {
+          showError(String(err && err.message ? err.message : err));
+        });
+      });
+    }
+    var clearAvatarBtn = el('btn-clear-avatar');
+    if (clearAvatarBtn) {
+      clearAvatarBtn.addEventListener('click', function () {
+        state.profileDraftAvatarB64 = null;
+        state.profileDraftAvatarMime = null;
+        state.profileDraftAvatarClear = true;
+        var nameVal = (el('profile-display-name') && el('profile-display-name').value) || '我';
+        var myAcct = (state.status && state.status.account && state.status.account.account_pub) || 'me';
+        renderProfileEditPreview(nameVal, myAcct, '', '');
+        clearAvatarBtn.hidden = true;
+        if (el('profile-avatar-hint')) {
+          el('profile-avatar-hint').textContent = '将还原为默认首字母头像';
+        }
+      });
+    }
+    var bioInput = el('profile-bio-input');
+    if (bioInput) {
+      bioInput.addEventListener('input', function () {
+        if (el('profile-bio-counter')) {
+          el('profile-bio-counter').textContent = Array.from(bioInput.value || '').length + ' / 200';
+        }
+      });
+    }
+    var saveProfileBtn = el('btn-save-profile');
+    if (saveProfileBtn) {
+      saveProfileBtn.addEventListener('click', saveProfileFromModal);
+    }
+
+    // 角色与标签编辑器事件
+    var saveRoleBtn = el('btn-role-save');
+    if (saveRoleBtn) {
+      saveRoleBtn.addEventListener('click', saveRoleFromEditor);
+    }
+    var resetRoleBtn = el('btn-role-reset');
+    if (resetRoleBtn) {
+      resetRoleBtn.addEventListener('click', resetRoleEditor);
+    }
+
+    document.addEventListener('click', function (ev) {
+      var pop = el('profile-popover');
+      if (!pop || pop.hidden) { return; }
+      if (ev.target && typeof ev.target.closest === 'function') {
+        if (ev.target.closest('#profile-popover') || ev.target.closest('[data-open-profile]')) {
+          return;
+        }
+      }
+      hideProfilePopover();
+    });
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape') { hideProfilePopover(); }
+    });
 
     // 同步对话框自身关闭（Esc / 点击 iframe 内遮罩）回壳遮罩状态
     document.addEventListener('modal:close', function () {
@@ -1661,7 +2601,86 @@
 
     var copyBtn = target.closest('[data-copy-text]');
     if (copyBtn) {
-      copyText(copyBtn.getAttribute('data-copy-text'), '已复制地址');
+      copyText(copyBtn.getAttribute('data-copy-text'), '已复制');
+      return;
+    }
+
+    var profileTrigger = target.closest('[data-open-profile]');
+    if (profileTrigger) {
+      ev.stopPropagation();
+      openProfilePopover(profileTrigger.getAttribute('data-open-profile') || '', profileTrigger);
+      return;
+    }
+
+    if (target.closest('#btn-close-profile-popover')) {
+      hideProfilePopover();
+      return;
+    }
+
+    if (target.closest('#btn-open-profile-edit')) {
+      openProfileEditModal();
+      return;
+    }
+
+    if (target.closest('#btn-toggle-profile-tags')) {
+      state.profileTagPickerOpen = !state.profileTagPickerOpen;
+      if (state.activeProfilePub) { renderProfilePopover(state.activeProfilePub); }
+      return;
+    }
+
+    if (target.closest('#btn-profile-manage-roles')) {
+      openRolesModal();
+      return;
+    }
+
+    var toggleRoleBtn = target.closest('[data-toggle-member-role]');
+    if (toggleRoleBtn) {
+      toggleMemberRole(
+        toggleRoleBtn.getAttribute('data-member-acct') || '',
+        toggleRoleBtn.getAttribute('data-toggle-member-role') || ''
+      );
+      return;
+    }
+
+    var editRoleBtn = target.closest('[data-edit-role]');
+    if (editRoleBtn) {
+      startEditRole(editRoleBtn.getAttribute('data-edit-role') || '');
+      return;
+    }
+
+    var deleteRoleBtn = target.closest('[data-delete-role]');
+    if (deleteRoleBtn && state.activeSpaceId) {
+      var delId = deleteRoleBtn.getAttribute('data-delete-role') || '';
+      var targetRole = findRoleById(delId);
+      confirmAction('确定删除自定义标签「' + ((targetRole && targetRole.name) || delId) + '」？', true).then(function (ok) {
+        if (!ok) { return; }
+        call('delete_space_role', { space_id: state.activeSpaceId, role_id: delId }).then(function (res) {
+          if (!res || res.success === false) {
+            if (res && res.code === 'unsupported') {
+              toast('当前版本后端暂不支持删除自定义标签');
+              return;
+            }
+            showError((res && res.error) || '删除标签失败');
+            return;
+          }
+          if (state.editingRoleId === delId) { resetRoleEditor(); }
+          toast('已删除自定义标签');
+          loadSpaceRoles(state.activeSpaceId);
+          refresh();
+        }).catch(function (err) { showError(String(err)); });
+      });
+      return;
+    }
+
+    var iconPickBtn = target.closest('[data-pick-role-icon]');
+    if (iconPickBtn && el('role-edit-icon')) {
+      el('role-edit-icon').value = iconPickBtn.getAttribute('data-pick-role-icon') || '';
+      return;
+    }
+
+    var colorPickBtn = target.closest('[data-pick-role-color]');
+    if (colorPickBtn && el('role-edit-color')) {
+      el('role-edit-color').value = colorPickBtn.getAttribute('data-pick-role-color') || '#22d3ee';
       return;
     }
 
@@ -2105,11 +3124,17 @@
         iconHtml: iconHtml,
         formatSize: formatSize,
         formatTime: formatTime,
+        copyText: copyText,
         confirmAction: confirmAction,
         openModal: openModal,
         closeModal: closeModal,
         refresh: refresh,
         getStatus: function () { return state.status; },
+        getMemberProfile: getMemberProfileInfo,
+        getMemberRoleColor: function (acct) {
+          var r = memberDisplayGroupRole(acct);
+          return r ? sanitizeHexColor(r.color) : '';
+        },
         getBaseHeadId: baseHeadId,
         isChatActive: function () {
           return Boolean(state.visible && state.panel === 'chat' && state.status && state.status.space);

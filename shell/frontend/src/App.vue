@@ -58,13 +58,22 @@ function toggleNavCollapsed(): void {
   setShellNavCollapsed(navCollapsed.value)
 }
 
+function syncDesktopWindowState(): void {
+  void bridge.call('system_get_window_state').then((res: any) => {
+    if (res && res.desktop === false) {
+      isDesktopWindow.value = false
+      return
+    }
+    if (res && res.desktop === true) {
+      isDesktopWindow.value = true
+    }
+    if (res && typeof res.maximized === 'boolean') isMaximized.value = res.maximized
+  }).catch(() => {})
+}
+
 function onPywebviewReady(): void {
   isDesktopWindow.value = Boolean((window as any).pywebview)
-  if (isDesktopWindow.value) {
-    void bridge.call('system_get_window_state').then((res: any) => {
-      if (res && typeof res.maximized === 'boolean') isMaximized.value = res.maximized
-    }).catch(() => {})
-  }
+  if (isDesktopWindow.value) syncDesktopWindowState()
 }
 
 function onWindowStateEvent(e: Event): void {
@@ -713,11 +722,7 @@ onMounted(async () => {
   window.addEventListener('pagehide', onPageHide)
   window.addEventListener('pywebviewready', onPywebviewReady)
   window.addEventListener('cubby:window-state', onWindowStateEvent)
-  if (isDesktopWindow.value) {
-    void bridge.call('system_get_window_state').then((res: any) => {
-      if (res && typeof res.maximized === 'boolean') isMaximized.value = res.maximized
-    }).catch(() => {})
-  }
+  if (isDesktopWindow.value) syncDesktopWindowState()
   // 壳页面自己拖分隔条时（导航栏），splitter.js 走这个回调而不是 postMessage
   ;(window as any).__obxVarCommit = commitAppearanceVar
 })

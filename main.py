@@ -982,6 +982,7 @@ def _run_desktop_window(config, manager, api, host, port):
         js_api=api,
         width=1400,
         height=900,
+        min_size=(960, 620),
         text_select=True,
         frameless=not is_win,
         easy_drag=False,

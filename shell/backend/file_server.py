@@ -52,13 +52,31 @@ from shell.backend.protected_paths import normalize as normalize_path
 from shell.backend.shell_info import ShellInfo, background_library_dir
 from shell.backend.shell_prefs import ShellPrefs
 from shell.backend.window_state import (
+    close_window as window_close,
+)
+from shell.backend.window_state import (
     get_state as window_get_fullscreen,
+)
+from shell.backend.window_state import (
+    get_window_state as window_get_state,
+)
+from shell.backend.window_state import (
+    minimize_window as window_minimize,
 )
 from shell.backend.window_state import (
     set_fullscreen as window_set_fullscreen,
 )
 from shell.backend.window_state import (
+    start_window_drag as window_start_drag,
+)
+from shell.backend.window_state import (
+    start_window_resize as window_start_resize,
+)
+from shell.backend.window_state import (
     toggle_fullscreen as window_toggle_fullscreen,
+)
+from shell.backend.window_state import (
+    toggle_maximize_window as window_toggle_maximize,
 )
 
 log = logging.getLogger(__name__)
@@ -864,6 +882,12 @@ def create_app(config: dict, plugin_manager: PluginManager) -> Flask:
             'system_toggle_fullscreen': window_toggle_fullscreen,
             'system_set_window_fullscreen': window_set_fullscreen,
             'system_get_window_fullscreen': window_get_fullscreen,
+            'system_get_window_state': window_get_state,
+            'system_minimize_window': window_minimize,
+            'system_toggle_maximize_window': window_toggle_maximize,
+            'system_close_window': window_close,
+            'system_start_window_drag': window_start_drag,
+            'system_start_window_resize': window_start_resize,
             # 插件设置弹窗里 type:"directory" 字段的浏览入口（shell/folder-picker.js）：
             # 浏览本机绝对路径，走共享基建（与 image-viewer 的 browse_dir 同一套实现；
             # 空路径/哨兵 = 盘符层）。管理员专属，判据见 `_ADMIN_ONLY_API`。

@@ -927,48 +927,6 @@ html[data-shell-glass="on"] .plugin-page--has-rail .plugin-status--rich {
   outline-offset: 2px;
 }
 
-@media (max-width: 480px) {
-  .plugin-page--has-rail {
-    flex-direction: column;
-  }
-  .plugin-rail {
-    width: 100%;
-    height: 52px;
-    flex-direction: row;
-    padding: 0 10px;
-    border-right: 0;
-    border-bottom: 1px solid var(--border);
-  }
-  .plugin-rail-list {
-    flex-direction: row;
-    width: auto;
-    height: 100%;
-    overflow-x: auto;
-    overflow-y: hidden;
-    padding: 0 2px;
-  }
-  .plugin-rail-item {
-    width: 42px;
-    height: 52px;
-  }
-  .plugin-rail-pill {
-    left: 50%;
-    top: auto;
-    bottom: 0;
-    width: 0;
-    height: 3px;
-    border-radius: 3px 3px 0 0;
-    transform: translateX(-50%);
-    transition: width var(--transition-fast, 0.15s ease);
-  }
-  .plugin-rail-item:hover .plugin-rail-pill { width: 14px; height: 3px; }
-  .plugin-rail-item.active .plugin-rail-pill { width: 24px; height: 3px; }
-  .plugin-rail-divider {
-    width: 1px;
-    height: 24px;
-  }
-}
-
 .plugin-page .obx-splitter:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;

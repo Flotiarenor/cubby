@@ -26,9 +26,20 @@
   var MAX_BODY_CHARS = 4000;
   var MAX_BODY_BYTES = 16384;
   var DEFAULT_CHUNK_SIZE = 262144;
+  var GROUP_WINDOW_SECONDS = 300;
+  var QUICK_REACTIONS = [
+    [0x1F44D], [0x2764, 0xFE0F], [0x1F602], [0x1F525], [0x1F440]
+  ].map(function (cps) { return String.fromCodePoint.apply(null, cps); });
+  var EMOJI_PALETTE = [
+    [0x1F44D], [0x2764, 0xFE0F], [0x1F602], [0x1F525], [0x1F440], [0x1F389],
+    [0x1F44F], [0x1F62E], [0x1F622], [0x1F914], [0x1F4AF], [0x2705],
+    [0x2728], [0x1F64F], [0x1F923], [0x1F973], [0x1F60E], [0x1F91D],
+    [0x1F64C], [0x1F480], [0x1FAE1], [0x1F3AE], [0x26A1], [0x1F319]
+  ].map(function (cps) { return String.fromCodePoint.apply(null, cps); });
 
   var deps = null;
   var bound = false;
+  var emojiPopoverMsgId = '';
   var state = {
     spaceId: '',
     channels: [],
@@ -86,11 +97,126 @@
     var value = raw.trim();
     if (!value) { return ''; }
     if (/[\u0000-\u001f\u007f]/.test(value)) { return ''; }
+    if (/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(value)) {
+      return value;
+    }
     if (value.charAt(0) === '/') {
       return value.charAt(1) === '/' ? '' : value;
     }
     if (/^https?:\/\//i.test(value)) { return value; }
     return '';
+  }
+
+  function sanitizeColor(raw) {
+    var val = String(raw || '').trim();
+    return /^#[0-9a-fA-F]{3,8}$/.test(val) ? val : '';
+  }
+
+  function formatDateDivider(unixSec) {
+    if (!unixSec) { return ''; }
+    var d = new Date(Number(unixSec) * 1000);
+    if (isNaN(d.getTime())) { return ''; }
+    return d.getFullYear() + '年' + (d.getMonth() + 1) + '月' + d.getDate() + '日';
+  }
+
+  function formatClockTime(unixSec) {
+    if (!unixSec) { return ''; }
+    var d = new Date(Number(unixSec) * 1000);
+    if (isNaN(d.getTime())) { return ''; }
+    return pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+
+  function dayKey(unixSec) {
+    if (!unixSec) { return ''; }
+    var d = new Date(Number(unixSec) * 1000);
+    if (isNaN(d.getTime())) { return ''; }
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+  }
+
+  function normalizeReactions(raw, myAccount) {
+    var out = [];
+    if (!raw) { return out; }
+    if (Array.isArray(raw)) {
+      raw.forEach(function (item) {
+        if (!item || typeof item !== 'object') { return; }
+        var emoji = String(item.emoji || '').trim();
+        var count = Number(item.count || 0);
+        if (!emoji || count <= 0) { return; }
+        var me = Boolean(item.reacted_by_me);
+        if (!me && myAccount && Array.isArray(item.accounts)) {
+          me = item.accounts.indexOf(myAccount) >= 0;
+        }
+        out.push({ emoji: emoji, count: count, reacted_by_me: me });
+      });
+      return out;
+    }
+    if (typeof raw === 'object') {
+      Object.keys(raw).forEach(function (emoji) {
+        var entry = raw[emoji];
+        if (!emoji) { return; }
+        if (Array.isArray(entry)) {
+          if (!entry.length) { return; }
+          out.push({
+            emoji: emoji,
+            count: entry.length,
+            reacted_by_me: Boolean(myAccount && entry.indexOf(myAccount) >= 0)
+          });
+        } else if (entry && typeof entry === 'object') {
+          var count = Number(entry.count || 0);
+          if (count <= 0) { return; }
+          out.push({
+            emoji: emoji,
+            count: count,
+            reacted_by_me: Boolean(entry.reacted_by_me)
+          });
+        } else if (typeof entry === 'number' && entry > 0) {
+          out.push({ emoji: emoji, count: entry, reacted_by_me: false });
+        }
+      });
+    }
+    return out;
+  }
+
+  function renderReactionsBar(msgId, reactions) {
+    if (!reactions || !reactions.length) { return ''; }
+    var pills = reactions.map(function (r) {
+      var cls = 'gm-reaction-pill' + (r.reacted_by_me ? ' is-active' : '');
+      return '<button type="button" class="' + cls + '"' +
+        ' data-chat-react="' + escapeHtml(r.emoji) + '"' +
+        ' data-chat-react-msg="' + escapeHtml(msgId) + '"' +
+        ' aria-pressed="' + (r.reacted_by_me ? 'true' : 'false') + '">' +
+        '<span class="gm-reaction-emoji">' + escapeHtml(r.emoji) + '</span>' +
+        '<span class="gm-reaction-count">' + escapeHtml(String(r.count)) + '</span>' +
+      '</button>';
+    }).join('');
+    return '<div class="gm-chat-reactions">' + pills +
+      '<button type="button" class="gm-reaction-pill gm-reaction-add"' +
+        ' data-chat-emoji-menu="' + escapeHtml(msgId) + '"' +
+        ' title="添加表情回应" aria-label="添加表情回应">+</button>' +
+    '</div>';
+  }
+
+  function renderQuickActionsBar(msgId, hasBody) {
+    var reacts = QUICK_REACTIONS.map(function (emoji) {
+      return '<button type="button" class="gm-chat-quick-emoji"' +
+        ' data-chat-react="' + escapeHtml(emoji) + '"' +
+        ' data-chat-react-msg="' + escapeHtml(msgId) + '"' +
+        ' title="回应 ' + escapeHtml(emoji) + '" aria-label="回应 ' + escapeHtml(emoji) + '">' +
+        escapeHtml(emoji) +
+      '</button>';
+    }).join('');
+    return '<div class="gm-chat-msg-actions">' +
+      reacts +
+      '<button type="button" class="gm-chat-action-btn" data-chat-emoji-menu="' + escapeHtml(msgId) +
+        '" title="更多表情" aria-label="更多表情">+表情</button>' +
+      '<span class="gm-chat-action-sep" aria-hidden="true"></span>' +
+      '<button type="button" class="gm-chat-action-btn" data-chat-reply="' + escapeHtml(msgId) +
+        '" title="回复" aria-label="回复">回复</button>' +
+      (hasBody
+        ? '<button type="button" class="gm-chat-action-btn" data-chat-copy-msg="' + escapeHtml(msgId) +
+            '" title="复制消息" aria-label="复制消息">复制</button>'
+        : '') +
+    '</div>';
   }
 
   function renderEscapedTextWithLinks(text) {
@@ -309,57 +435,112 @@
 
   /**
    * 渲染一条消息为安全 HTML。message 为后端 wire 字段（已验签）+ local；
-   * options: { authorName, stateMap, savedPaths, replyText }。
+   * options: { authorName, authorColor, avatarUrl, avatarSha, stateMap, savedPaths, replyText, replyAuthor, grouped, myAccount }。
    */
   function renderMessage(message, options) {
     var msg = message || {};
     var opts = options || {};
     var msgId = String(msg.msg_id || '');
     var body = String(msg.body === null || msg.body === undefined ? '' : msg.body);
+    var authorAccount = String(msg.author_account || '');
     var authorName = opts.authorName
       ? String(opts.authorName)
-      : shortKey(msg.author_device || msg.author_account || '成员');
+      : shortKey(msg.author_device || authorAccount || '成员');
+    var safeColor = sanitizeColor(opts.authorColor);
+    var safeAvatar = sanitizePreviewUrl(opts.avatarUrl);
     var equivocation = Boolean(
       (msg.local && msg.local.equivocation) || msg.equivocation
     );
     var attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
-    var hue = avatarHue(msg.author_account || msg.author_device || authorName);
-    var html =
-      '<article class="gm-chat-msg" data-msg-id="' + escapeHtml(msgId) + '">' +
-        '<div class="gm-chat-avatar" aria-hidden="true" style="--gm-hue:' + hue + '">' +
-          escapeHtml(avatarInitial(authorName)) +
-        '</div>' +
-        '<div class="gm-chat-msg-content">' +
-          '<header class="gm-chat-msg-head">' +
-            '<strong class="gm-chat-author">' + escapeHtml(authorName) + '</strong>' +
-            '<span class="gm-chat-time">' + escapeHtml(formatTime(msg.created_at)) + '</span>' +
-            (equivocation
-              ? '<span class="gm-badge gm-badge-danger">签名流存在冲突（equivocation）</span>'
-              : '') +
-          '</header>';
-    if (msg.reply_to) {
+    var grouped = Boolean(opts.grouped && !msg.reply_to && !equivocation);
+    var hue = avatarHue(authorAccount || msg.author_device || authorName);
+    var reactions = normalizeReactions(
+      msg.reactions || (msg.local && msg.local.reactions),
+      opts.myAccount || ''
+    );
+    var authorAttr = authorAccount
+      ? (' data-open-profile="' + escapeHtml(authorAccount) + '"')
+      : '';
+    var avatarInner = safeAvatar
+      ? ('<img class="gm-chat-avatar-img" src="' + escapeHtml(safeAvatar) +
+          '" alt=""' + (opts.avatarSha ? (' data-avatar-sha="' + escapeHtml(opts.avatarSha) + '"') : '') + '>')
+      : escapeHtml(avatarInitial(authorName));
+    var html = '';
+
+    if (grouped) {
       html +=
-        '<div class="gm-chat-reply-quote">' +
-          '<span class="gm-hint-inline">回复 <span class="gm-mono">' + escapeHtml(shortKey(msg.reply_to)) + '</span></span>' +
-          (opts.replyText
-            ? '<span class="gm-chat-reply-snippet">' + renderMessageBody(String(opts.replyText)) + '</span>'
-            : '') +
+        '<article class="gm-chat-msg gm-chat-msg--grouped" data-msg-id="' + escapeHtml(msgId) + '">' +
+          '<span class="gm-chat-gutter-time" aria-hidden="true">' + escapeHtml(formatClockTime(msg.created_at)) + '</span>' +
+          '<div class="gm-chat-msg-content">' +
+            (body ? '<div class="gm-chat-msg-body">' + renderMessageBody(body) + '</div>' : '') +
+            (attachments.length
+              ? '<div class="gm-chat-attachments">' + attachments.map(function (att) {
+                  return renderAttachmentHtml(msg, att, opts);
+                }).join('') + '</div>'
+              : '') +
+            renderReactionsBar(msgId, reactions) +
+          '</div>' +
+          renderQuickActionsBar(msgId, Boolean(body.trim())) +
+        '</article>';
+      return html;
+    }
+
+    var replyBlock = '';
+    if (msg.reply_to) {
+      var replyAuthor = opts.replyAuthor ? String(opts.replyAuthor) : '';
+      var replySnippet = opts.replyText ? String(opts.replyText).replace(/\s+/g, ' ').trim() : '';
+      replyBlock =
+        '<div class="gm-chat-reply-row">' +
+          '<span class="gm-chat-reply-spine" aria-hidden="true"></span>' +
+          '<button type="button" class="gm-chat-reply-ref" data-chat-jump="' + escapeHtml(String(msg.reply_to)) + '"' +
+            ' title="跳转到原消息">' +
+            (replyAuthor
+              ? '<span class="gm-chat-reply-author">@' + escapeHtml(replyAuthor) + '</span>'
+              : '<span class="gm-chat-reply-author gm-mono">' + escapeHtml(shortKey(msg.reply_to)) + '</span>') +
+            (replySnippet
+              ? '<span class="gm-chat-reply-snippet">' + escapeHtml(replySnippet) + '</span>'
+              : '<span class="gm-chat-reply-snippet is-muted">查看原消息</span>') +
+          '</button>' +
         '</div>';
     }
-    if (body) {
-      html += '<div class="gm-chat-msg-body">' + renderMessageBody(body) + '</div>';
-    }
-    if (attachments.length) {
-      html += '<div class="gm-chat-attachments">' + attachments.map(function (att) {
-        return renderAttachmentHtml(msg, att, opts);
-      }).join('') + '</div>';
-    }
+
+    var avatarHtml = authorAccount
+      ? ('<button type="button" class="gm-chat-avatar gm-chat-avatar-btn" style="--gm-hue:' + hue + '"' +
+          authorAttr + ' aria-label="查看 ' + escapeHtml(authorName) + ' 的资料">' + avatarInner + '</button>')
+      : ('<div class="gm-chat-avatar" aria-hidden="true" style="--gm-hue:' + hue + '">' + avatarInner + '</div>');
+
+    var authorHtml = authorAccount
+      ? ('<button type="button" class="gm-chat-author gm-chat-author-btn"' +
+          (safeColor ? (' style="color:' + escapeHtml(safeColor) + '"') : '') +
+          authorAttr + '>' + escapeHtml(authorName) + '</button>')
+      : ('<strong class="gm-chat-author"' +
+          (safeColor ? (' style="color:' + escapeHtml(safeColor) + '"') : '') +
+          '>' + escapeHtml(authorName) + '</strong>');
+
     html +=
+      '<article class="gm-chat-msg' + (msg.reply_to ? ' gm-chat-msg--has-reply' : '') + '"' +
+        ' data-msg-id="' + escapeHtml(msgId) + '">' +
+        replyBlock +
+        '<div class="gm-chat-msg-main">' +
+          avatarHtml +
+          '<div class="gm-chat-msg-content">' +
+            '<header class="gm-chat-msg-head">' +
+              authorHtml +
+              '<span class="gm-chat-time">' + escapeHtml(formatTime(msg.created_at)) + '</span>' +
+              (equivocation
+                ? '<span class="gm-badge gm-badge-danger">消息记录存在冲突</span>'
+                : '') +
+            '</header>' +
+            (body ? '<div class="gm-chat-msg-body">' + renderMessageBody(body) + '</div>' : '') +
+            (attachments.length
+              ? '<div class="gm-chat-attachments">' + attachments.map(function (att) {
+                  return renderAttachmentHtml(msg, att, opts);
+                }).join('') + '</div>'
+              : '') +
+            renderReactionsBar(msgId, reactions) +
+          '</div>' +
         '</div>' +
-        '<div class="gm-chat-msg-actions">' +
-          '<button type="button" class="btn btn-sm gm-chat-action-btn" data-chat-reply="' + escapeHtml(msgId) +
-            '">回复</button>' +
-        '</div>' +
+        renderQuickActionsBar(msgId, Boolean(body.trim())) +
       '</article>';
     return html;
   }
@@ -483,7 +664,7 @@
       : displayChannelName(state.activeChannelId, '');
     var subtitle = ch && ch.topic
       ? ch.topic
-      : '成员私密签名频道';
+      : '私密频道';
     if (nameEl) { nameEl.textContent = displayName; }
     if (topicEl) { topicEl.textContent = subtitle; }
     var archived = Boolean(ch && ch.archived);
@@ -537,19 +718,61 @@
     return body;
   }
 
-  function authorNameFor(message) {
+  function authorMetaFor(account) {
+    var acct = String(account || '');
+    var profile = (deps && typeof deps.getMemberProfile === 'function')
+      ? deps.getMemberProfile(acct)
+      : null;
+    if (profile && profile.display_name) {
+      return {
+        name: String(profile.display_name),
+        color: profile.role_color || '',
+        avatarUrl: profile.avatar_url || '',
+        avatarSha: profile.avatar_sha256 || ''
+      };
+    }
     var st = deps && typeof deps.getStatus === 'function' ? deps.getStatus() : null;
     var roster = st && st.roster;
-    if (!roster || !Array.isArray(roster.members)) { return ''; }
-    var account = message && message.author_account ? String(message.author_account) : '';
-    if (!account) { return ''; }
-    for (var i = 0; i < roster.members.length; i += 1) {
-      var member = roster.members[i];
-      if (member && member.account_pub === account) {
-        return String(member.name || '成员');
+    if (roster && Array.isArray(roster.members) && acct) {
+      for (var i = 0; i < roster.members.length; i += 1) {
+        var member = roster.members[i];
+        if (member && member.account_pub === acct) {
+          return {
+            name: String(member.name || '成员'),
+            color: (deps && typeof deps.getMemberRoleColor === 'function')
+              ? deps.getMemberRoleColor(acct)
+              : '',
+            avatarUrl: '',
+            avatarSha: ''
+          };
+        }
       }
     }
-    return '';
+    return { name: '', color: '', avatarUrl: '', avatarSha: '' };
+  }
+
+  function authorNameFor(message) {
+    return authorMetaFor(message && message.author_account).name;
+  }
+
+  function myAccountPub() {
+    var st = deps && typeof deps.getStatus === 'function' ? deps.getStatus() : null;
+    return (st && st.account && st.account.account_pub) ? String(st.account.account_pub) : '';
+  }
+
+  function renderWelcomeHeader() {
+    var ch = findChannel(state.activeChannelId);
+    var displayName = ch
+      ? displayChannelName(ch.channel_id, ch.name)
+      : displayChannelName(state.activeChannelId, '');
+    var topic = ch && ch.topic ? ch.topic : '这里是空间的私密文字频道，消息仅在成员设备间加密同步。';
+    return (
+      '<div class="gm-chat-welcome">' +
+        '<div class="gm-chat-welcome-icon" aria-hidden="true">#</div>' +
+        '<h3 class="gm-chat-welcome-title">欢迎来到 #' + escapeHtml(displayName) + '</h3>' +
+        '<p class="gm-chat-welcome-sub">' + escapeHtml(topic) + '</p>' +
+      '</div>'
+    );
   }
 
   function renderMessages() {
@@ -558,33 +781,75 @@
     if (!state.messages.length) {
       var emptyText = state.channelsUnsupported
         ? '当前版本尚未接入文字频道功能。'
-        : '这个频道还没有消息，发送第一条消息吧。';
+        : '还没有消息，发送第一条消息开始聊天吧。';
       box.innerHTML =
-        '<div class="empty-state empty-state--inline"><div class="empty-state-text">' +
-          escapeHtml(emptyText) +
-        '</div></div>';
+        '<div class="gm-chat-feed">' +
+          renderWelcomeHeader() +
+          '<div class="empty-state empty-state--inline"><div class="empty-state-text">' +
+            escapeHtml(emptyText) +
+          '</div></div>' +
+        '</div>';
       return;
     }
     var byId = {};
     state.messages.forEach(function (msg) {
       if (msg && msg.msg_id) { byId[msg.msg_id] = msg; }
     });
-    var html = '';
+    var me = myAccountPub();
+    var parts = ['<div class="gm-chat-feed">'];
     if (state.hasMore) {
-      html +=
+      parts.push(
         '<div class="gm-chat-load-more">' +
           '<button type="button" class="btn btn-sm" id="btn-chat-load-earlier">加载更早消息</button>' +
-        '</div>';
+        '</div>'
+      );
+    } else {
+      parts.push(renderWelcomeHeader());
     }
-    html += state.messages.map(function (msg) {
-      return renderMessage(msg, {
-        authorName: authorNameFor(msg),
+    var prevDay = '';
+    var prevMsg = null;
+    state.messages.forEach(function (msg) {
+      if (!msg) { return; }
+      var curDay = dayKey(msg.created_at);
+      if (curDay && curDay !== prevDay) {
+        var label = formatDateDivider(msg.created_at);
+        if (label) {
+          parts.push('<div class="gm-chat-date-divider"><span>' + escapeHtml(label) + '</span></div>');
+        }
+        prevDay = curDay;
+      }
+      var sameDay = Boolean(prevMsg && dayKey(prevMsg.created_at) === curDay);
+      var sameAuthor = Boolean(
+        prevMsg &&
+        ((msg.author_account && prevMsg.author_account && msg.author_account === prevMsg.author_account) ||
+         (!msg.author_account && msg.author_device && prevMsg.author_device === msg.author_device))
+      );
+      var gap = prevMsg ? (Number(msg.created_at || 0) - Number(prevMsg.created_at || 0)) : Infinity;
+      var prevEquiv = Boolean(prevMsg && ((prevMsg.local && prevMsg.local.equivocation) || prevMsg.equivocation));
+      var curEquiv = Boolean((msg.local && msg.local.equivocation) || msg.equivocation);
+      var grouped = Boolean(
+        sameDay && sameAuthor && isFinite(gap) && gap >= 0 && gap <= GROUP_WINDOW_SECONDS &&
+        !msg.reply_to && !prevEquiv && !curEquiv
+      );
+      var meta = authorMetaFor(msg.author_account);
+      var replyTarget = msg.reply_to ? byId[msg.reply_to] : null;
+      var replyAuthor = replyTarget ? authorMetaFor(replyTarget.author_account).name : '';
+      parts.push(renderMessage(msg, {
+        authorName: meta.name,
+        authorColor: meta.color,
+        avatarUrl: meta.avatarUrl,
+        avatarSha: meta.avatarSha,
         stateMap: state.attachmentStates,
         savedPaths: state.savedPaths,
-        replyText: replyTextFor(msg, byId)
-      });
-    }).join('');
-    box.innerHTML = html;
+        replyText: replyTextFor(msg, byId),
+        replyAuthor: replyAuthor,
+        grouped: grouped,
+        myAccount: me
+      }));
+      prevMsg = msg;
+    });
+    parts.push('</div>');
+    box.innerHTML = parts.join('');
   }
 
   function scrollToBottom() {
@@ -923,7 +1188,7 @@
       if (Array.isArray(res.equivocations) && res.equivocations.length) {
         notices.push({
           level: 'danger',
-          text: '发现签名流冲突（equivocation）：同一序号出现两份不同签名消息，已保留双方证据，请核实设备或重新配对。'
+          text: '检测到同一序号出现两份不同内容的消息，已保留双方记录，请核实对方设备状态。'
         });
       }
       if (res.stream_states && typeof res.stream_states === 'object') {
@@ -936,7 +1201,7 @@
           if (streamState.removed) { removed = true; }
         });
         if (unrecoverable) {
-          notices.push({ level: 'warn', text: '存在无法补齐的历史缺口（unrecoverable）：其他在线成员都没有该消息，已停止重试。' });
+          notices.push({ level: 'warn', text: '部分历史消息无法补齐：其他成员设备上也没有该消息，已停止重试。' });
         }
         if (removed) {
           notices.push({ level: 'warn', text: '部分消息作者已被移出空间：旧历史保留只读，不再继续同步。' });
@@ -1180,6 +1445,156 @@
       setSending(false);
       showError('发送消息失败：' + String(err && err.message ? err.message : err));
     });
+  }
+
+  function findMessageById(msgId) {
+    var target = String(msgId || '');
+    if (!target) { return null; }
+    for (var i = 0; i < state.messages.length; i += 1) {
+      if (state.messages[i] && state.messages[i].msg_id === target) {
+        return state.messages[i];
+      }
+    }
+    return null;
+  }
+
+  function jumpToMessage(msgId) {
+    var box = el('chat-messages');
+    if (!box || !msgId) { return; }
+    var target = box.querySelector('[data-msg-id="' + msgId.replace(/"/g, '\\"') + '"]');
+    if (!target) {
+      toast('原消息不在当前窗口，可点顶部「加载更早消息」查看');
+      return;
+    }
+    if (typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+    target.classList.remove('gm-chat-msg--highlight');
+    void target.offsetWidth;
+    target.classList.add('gm-chat-msg--highlight');
+    setTimeout(function () {
+      target.classList.remove('gm-chat-msg--highlight');
+    }, 1800);
+  }
+
+  function hideEmojiPopover() {
+    emojiPopoverMsgId = '';
+    var pop = el('chat-emoji-popover');
+    if (pop) { pop.hidden = true; }
+  }
+
+  function openEmojiPopover(msgId, anchorEl) {
+    var pop = el('chat-emoji-popover');
+    if (!pop) { return; }
+    if (!pop.hidden && emojiPopoverMsgId === msgId) {
+      hideEmojiPopover();
+      return;
+    }
+    emojiPopoverMsgId = msgId;
+    pop.innerHTML = EMOJI_PALETTE.map(function (emoji) {
+      return '<button type="button" class="gm-emoji-pick-btn"' +
+        ' data-chat-react="' + escapeHtml(emoji) + '"' +
+        ' data-chat-react-msg="' + escapeHtml(msgId) + '"' +
+        ' aria-label="回应 ' + escapeHtml(emoji) + '">' +
+        escapeHtml(emoji) +
+      '</button>';
+    }).join('');
+    pop.hidden = false;
+    if (anchorEl && typeof anchorEl.getBoundingClientRect === 'function') {
+      var rect = anchorEl.getBoundingClientRect();
+      var pw = pop.offsetWidth || 248;
+      var ph = pop.offsetHeight || 168;
+      var left = Math.min(window.innerWidth - pw - 12, Math.max(12, rect.right - pw));
+      var top = rect.bottom + 6;
+      if (top + ph > window.innerHeight - 12) {
+        top = Math.max(12, rect.top - ph - 6);
+      }
+      pop.style.left = Math.round(left) + 'px';
+      pop.style.top = Math.round(top) + 'px';
+    }
+  }
+
+  function applyOptimisticReaction(msg, emoji, me) {
+    var list = normalizeReactions(msg.reactions || (msg.local && msg.local.reactions), me);
+    var found = false;
+    var next = [];
+    list.forEach(function (item) {
+      if (item.emoji === emoji) {
+        found = true;
+        if (item.reacted_by_me) {
+          if (item.count - 1 > 0) {
+            next.push({ emoji: item.emoji, count: item.count - 1, reacted_by_me: false });
+          }
+        } else {
+          next.push({ emoji: item.emoji, count: item.count + 1, reacted_by_me: true });
+        }
+      } else {
+        next.push(item);
+      }
+    });
+    if (!found) {
+      next.push({ emoji: emoji, count: 1, reacted_by_me: true });
+    }
+    return { prev: list, next: next };
+  }
+
+  function toggleReaction(msgId, emoji) {
+    if (!state.spaceId || !state.activeChannelId || !msgId || !emoji || !deps) { return; }
+    hideEmojiPopover();
+    var msg = findMessageById(msgId);
+    if (!msg) { return; }
+    var me = myAccountPub();
+    var prevReactions = msg.reactions;
+    var prevLocalReactions = msg.local && msg.local.reactions;
+    var opt = applyOptimisticReaction(msg, emoji, me);
+    msg.reactions = opt.next;
+    renderMessages();
+    call('toggle_reaction', {
+      space_id: state.spaceId,
+      channel_id: state.activeChannelId,
+      msg_id: msgId,
+      emoji: emoji
+    }).then(function (res) {
+      if (!res || res.success === false) {
+        msg.reactions = prevReactions;
+        if (msg.local && prevLocalReactions !== undefined) {
+          msg.local.reactions = prevLocalReactions;
+        }
+        renderMessages();
+        var code = res && res.code ? String(res.code) : '';
+        if (code === 'unsupported') {
+          toast('当前版本暂不支持表情回应');
+        } else {
+          showError(errorText(res, '切换表情回应失败'));
+        }
+        return;
+      }
+      if (Array.isArray(res.reactions) || (res.reactions && typeof res.reactions === 'object')) {
+        msg.reactions = res.reactions;
+        renderMessages();
+      }
+    }).catch(function () {
+      msg.reactions = prevReactions;
+      if (msg.local && prevLocalReactions !== undefined) {
+        msg.local.reactions = prevLocalReactions;
+      }
+      renderMessages();
+      toast('当前版本暂不支持表情回应');
+    });
+  }
+
+  function copyMessageText(msgId) {
+    var msg = findMessageById(msgId);
+    if (!msg || !msg.body) { return; }
+    if (deps && typeof deps.copyText === 'function') {
+      deps.copyText(String(msg.body), '已复制消息内容');
+      return;
+    }
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(String(msg.body)).then(function () {
+        toast('已复制消息内容');
+      }).catch(function () {});
+    }
   }
 
   function setReplyTo(msgId) {
@@ -1613,6 +2028,30 @@
       messagesBox.addEventListener('click', function (ev) {
         var target = ev.target;
         if (!target || typeof target.closest !== 'function') { return; }
+        var jumpBtn = target.closest('[data-chat-jump]');
+        if (jumpBtn) {
+          jumpToMessage(jumpBtn.getAttribute('data-chat-jump') || '');
+          return;
+        }
+        var reactBtn = target.closest('[data-chat-react]');
+        if (reactBtn) {
+          toggleReaction(
+            reactBtn.getAttribute('data-chat-react-msg') || '',
+            reactBtn.getAttribute('data-chat-react') || ''
+          );
+          return;
+        }
+        var emojiMenuBtn = target.closest('[data-chat-emoji-menu]');
+        if (emojiMenuBtn) {
+          ev.stopPropagation();
+          openEmojiPopover(emojiMenuBtn.getAttribute('data-chat-emoji-menu') || '', emojiMenuBtn);
+          return;
+        }
+        var copyBtn = target.closest('[data-chat-copy-msg]');
+        if (copyBtn) {
+          copyMessageText(copyBtn.getAttribute('data-chat-copy-msg') || '');
+          return;
+        }
         var replyBtn = target.closest('[data-chat-reply]');
         if (replyBtn) {
           setReplyTo(replyBtn.getAttribute('data-chat-reply') || '');
@@ -1633,6 +2072,33 @@
         }
       });
     }
+    var emojiPop = el('chat-emoji-popover');
+    if (emojiPop) {
+      emojiPop.addEventListener('click', function (ev) {
+        var target = ev.target;
+        if (!target || typeof target.closest !== 'function') { return; }
+        var reactBtn = target.closest('[data-chat-react]');
+        if (reactBtn) {
+          toggleReaction(
+            reactBtn.getAttribute('data-chat-react-msg') || '',
+            reactBtn.getAttribute('data-chat-react') || ''
+          );
+        }
+      });
+    }
+    document.addEventListener('click', function (ev) {
+      var pop = el('chat-emoji-popover');
+      if (!pop || pop.hidden) { return; }
+      if (ev.target && typeof ev.target.closest === 'function') {
+        if (ev.target.closest('#chat-emoji-popover') || ev.target.closest('[data-chat-emoji-menu]')) {
+          return;
+        }
+      }
+      hideEmojiPopover();
+    });
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape') { hideEmojiPopover(); }
+    });
     var replyBar = el('chat-reply-bar');
     if (replyBar) {
       replyBar.addEventListener('click', function (ev) {
@@ -1721,6 +2187,7 @@
     openChannelModal: openChannelModal,
     refreshFromChannels: function () { return loadChannels({ reloadMessages: true }); },
     reloadMessages: function () { return loadMessages({ reset: true }); },
+    rerenderMessages: function () { renderMessages(); },
     setVisible: function (visible) {
       state.visible = Boolean(visible);
       if (state.visible) { markReadIfVisible(); }

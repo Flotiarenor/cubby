@@ -5,9 +5,12 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, Tuple
 
+from shell.groupmesh.agent_bridge import MeshError
 from shell.groupmesh.chat_blobs import ChatBlobStore
-from shell.groupmesh.chat_store import get_chat_store
+from shell.groupmesh.chat_store import get_chat_store, validate_channel_id, validate_sha256
 from shell.groupmesh.coordinator import MeshCoordinator
+from shell.groupmesh.profile_roles import get_profile_role_store
+from shell.groupmesh.space_dag import _all_devices_map
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +32,7 @@ class ChatApi:
         self.store.recover_all_stream_states()
         self._store = self.store
         self._blobs = self.blobs
+        self._profiles = get_profile_role_store(coord)
         coord.set_chat_rpc_handler(self.store.handle_inbound_rpc)
         original_sync = getattr(coord, 'sync_once', None)
         if callable(original_sync) and not getattr(coord, '_groupmesh_chat_sync_wrapped', False):
@@ -133,6 +137,48 @@ class ChatApi:
                 str(o.get('channel_id') or ''),
                 through_arrival_seq=through,
             )
+
+        return self._rules.run(_act)
+
+    def toggle_reaction(self, opts: Any = None) -> Dict[str, Any]:
+        o = self._rules.opts(opts)
+
+        def _act() -> Dict[str, Any]:
+            sid = self._rules.require_space_id(o)
+            cid = validate_channel_id(o.get('channel_id'))
+            msg_id = validate_sha256(o.get('msg_id'), field='msg_id')
+            raw_emoji = o.get('emoji')
+            if not isinstance(raw_emoji, str) or not raw_emoji.strip() or len(raw_emoji.strip()) > 16:
+                raise MeshError('bad_request', 'emoji 长度需为 1~16 个字符')
+            emoji = raw_emoji.strip()
+            snap = self.store._space_snapshot(sid)
+            if (snap.get('policy') or {}).get('disbanded'):
+                raise MeshError('space_disbanded', '空间已解散')
+            self.store._require_channel(snap, cid, allow_archived=True)
+            ident = self.store._identity()
+            if not ident.get('initialized'):
+                raise MeshError('not_initialized', '尚未初始化账号')
+            account = str(ident.get('account_pub') or '')
+            device = str(ident.get('device_key') or '')
+            eff = snap.get('effective_roster')
+            devs = _all_devices_map(eff) if isinstance(eff, dict) else {}
+            if device not in devs or devs[device][0] != account:
+                raise MeshError('forbidden', '本机设备不在该空间当前有效名单内')
+            records = self.store._load_channel_records(sid, cid)
+            if self.store._find_message_record(records, msg_id=msg_id) is None:
+                raise MeshError('not_found', '消息不存在')
+            reactions = self._profiles.toggle_reaction(sid, cid, msg_id, account, emoji)
+            notifier = getattr(self._coord, 'notifier', None)
+            if notifier is not None and hasattr(notifier, 'bump'):
+                notifier.bump()
+            return {
+                'success': True,
+                'space_id': sid,
+                'channel_id': cid,
+                'msg_id': msg_id,
+                'emoji': emoji,
+                'reactions': reactions,
+            }
 
         return self._rules.run(_act)
 

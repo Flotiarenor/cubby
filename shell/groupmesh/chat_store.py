@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple, TypeGuard, cast
 
 from .agent_bridge import MeshError
+from .profile_roles import get_profile_role_store
 from .space_dag import (
     _all_devices_map,
     atomic_write_json,
@@ -185,6 +186,9 @@ class ChatStore:
         self._new_stream_times: Dict[str, List[float]] = {}
         self._push_times: Dict[str, List[float]] = {}
         self._records_cache: Dict[str, Tuple[int, int, List[Dict[str, Any]]]] = {}
+        self._profile_roles = get_profile_role_store(
+            self._coord if self._coord is not None else self.store
+        )
         try:
             self.recover_all_stream_states()
         except Exception as exc:
@@ -2561,12 +2565,21 @@ class ChatStore:
         self._require_channel(snap, cid, allow_archived=True)
         with self._channel_lock(space_id, cid):
             records = self._load_channel_records(space_id, cid)
+        my_account = str(self._identity().get('account_pub') or '')
+        try:
+            reactions_map = self._profile_roles.get_channel_reactions(
+                space_id, cid, my_account
+            )
+        except Exception:
+            reactions_map = {}
         items: List[Dict[str, Any]] = []
         for record in records:
             message = record.get('message')
             if not isinstance(message, dict):
                 continue
             wire = copy.deepcopy(message)
+            msg_id = str(wire.get('msg_id') or '')
+            wire['reactions'] = copy.deepcopy(reactions_map.get(msg_id, []))
             attachment_states: Dict[str, str] = {}
             for att in wire.get('attachments') or []:
                 if isinstance(att, dict) and isinstance(att.get('sha256'), str):

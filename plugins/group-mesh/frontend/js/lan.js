@@ -532,7 +532,7 @@
             : '<div class="gm-banner gm-banner-warn">虚拟局域网尚未连入：即使勾选本机发现，也不会接收或发布房间。</div>') +
           '<label class="gm-check">' +
             '<input type="checkbox" data-lan-receive="1"' + (state.receiveEnabled ? ' checked' : '') + '>' +
-            '<span>允许此电脑发现/显示局域网游戏（本机 opt-in，默认不监听）</span>' +
+            '<span>允许此电脑发现/显示局域网游戏（默认不监听，需本机主动开启）</span>' +
           '</label>' +
           '<label class="gm-check">' +
             '<input type="checkbox" data-lan-publish-host="1"' + (state.publishHost ? ' checked' : '') + '>' +

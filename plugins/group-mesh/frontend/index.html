@@ -9,7 +9,7 @@
 <body>
   <div id="app">
     <div class="view-body gm-main">
-      <!-- 顶部跨频道常驻横幅区：错误、主设备配对确认、DAG 分叉解决、入团审批、入团等待 -->
+      <!-- 顶部跨频道常驻横幅区：错误、主设备配对确认、分支冲突合并、入团审批、入团等待 -->
       <div id="gm-banners" class="gm-banners">
         <div id="error-banner" class="gm-banner gm-banner-error" role="status" aria-live="polite" hidden>
           <div class="gm-banner-text" id="error-banner-text"></div>
@@ -17,7 +17,7 @@
         </div>
         <div id="legacy-banner" class="gm-banner gm-banner-muted" role="status" aria-live="polite" hidden>
           <div class="gm-banner-text">
-            检测到旧版 <code>identity/</code> 目录：已按受保护路径原位保留（不自动读取或删除），当前使用全新后量子账号体系。
+            检测到旧版 <code>identity/</code> 目录：已按受保护路径原位保留（不自动读取或删除），当前使用全新账号体系。
           </div>
           <button type="button" class="btn btn-sm" id="btn-dismiss-legacy">隐藏提示</button>
         </div>
@@ -40,7 +40,7 @@
             <!-- 频道 1：空间大厅 -->
             <section class="gm-panel" data-panel="overview" id="panel-overview"
                      data-title="空间大厅"
-                     data-sub="空间公告、虚拟局域网状态与在线联机服务">
+                     data-sub="空间公告、虚拟局域网状态与在线服务">
               <div class="gm-overview-inner">
                 <section class="gm-card gm-ann-bar" id="space-ann-card">
                   <div class="gm-card-head gm-ann-head">
@@ -85,7 +85,7 @@
             <!-- 频道 2：文字频道（动态频道共享此面板） -->
             <section class="gm-panel" data-panel="chat" id="panel-chat"
                      data-title="文字频道"
-                     data-sub="成员私密签名文字频道">
+                     data-sub="私密频道">
               <div class="gm-chat-stage">
                 <div class="gm-chat-surface">
                   <div class="gm-sr-only" aria-hidden="true">
@@ -115,7 +115,7 @@
             <!-- 频道 3：文件共享 -->
             <section class="gm-panel" data-panel="files" id="panel-files"
                      data-title="文件共享"
-                     data-sub="按空间隔离的共享文件夹、远端浏览、二进制流式传输与按需物化">
+                     data-sub="按空间隔离的共享文件夹、远端浏览与安全传输">
               <div class="gm-page-inner">
                 <div class="gm-stack">
                   <section class="gm-card">
@@ -175,13 +175,13 @@
             <!-- 频道 4：网络与诊断 -->
             <section class="gm-panel" data-panel="diagnostics" id="panel-diagnostics"
                      data-title="网络与诊断"
-                     data-sub="后量子身份保护、设备配对、恢复包、管理员授权与虚拟网段治理">
+                     data-sub="账号与安全、设备配对、恢复包、管理员授权与虚拟网段">
               <div class="gm-page-inner">
                 <div class="gm-grid">
                   <section class="gm-card">
                     <div class="gm-card-head">
                       <div class="gm-card-title">
-                        <h2>账号与后量子安全</h2>
+                        <h2>账号与安全</h2>
                       </div>
                       <div id="account-diag-actions" class="gm-actions"></div>
                     </div>
@@ -201,7 +201,7 @@
                   <section class="gm-card gm-card-wide" id="governance-card">
                     <div class="gm-card-head">
                       <div class="gm-card-title">
-                        <h2>空间治理、子网轮换与签名历史</h2>
+                        <h2>空间治理、网段轮换与变更历史</h2>
                       </div>
                       <div id="governance-actions" class="gm-actions"></div>
                     </div>
@@ -224,16 +224,25 @@
           </div>
         </div>
 
-        <!-- 右侧可折叠成员侧栏（按人聚合账号与下属多台设备） -->
+        <!-- 右侧可折叠成员侧栏（OOPZ 风格自定义角色分组） -->
         <aside id="member-drawer" class="gm-member-drawer obx-scroll" aria-label="空间成员与设备列表" hidden>
           <div class="gm-drawer-head">
             <h3 id="member-drawer-title">空间成员</h3>
-            <button type="button" class="btn btn-sm" id="btn-close-members" aria-label="收起成员列表">收起</button>
+            <div class="gm-drawer-head-actions">
+              <button type="button" class="btn btn-sm gm-drawer-icon-btn" id="btn-open-roles-modal" title="管理角色与标签" aria-label="管理角色与标签" hidden>角色</button>
+              <button type="button" class="btn btn-sm" id="btn-close-members" aria-label="收起成员列表">收起</button>
+            </div>
           </div>
           <div id="member-drawer-body" class="gm-drawer-body"></div>
         </aside>
       </div>
     </div>
+
+    <!-- OOPZ 风格成员资料浮卡（由 JS 定位与填充） -->
+    <div id="profile-popover" class="gm-profile-popover" role="dialog" aria-label="成员资料" hidden></div>
+
+    <!-- 快捷表情回应弹层（由 JS 定位与填充） -->
+    <div id="chat-emoji-popover" class="gm-emoji-popover" role="dialog" aria-label="选择表情回应" hidden></div>
 
     <!-- 弹窗 1：创建或加入空间（由左侧空间图标轨底部 + 按钮触发） -->
     <div id="space-hub-modal" class="modal">
@@ -299,7 +308,7 @@
             <input type="checkbox" id="invite-auto-checkbox">
             <span class="gm-check-card-text">
               <strong>免审自动加入口令</strong>
-              <small>携带后量子签名令牌，对方粘贴后无需等待人工审批</small>
+              <small>对方粘贴后无需等待人工审批，可直接加入空间</small>
             </span>
           </label>
           <div class="gm-invite-label-row">
@@ -323,7 +332,7 @@
         <div class="gm-modal-head">
           <div class="gm-modal-title-wrap">
             <h3>编辑空间公告与名称</h3>
-            <p class="gm-modal-sub">变更会写入空间签名名单并自动同步给全部成员</p>
+            <p class="gm-modal-sub">变更会自动同步给空间内的全部成员</p>
           </div>
           <button type="button" class="gm-modal-close" data-close-modal="announcement-modal" aria-label="关闭">×</button>
         </div>
@@ -339,7 +348,7 @@
         </div>
         <div class="modal-footer">
           <button type="button" class="btn" id="btn-close-announcement">取消</button>
-          <button type="button" class="btn btn-primary" id="btn-save-announcement">签名并发布</button>
+          <button type="button" class="btn btn-primary" id="btn-save-announcement">保存并发布</button>
         </div>
       </div>
     </div>
@@ -409,13 +418,13 @@
       </div>
     </div>
 
-    <!-- 弹窗 6：导出 Argon2id 加密恢复包 -->
+    <!-- 弹窗 6：导出加密恢复包 -->
     <div id="recovery-modal" class="modal">
       <div class="modal-box gm-modal-box obx-anim-scale">
         <div class="gm-modal-head">
           <div class="gm-modal-title-wrap">
-            <h3>导出账号加密恢复包</h3>
-            <p class="gm-modal-sub">使用 Argon2id + XChaCha20-Poly1305 加密保护根种子</p>
+            <h3>导出加密恢复包</h3>
+            <p class="gm-modal-sub">使用强口令加密保存账号恢复文件</p>
           </div>
           <button type="button" class="gm-modal-close" data-close-modal="recovery-modal" aria-label="关闭">×</button>
         </div>
@@ -448,7 +457,7 @@
         <div class="gm-modal-head">
           <div class="gm-modal-title-wrap">
             <h3>上传文件到成员共享</h3>
-            <p class="gm-modal-sub">通过后量子加密二进制流上传到目标共享目录</p>
+            <p class="gm-modal-sub">通过加密连接上传到目标共享目录</p>
           </div>
           <button type="button" class="gm-modal-close" data-close-modal="upload-modal" aria-label="关闭">×</button>
         </div>
@@ -506,7 +515,7 @@
         <div class="gm-modal-head">
           <div class="gm-modal-title-wrap">
             <h3 id="channel-modal-title">新建文字频道</h3>
-            <p class="gm-modal-sub">频道列表与变更记录受空间签名保护</p>
+            <p class="gm-modal-sub">频道列表变更会自动同步给空间成员</p>
           </div>
           <button type="button" class="gm-modal-close" data-close-modal="channel-modal" aria-label="关闭">×</button>
         </div>
@@ -550,6 +559,92 @@
           <button type="button" class="btn" id="btn-cancel-channel">取消</button>
           <button type="button" class="btn btn-primary" id="btn-channel-create">创建频道</button>
           <button type="button" class="btn btn-primary" id="btn-channel-save" hidden>保存修改</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 弹窗：编辑个人资料（昵称、200 字简介与 128×128 压缩头像） -->
+    <div id="profile-modal" class="modal">
+      <div class="modal-box gm-modal-box obx-anim-scale">
+        <div class="gm-modal-head">
+          <div class="gm-modal-title-wrap">
+            <h3>编辑个人资料</h3>
+            <p class="gm-modal-sub">修改后的昵称、简介与压缩头像会自动同步给空间成员</p>
+          </div>
+          <button type="button" class="gm-modal-close" data-close-modal="profile-modal" aria-label="关闭">×</button>
+        </div>
+        <div class="modal-body">
+          <div class="gm-profile-edit-avatar-row">
+            <div class="gm-profile-edit-preview" id="profile-edit-avatar-preview" aria-hidden="true"></div>
+            <div class="gm-profile-edit-avatar-meta">
+              <div class="gm-actions">
+                <input type="file" id="profile-avatar-file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+                <button type="button" class="btn btn-sm" id="btn-pick-avatar">更换头像</button>
+                <button type="button" class="btn btn-sm" id="btn-clear-avatar" hidden>还原默认</button>
+              </div>
+              <span class="gm-hint-inline" id="profile-avatar-hint">自动居中裁切并压缩为 128×128 小图</span>
+            </div>
+          </div>
+          <label class="gm-field">
+            <span>显示昵称</span>
+            <input type="text" id="profile-display-name" maxlength="40" placeholder="输入你的昵称">
+          </label>
+          <label class="gm-field">
+            <span class="gm-field-label-split">
+              <span>个人简介</span>
+              <small id="profile-bio-counter" class="gm-hint-inline">0 / 200</small>
+            </span>
+            <textarea id="profile-bio-input" rows="3" maxlength="200" placeholder="写一句简短介绍（最多 200 字）"></textarea>
+          </label>
+          <div id="profile-modal-note" class="gm-hint-inline" hidden></div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn" data-close-modal="profile-modal">取消</button>
+          <button type="button" class="btn btn-primary" id="btn-save-profile">保存资料</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 弹窗：自定义角色与标签管理（支持重命名系统角色与新建/删除标签） -->
+    <div id="roles-modal" class="modal">
+      <div class="modal-box gm-modal-box gm-roles-modal-box obx-anim-scale">
+        <div class="gm-modal-head">
+          <div class="gm-modal-title-wrap">
+            <h3>角色与标签</h3>
+            <p class="gm-modal-sub">自定义成员分组标题、配色与图标；系统角色也可重命名</p>
+          </div>
+          <button type="button" class="gm-modal-close" data-close-modal="roles-modal" aria-label="关闭">×</button>
+        </div>
+        <div class="modal-body">
+          <div id="roles-list" class="gm-roles-list"></div>
+          <div class="gm-role-editor" id="role-editor-section">
+            <h4 class="gm-modal-section-title" id="role-editor-title">新建自定义标签</h4>
+            <div class="gm-form-grid">
+              <label class="gm-field">
+                <span>名称</span>
+                <input type="text" id="role-edit-name" maxlength="24" placeholder="例如：建筑师 / 深夜党">
+              </label>
+              <label class="gm-field">
+                <span>图标（emoji 或短字）</span>
+                <input type="text" id="role-edit-icon" maxlength="4" placeholder="可选，1–2 个字符或表情">
+              </label>
+            </div>
+            <div class="gm-emoji-swatches" id="role-icon-swatches"></div>
+            <div class="gm-field">
+              <span>角色配色</span>
+              <div class="gm-color-row">
+                <div class="gm-color-swatches" id="role-color-swatches"></div>
+                <input type="color" id="role-edit-color" value="#22d3ee" aria-label="自定义颜色">
+              </div>
+            </div>
+            <div class="gm-actions gm-role-editor-actions">
+              <button type="button" class="btn btn-sm" id="btn-role-reset" hidden>取消编辑</button>
+              <button type="button" class="btn btn-sm btn-primary" id="btn-role-save">添加标签</button>
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn" data-close-modal="roles-modal">完成</button>
         </div>
       </div>
     </div>

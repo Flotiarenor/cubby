@@ -328,7 +328,7 @@
 
   function downloadFile(remotePath) {
     if (!state.spaceId || !deps) { return; }
-    showTransferBar('<span>正在通过后量子二进制流下载 <code>' + esc(remotePath) + '</code>…</span>');
+    showTransferBar('<span>正在安全下载 <code>' + esc(remotePath) + '</code>…</span>');
     deps.call('download_remote', {
       space_id: state.spaceId,
       device_id: state.selectedDeviceId,

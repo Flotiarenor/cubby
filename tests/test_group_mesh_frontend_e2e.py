@@ -255,7 +255,7 @@ class GroupMeshV2FrontendE2ETest(unittest.TestCase):
             "  data: {type: 'cubby:action', action: 'members'},"
             "  origin: location.origin, source: window}));"
         )
-        self.assertTrue(wait_until(lambda: 'X25519MLKEM768' in text_for(self.driver, 'account-diag-body')))
+        self.assertTrue(wait_until(lambda: '端到端加密' in text_for(self.driver, 'account-diag-body')))
         self.assertTrue(wait_until(lambda: '随身本' in text_for(self.driver, 'member-drawer-body')))
 
 

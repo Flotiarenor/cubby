@@ -97,6 +97,7 @@ HIDDEN_IMPORTS = [
     'shell.groupmesh.chat_store',
     'shell.groupmesh.chat_blobs',
     'shell.groupmesh.lan_gateway',
+    'shell.groupmesh.profile_roles',
     'flask.json.provider',
     'werkzeug.serving',
     'jinja2.ext',              # Flask 内部依赖

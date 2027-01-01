@@ -28,6 +28,7 @@ from shell.groupmesh.chat_blobs import (
     response_headers_for_attachment,
 )
 from shell.groupmesh.chat_store import ChatStore
+from shell.groupmesh.profile_roles import ProfileRoleStore
 from shell.groupmesh.space_dag import SpaceStore, device_id_of
 
 
@@ -251,11 +252,11 @@ class FakeCoord:
         summaries = [self.store.build_space_summary(sid, ident, {}) for sid in ids]
         active_summary = next((s for s in summaries if s['id'] == active), None)
         caps: Dict[str, bool] = {}
+        snapshot: Optional[Dict[str, Any]] = None
         if active:
-            _role, caps = self.store.compute_role_and_capabilities(
-                self.store.load_space_snapshot(active), ident
-            )
-        return {
+            snapshot = self.store.load_space_snapshot(active)
+            _role, caps = self.store.compute_role_and_capabilities(snapshot, ident)
+        result: Dict[str, Any] = {
             'success': True,
             'revision': self.notifier.revision,
             'epoch': self.notifier.epoch,
@@ -264,6 +265,10 @@ class FakeCoord:
             'space': active_summary,
             'capabilities': caps,
         }
+        if isinstance(snapshot, dict):
+            result['roster'] = snapshot.get('effective_roster')
+            result['policy'] = snapshot.get('policy')
+        return result
 
     def list_spaces(self) -> Dict[str, Any]:
         ident = self.agent.call_json('crypto.get_public_identity')
@@ -1774,6 +1779,381 @@ class ChatPersistenceTests(unittest.TestCase):
             self.assertTrue(res['success'], res)
         limit = chat_api.create_channel({'space_id': limit_sid, 'name': '超过上限'})
         self.assertEqual(limit['code'], 'channel_limit')
+
+
+class ProfileRolesReactionsTests(unittest.TestCase):
+    """可变账号资料、sha256 头像缓存、空间自定义角色/标签与消息表情回应契约。"""
+
+    def setUp(self) -> None:
+        self._tmp = Path(tempfile.mkdtemp(prefix='cubby-gm-profile-'))
+        self.addCleanup(shutil.rmtree, self._tmp, True)
+
+    def _env(self, label: str = 'profileowner', subnet: str = '100.121.10.0/24') -> Dict[str, Any]:
+        return _build_env(self._tmp / label, label, subnet)
+
+    def test_profile_bio_avatar_cache_and_status_display_names(self) -> None:
+        env = self._env()
+        sid = env['sid']
+        space_api = env['space_api']
+        store: SpaceStore = env['store']
+        agent = env['agent']
+        acct = agent.account_pub
+
+        updated = space_api.update_profile({'display_name': '  新昵称  ', 'bio': '这里是简介'})
+        self.assertTrue(updated['success'], updated)
+        self.assertEqual(updated['account_pub'], acct)
+        self.assertEqual(updated['display_name'], '新昵称')
+        self.assertEqual(updated['bio'], '这里是简介')
+        self.assertEqual(updated['avatar_sha256'], '')
+        self.assertIsInstance(updated['updated_at'], int)
+        self.assertEqual(updated['profile']['display_name'], '新昵称')
+        self.assertEqual(store.load_account_meta().get('name'), '新昵称')
+        for bad in ('', '   ', 'x' * 41):
+            self.assertEqual(
+                space_api.update_profile({'display_name': bad})['code'], 'bad_request'
+            )
+        self.assertEqual(
+            space_api.update_profile({'bio': 'b' * 201})['code'], 'bad_request'
+        )
+        self.assertEqual(
+            space_api.update_profile({'display_name': 123})['code'], 'bad_request'
+        )
+
+        status = space_api.get_status({'space_id': sid})
+        self.assertTrue(status['success'], status)
+        self.assertEqual(status['account']['name'], '新昵称')
+        self.assertEqual(status['profiles'][acct]['display_name'], '新昵称')
+        self.assertEqual(status['profiles'][acct]['bio'], '这里是简介')
+        self.assertTrue(status['roles'])
+
+        png = b'\x89PNG\r\n\x1a\n' + b'p' * 256
+        sha = hashlib.sha256(png).hexdigest()
+        b64 = base64.b64encode(png).decode('ascii')
+        uploaded = space_api.update_profile({'avatar_b64': b64, 'avatar_mime': 'image/png'})
+        self.assertTrue(uploaded['success'], uploaded)
+        self.assertEqual(uploaded['avatar_sha256'], sha)
+        self.assertEqual(uploaded['display_name'], '新昵称')
+        self.assertEqual((store.root / 'avatars' / sha).read_bytes(), png)
+        fetched = space_api.get_avatar({'avatar_sha256': sha})
+        self.assertTrue(fetched['success'], fetched)
+        self.assertEqual(fetched['mime'], 'image/png')
+        self.assertEqual(fetched['data_b64'], b64)
+        self.assertEqual(
+            space_api.get_avatar({'avatar_sha256': '0' * 64})['code'], 'not_found'
+        )
+        self.assertEqual(
+            space_api.get_avatar({'avatar_sha256': 'bad'})['code'], 'bad_request'
+        )
+        again = space_api.update_profile({'avatar_b64': b64, 'avatar_mime': 'image/png'})
+        self.assertEqual(again['avatar_sha256'], sha)
+
+        self.assertEqual(
+            space_api.update_profile({
+                'avatar_b64': base64.b64encode(b'not-png').decode('ascii'),
+                'avatar_mime': 'image/png',
+            })['code'],
+            'bad_request',
+        )
+        self.assertEqual(
+            space_api.update_profile({'avatar_b64': '!!!', 'avatar_mime': 'image/png'})['code'],
+            'bad_request',
+        )
+        big = b'\x89PNG\r\n\x1a\n' + b'x' * (64 * 1024)
+        self.assertEqual(
+            space_api.update_profile({
+                'avatar_b64': base64.b64encode(big).decode('ascii'),
+                'avatar_mime': 'image/png',
+            })['code'],
+            'size_exceeded',
+        )
+        self.assertEqual(
+            space_api.update_profile({'avatar_b64': b64, 'avatar_mime': 'image/gif'})['code'],
+            'bad_request',
+        )
+        cleared = space_api.update_profile({'avatar_b64': ''})
+        self.assertTrue(cleared['success'], cleared)
+        self.assertEqual(cleared['avatar_sha256'], '')
+        self.assertEqual(space_api.get_avatar({'avatar_sha256': sha})['mime'], 'image/png')
+
+        peer_env = _add_peer(self._tmp, env, 'profilepeer')
+        peer_acct = peer_env['agent'].account_pub
+        ProfileRoleStore(store).update_profile(peer_acct, display_name='伙伴', bio='同行')
+        status2 = space_api.get_status({'space_id': sid})
+        self.assertIn(peer_acct, status2['profiles'])
+        member = next(
+            m for m in status2['roster']['members'] if m['account_pub'] == peer_acct
+        )
+        self.assertEqual(member['name'], '伙伴')
+        self.assertEqual(member['display_name'], '伙伴')
+        self.assertEqual(status2['profiles'][peer_acct]['bio'], '同行')
+
+    def test_space_roles_defaults_custom_rename_assign_delete(self) -> None:
+        env = self._env('rolesowner', '100.121.20.0/24')
+        sid = env['sid']
+        space_api = env['space_api']
+        acct = env['agent'].account_pub
+
+        listed = space_api.list_space_roles({'space_id': sid})
+        self.assertTrue(listed['success'], listed)
+        roles = {item['role_id']: item for item in listed['roles']}
+        self.assertEqual(roles['owner']['name'], '群主')
+        self.assertEqual(roles['owner']['position'], 0)
+        self.assertEqual(roles['admin']['name'], '管理员')
+        self.assertEqual(roles['admin']['position'], 1)
+        self.assertEqual(roles['member']['name'], '成员')
+        self.assertEqual(roles['member']['position'], 99)
+        for rid in ('owner', 'admin', 'member'):
+            self.assertTrue(roles[rid]['is_system'])
+            self.assertEqual(roles[rid]['color'], '')
+            self.assertEqual(roles[rid]['icon'], '')
+        self.assertIn(acct, roles['owner']['member_accounts'])
+        ordered = [(item['position'], item['role_id']) for item in listed['roles']]
+        self.assertEqual(ordered, sorted(ordered))
+
+        renamed = space_api.upsert_space_role({
+            'space_id': sid, 'role_id': 'owner', 'name': '老板',
+            'color': '#FFAA00', 'icon': '👑',
+        })
+        self.assertTrue(renamed['success'], renamed)
+        self.assertEqual(renamed['role']['role_id'], 'owner')
+        self.assertEqual(renamed['role']['name'], '老板')
+        self.assertEqual(renamed['role']['color'], '#FFAA00')
+        self.assertEqual(renamed['role']['icon'], '👑')
+        self.assertTrue(renamed['role']['is_system'])
+        self.assertEqual(renamed['role']['position'], 0)
+
+        for bad in (
+            {'name': ''},
+            {'name': 'x' * 33},
+            {'name': 'ok', 'color': 'red'},
+            {'name': 'ok', 'color': '#12345'},
+            {'name': 'ok', 'icon': '123456789'},
+            {'role_id': 'vip', 'name': 'VIP'},
+        ):
+            res = space_api.upsert_space_role({'space_id': sid, **bad})
+            self.assertEqual(res['code'], 'bad_request', (bad, res))
+
+        created = space_api.upsert_space_role({
+            'space_id': sid, 'name': 'VIP', 'color': '#00aa00', 'icon': '⭐', 'position': 2,
+        })
+        self.assertTrue(created['success'], created)
+        role = created['role']
+        self.assertRegex(role['role_id'], r'^role_[0-9a-f]{8}$')
+        self.assertFalse(role['is_system'])
+        self.assertEqual(role['position'], 2)
+        rid = role['role_id']
+        after = space_api.list_space_roles({'space_id': sid})['roles']
+        self.assertEqual([item['role_id'] for item in after], ['owner', 'admin', rid, 'member'])
+
+        edited = space_api.upsert_space_role({
+            'space_id': sid, 'role_id': rid, 'name': '星标',
+        })
+        self.assertEqual(edited['role']['name'], '星标')
+        self.assertEqual(edited['role']['color'], '#00aa00')
+
+        peer_env = _add_peer(self._tmp, env, 'rolespeer')
+        peer_acct = peer_env['agent'].account_pub
+        assigned = space_api.set_member_roles({
+            'space_id': sid, 'account_pub': peer_acct, 'role_ids': [rid],
+        })
+        self.assertTrue(assigned['success'], assigned)
+        self.assertEqual(assigned['role_ids'], [rid])
+        roles2 = {
+            item['role_id']: item
+            for item in space_api.list_space_roles({'space_id': sid})['roles']
+        }
+        self.assertEqual(roles2[rid]['member_accounts'], [peer_acct])
+        self.assertEqual(
+            space_api.set_member_roles({
+                'space_id': sid, 'account_pub': peer_acct, 'role_ids': ['owner'],
+            })['code'],
+            'bad_request',
+        )
+        self.assertEqual(
+            space_api.set_member_roles({
+                'space_id': sid, 'account_pub': peer_acct, 'role_ids': ['role_deadbeef'],
+            })['code'],
+            'bad_request',
+        )
+        self.assertEqual(
+            space_api.set_member_roles({
+                'space_id': sid, 'account_pub': peer_acct, 'role_ids': 'not-a-list',
+            })['code'],
+            'bad_request',
+        )
+        cleared = space_api.set_member_roles({
+            'space_id': sid, 'account_pub': peer_acct, 'role_ids': [],
+        })
+        self.assertTrue(cleared['success'], cleared)
+        self.assertEqual(cleared['role_ids'], [])
+
+        self.assertEqual(
+            space_api.delete_space_role({'space_id': sid, 'role_id': 'owner'})['code'],
+            'bad_request',
+        )
+        self.assertEqual(
+            space_api.delete_space_role({'space_id': sid, 'role_id': 'role_deadbeef'})['code'],
+            'not_found',
+        )
+        deleted = space_api.delete_space_role({'space_id': sid, 'role_id': rid})
+        self.assertTrue(deleted['success'], deleted)
+        self.assertTrue(deleted['deleted'])
+        self.assertNotIn(rid, [item['role_id'] for item in deleted['roles']])
+
+        status = space_api.get_status({'space_id': sid})
+        self.assertIn('profiles', status)
+        self.assertIn('roles', status)
+        self.assertTrue(any(
+            item['role_id'] == 'owner' and item['name'] == '老板'
+            for item in status['roles']
+        ))
+
+    def test_reactions_toggle_limits_channel_map_and_api_validation(self) -> None:
+        env = self._env('reactowner', '100.121.30.0/24')
+        sid = env['sid']
+        chat_api = env['chat_api']
+        space_api = env['space_api']
+        store: SpaceStore = env['store']
+        notifier = env['notifier']
+        acct = env['agent'].account_pub
+
+        sent = chat_api.send_message({
+            'space_id': sid, 'channel_id': 'general', 'body': 'react me',
+            'client_nonce': '91' * 16,
+        })
+        self.assertTrue(sent['success'], sent)
+        msg_id = sent['message']['msg_id']
+        revision = notifier.revision
+        toggled = chat_api.toggle_reaction({
+            'space_id': sid, 'channel_id': 'general', 'msg_id': msg_id, 'emoji': '👍',
+        })
+        self.assertTrue(toggled['success'], toggled)
+        self.assertGreater(notifier.revision, revision)
+        self.assertEqual(toggled['reactions'], [{
+            'emoji': '👍', 'count': 1, 'reacted_by_me': True, 'reactors': [acct],
+        }])
+
+        listed = chat_api.list_messages({'space_id': sid, 'channel_id': 'general'})
+        self.assertTrue(listed['success'], listed)
+        wire = next(m for m in listed['messages'] if m['msg_id'] == msg_id)
+        self.assertEqual(wire['reactions'][0]['emoji'], '👍')
+        self.assertEqual(wire['reactions'][0]['count'], 1)
+        self.assertTrue(wire['reactions'][0]['reacted_by_me'])
+
+        sent2 = chat_api.send_message({
+            'space_id': sid, 'channel_id': 'general', 'body': 'no reactions',
+            'client_nonce': '92' * 16,
+        })
+        self.assertTrue(sent2['success'], sent2)
+        msg2_id = sent2['message']['msg_id']
+        listed2 = chat_api.list_messages({'space_id': sid, 'channel_id': 'general'})
+        wire2 = next(m for m in listed2['messages'] if m['msg_id'] == msg2_id)
+        self.assertEqual(wire2['reactions'], [])
+
+        off = chat_api.toggle_reaction({
+            'space_id': sid, 'channel_id': 'general', 'msg_id': msg_id, 'emoji': '👍',
+        })
+        self.assertEqual(off['reactions'], [])
+        chat_api.toggle_reaction({
+            'space_id': sid, 'channel_id': 'general', 'msg_id': msg_id, 'emoji': '👍',
+        })
+        chat_api.toggle_reaction({
+            'space_id': sid, 'channel_id': 'general', 'msg_id': msg_id, 'emoji': '❤️',
+        })
+        channel_map = ProfileRoleStore(store).get_channel_reactions(sid, 'general', acct)
+        self.assertIn(msg_id, channel_map)
+        by_emoji = {item['emoji']: item for item in channel_map[msg_id]}
+        self.assertEqual(by_emoji['👍']['count'], 1)
+        self.assertTrue(by_emoji['❤️']['reacted_by_me'])
+
+        peer_acct = FakeAgent('reactpeer').account_pub
+        peer_reactions = ProfileRoleStore(store).toggle_reaction(
+            sid, 'general', msg_id, peer_acct, '👍'
+        )
+        peer_by_emoji = {item['emoji']: item for item in peer_reactions}
+        self.assertEqual(peer_by_emoji['👍']['count'], 2)
+        self.assertTrue(peer_by_emoji['👍']['reacted_by_me'])
+        self.assertIn(peer_acct, peer_by_emoji['👍']['reactors'])
+        ProfileRoleStore(store).toggle_reaction(sid, 'general', msg_id, peer_acct, '🔥')
+        owner_map = ProfileRoleStore(store).get_channel_reactions(sid, 'general', acct)
+        owner_emoji = next(item for item in owner_map[msg_id] if item['emoji'] == '👍')
+        self.assertTrue(owner_emoji['reacted_by_me'])
+        owner_fire = next(item for item in owner_map[msg_id] if item['emoji'] == '🔥')
+        self.assertFalse(owner_fire['reacted_by_me'])
+        self.assertEqual(owner_fire['reactors'], [peer_acct])
+
+        self.assertEqual(
+            chat_api.toggle_reaction({
+                'space_id': sid, 'channel_id': 'general', 'msg_id': msg_id, 'emoji': '',
+            })['code'],
+            'bad_request',
+        )
+        self.assertEqual(
+            chat_api.toggle_reaction({
+                'space_id': sid, 'channel_id': 'general', 'msg_id': msg_id, 'emoji': 'x' * 17,
+            })['code'],
+            'bad_request',
+        )
+        self.assertEqual(
+            chat_api.toggle_reaction({
+                'space_id': sid, 'channel_id': 'general', 'msg_id': '0' * 64, 'emoji': '👍',
+            })['code'],
+            'not_found',
+        )
+        self.assertEqual(
+            chat_api.toggle_reaction({
+                'space_id': sid, 'channel_id': 'general', 'msg_id': 'bad', 'emoji': '👍',
+            })['code'],
+            'bad_request',
+        )
+        self.assertEqual(
+            chat_api.toggle_reaction({
+                'space_id': sid, 'channel_id': 'missing', 'msg_id': msg_id, 'emoji': '👍',
+            })['code'],
+            'not_found',
+        )
+
+        outsider = FakeAgent('reactoutsider')
+        out_store = SpaceStore(self._tmp / 'reactoutsider-root', outsider)
+        out_store.ingest_space_bundle(sid, store.export_space_bundle(sid))
+        out_env = _make_api(out_store, outsider, self._tmp / 'downloads')
+        out_env['sid'] = sid
+        forbidden = out_env['chat_api'].toggle_reaction({
+            'space_id': sid, 'channel_id': 'general', 'msg_id': msg_id, 'emoji': '👍',
+        })
+        self.assertEqual(forbidden['code'], 'forbidden')
+
+        fresh = chat_api.send_message({
+            'space_id': sid, 'channel_id': 'general', 'body': 'limit',
+            'client_nonce': '93' * 16,
+        })
+        limit_id = fresh['message']['msg_id']
+        for idx in range(24):
+            res = chat_api.toggle_reaction({
+                'space_id': sid, 'channel_id': 'general', 'msg_id': limit_id,
+                'emoji': chr(0x1F600 + idx),
+            })
+            self.assertTrue(res['success'], res)
+        over = chat_api.toggle_reaction({
+            'space_id': sid, 'channel_id': 'general', 'msg_id': limit_id,
+            'emoji': chr(0x1F600 + 24),
+        })
+        self.assertEqual(over['code'], 'bad_request')
+        off_one = chat_api.toggle_reaction({
+            'space_id': sid, 'channel_id': 'general', 'msg_id': limit_id,
+            'emoji': chr(0x1F600),
+        })
+        self.assertTrue(off_one['success'], off_one)
+        added = chat_api.toggle_reaction({
+            'space_id': sid, 'channel_id': 'general', 'msg_id': limit_id,
+            'emoji': chr(0x1F600 + 24),
+        })
+        self.assertTrue(added['success'], added)
+        self.assertTrue(
+            (store.space_dir(sid) / 'chat' / 'general.reactions.json').is_file()
+        )
+        status = space_api.get_status({'space_id': sid})
+        self.assertTrue(status['success'], status)
 
 
 if __name__ == '__main__':
