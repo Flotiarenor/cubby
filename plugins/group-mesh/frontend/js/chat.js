@@ -1,0 +1,1685 @@
+/**
+ * group-mesh v3「文字频道」分片：签名安全文字消息、回复引用、四步附件上传、
+ * 后台附件拉取状态、内联栅格图片预览、频道管理与归档、未读同步与缺口/冲突提示。
+ *
+ * 装载期只在 window 上注册 GroupMeshChat，不直接访问 DOM；由 js/app.js 在
+ * DOMContentLoaded 时注入依赖并驱动当前空间上下文切换。
+ *
+ * 安全边界：
+ *   - 所有消息正文、频道名/主题、附件文件名与 MOTD 等外部字符串一律转义后渲染，
+ *     不把任何远端文本当 HTML 插入；
+ *   - 正文中的链接只允许 http: / https:，javascript: / data: 等协议原样作为纯文本；
+ *   - 内联图片预览只接受 image/png、image/jpeg、image/webp、image/gif 且仅在
+ *     附件已完成缓存（cached）时按受控 URL 渲染。
+ */
+(function () {
+  'use strict';
+
+  var IMAGE_MIME_WHITELIST = {
+    'image/png': true,
+    'image/jpeg': true,
+    'image/webp': true,
+    'image/gif': true
+  };
+  var MAX_ATTACHMENTS = 4;
+  var MAX_ATTACHMENT_BYTES = 8388608;
+  var MAX_BODY_CHARS = 4000;
+  var MAX_BODY_BYTES = 16384;
+  var DEFAULT_CHUNK_SIZE = 262144;
+
+  var deps = null;
+  var bound = false;
+  var state = {
+    spaceId: '',
+    channels: [],
+    channelsLoaded: false,
+    channelsUnsupported: false,
+    canManage: false,
+    activeChannelId: '',
+    messages: [],
+    hasMore: false,
+    nextCursor: null,
+    loadedKey: '',
+    loading: false,
+    sending: false,
+    replyTo: '',
+    inputNonce: '',
+    inputNonceKey: '',
+    pendingAttachments: [],
+    uploads: [],
+    attachmentStates: {},
+    savedPaths: {},
+    fetchTimers: {},
+    noticeItems: [],
+    equivocations: [],
+    visible: true,
+    disposed: false,
+    isComposing: false,
+    lastMarkedArrival: {},
+    channelsSeq: 0,
+    messagesSeq: 0,
+    channelModalMode: 'create',
+    channelModalChannelId: ''
+  };
+
+  // ── 纯渲染辅助（不依赖 DOM，供浏览器与无头门禁直接调用）──────────────
+
+  function escapeHtml(text) {
+    return String(text === null || text === undefined ? '' : text)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function sanitizeUrl(raw) {
+    if (typeof raw !== 'string') { return ''; }
+    var value = raw.trim();
+    if (!/^https?:\/\//i.test(value)) { return ''; }
+    if (/[\u0000-\u001f\u007f]/.test(value)) { return ''; }
+    return value;
+  }
+
+  function sanitizePreviewUrl(raw) {
+    if (typeof raw !== 'string') { return ''; }
+    var value = raw.trim();
+    if (!value) { return ''; }
+    if (/[\u0000-\u001f\u007f]/.test(value)) { return ''; }
+    if (value.charAt(0) === '/') {
+      return value.charAt(1) === '/' ? '' : value;
+    }
+    if (/^https?:\/\//i.test(value)) { return value; }
+    return '';
+  }
+
+  function renderEscapedTextWithLinks(text) {
+    var source = String(text === null || text === undefined ? '' : text);
+    var out = '';
+    var last = 0;
+    var re = /https?:\/\/[^\s<>"']+/gi;
+    var match;
+    while ((match = re.exec(source)) !== null) {
+      out += escapeHtml(source.slice(last, match.index));
+      var url = match[0];
+      var trailing = '';
+      while (/[.,;:!?)\]}]+$/.test(url)) {
+        trailing = url.slice(-1) + trailing;
+        url = url.slice(0, -1);
+      }
+      var safe = sanitizeUrl(url);
+      if (safe) {
+        out += '<a class="gm-chat-link" href="' + escapeHtml(safe) +
+          '" target="_blank" rel="noopener noreferrer">' + escapeHtml(url) + '</a>';
+      } else {
+        out += escapeHtml(url);
+      }
+      out += escapeHtml(trailing);
+      last = match.index + match[0].length;
+    }
+    out += escapeHtml(source.slice(last));
+    return out;
+  }
+
+  function renderPlainSegment(text) {
+    if (!text) { return ''; }
+    return renderEscapedTextWithLinks(text).replace(/\r\n|\r|\n/g, '<br>');
+  }
+
+  /**
+   * 渲染消息正文为安全 HTML：所有字符先转义，只有显式 http/https 链接变成 <a>；
+   * ``` 代码块只按纯文本放进 <pre>，不解析其中的任何标记。
+   */
+  function renderMessageBody(text) {
+    var raw = String(text === null || text === undefined ? '' : text);
+    var out = '';
+    var last = 0;
+    var re = /```([\s\S]*?)```/g;
+    var match;
+    while ((match = re.exec(raw)) !== null) {
+      out += renderPlainSegment(raw.slice(last, match.index));
+      out += '<pre class="gm-chat-code">' + escapeHtml(match[1].replace(/^\r?\n/, '')) + '</pre>';
+      last = match.index + match[0].length;
+    }
+    out += renderPlainSegment(raw.slice(last));
+    return out;
+  }
+
+  function fallbackFormatTime(unixSec) {
+    if (!unixSec) { return '-'; }
+    try {
+      return new Date(Number(unixSec) * 1000).toLocaleString('zh-CN', { hour12: false });
+    } catch (_e) {
+      return String(unixSec);
+    }
+  }
+
+  function formatTime(unixSec) {
+    if (deps && typeof deps.formatTime === 'function') {
+      return deps.formatTime(unixSec);
+    }
+    return fallbackFormatTime(unixSec);
+  }
+
+  function formatSize(bytes) {
+    if (deps && typeof deps.formatSize === 'function') {
+      return deps.formatSize(bytes);
+    }
+    var value = Number(bytes);
+    if (!isFinite(value) || value <= 0) { return '0 B'; }
+    var units = ['B', 'KiB', 'MiB', 'GiB'];
+    var index = 0;
+    while (value >= 1024 && index < units.length - 1) {
+      value /= 1024;
+      index += 1;
+    }
+    return (index === 0 ? String(Math.round(value)) : value.toFixed(1)) + ' ' + units[index];
+  }
+
+  function shortKey(key) {
+    var text = String(key || '');
+    if (text.length <= 16) { return text; }
+    return text.slice(0, 10) + '…' + text.slice(-6);
+  }
+
+  function isImagePreviewMime(mime) {
+    return Object.prototype.hasOwnProperty.call(IMAGE_MIME_WHITELIST, String(mime || '').toLowerCase());
+  }
+
+  function attachmentStateOf(message, attachment, stateMap) {
+    var sha = attachment && attachment.sha256 ? String(attachment.sha256) : '';
+    if (sha && stateMap && stateMap[sha]) {
+      return stateMap[sha];
+    }
+    var local = message && message.local;
+    if (local && local.attachment_state) {
+      if (typeof local.attachment_state === 'string') {
+        return { state: local.attachment_state };
+      }
+      if (typeof local.attachment_state === 'object' && sha && local.attachment_state[sha]) {
+        var value = local.attachment_state[sha];
+        return typeof value === 'string' ? { state: value } : value;
+      }
+    }
+    return { state: 'remote_only' };
+  }
+
+  function attachmentStateLabel(entry) {
+    var code = entry && entry.state ? String(entry.state) : 'remote_only';
+    if (code === 'cached') { return '已缓存'; }
+    if (code === 'fetching') {
+      var done = Number(entry.bytes_done || 0);
+      var total = Number(entry.total_bytes || 0);
+      if (total > 0) {
+        return '拉取中 ' + Math.min(100, Math.round(done * 100 / total)) + '%';
+      }
+      return '拉取中…';
+    }
+    if (code === 'failed') { return '拉取失败'; }
+    if (code === 'evicted') { return '缓存已清理'; }
+    if (code === 'ready') { return '待发送'; }
+    if (code === 'uploading') { return '上传中'; }
+    return '未缓存';
+  }
+
+  function renderAttachmentHtml(message, attachment, options) {
+    var opts = options || {};
+    var sha = attachment && attachment.sha256 ? String(attachment.sha256) : '';
+    var name = attachment && attachment.name ? String(attachment.name) : '附件';
+    var mime = attachment && attachment.mime ? String(attachment.mime) : 'application/octet-stream';
+    var size = Number(attachment && attachment.size ? attachment.size : 0);
+    var entry = attachmentStateOf(message, attachment, opts.stateMap);
+    var code = entry && entry.state ? String(entry.state) : 'remote_only';
+    var previewAllowed = isImagePreviewMime(mime);
+    var actions = [];
+    if (sha) {
+      if (code === 'cached') {
+        actions.push('<button type="button" class="btn btn-sm" data-chat-save="' + escapeHtml(sha) +
+          '">保存到下载</button>');
+      } else if (code === 'fetching') {
+        actions.push('<span class="gm-hint-inline">后台拉取中，可继续浏览其他消息</span>');
+      } else if (code === 'failed') {
+        actions.push('<button type="button" class="btn btn-sm" data-chat-fetch="' + escapeHtml(sha) +
+          '">重试拉取</button>');
+      } else {
+        actions.push('<button type="button" class="btn btn-sm" data-chat-fetch="' + escapeHtml(sha) +
+          '">拉取附件</button>');
+      }
+    }
+    var html =
+      '<div class="gm-chat-attachment" data-attachment-sha="' + escapeHtml(sha) + '">' +
+        '<div class="gm-chat-attachment-info">' +
+          '<span class="gm-chat-attachment-name">' + escapeHtml(name) + '</span>' +
+          '<span class="gm-hint-inline">' + escapeHtml(mime) + ' · ' + escapeHtml(formatSize(size)) +
+            ' · <span class="gm-chat-att-state" data-state="' + escapeHtml(code) + '">' +
+              escapeHtml(attachmentStateLabel(entry)) +
+            '</span></span>' +
+        '</div>' +
+        '<div class="gm-actions">' + actions.join('') + '</div>';
+    if (entry && entry.error) {
+      html += '<div class="gm-chat-att-error">' + escapeHtml(String(entry.error)) + '</div>';
+    }
+    var saved = sha && opts.savedPaths ? opts.savedPaths[sha] : '';
+    if (saved) {
+      html += '<div class="gm-chat-saved-path">已保存到：<code>' + escapeHtml(saved) + '</code></div>';
+    }
+    if (previewAllowed) {
+      var previewUrl = code === 'cached' ? sanitizePreviewUrl(entry && entry.url) : '';
+      if (previewUrl) {
+        html += '<img class="gm-chat-preview" src="' + escapeHtml(previewUrl) +
+          '" alt="' + escapeHtml(name) + '" loading="lazy">';
+      } else {
+        html += '<div class="gm-hint-inline gm-chat-preview-hint">仅 PNG / JPEG / WebP / GIF 在缓存后内联预览；SVG / HTML 一律按普通文件处理。</div>';
+      }
+    }
+    html += '</div>';
+    return html;
+  }
+
+  /**
+   * 渲染一条消息为安全 HTML。message 为后端 wire 字段（已验签）+ local；
+   * options: { authorName, stateMap, savedPaths, replyText }。
+   */
+  function renderMessage(message, options) {
+    var msg = message || {};
+    var opts = options || {};
+    var msgId = String(msg.msg_id || '');
+    var body = String(msg.body === null || msg.body === undefined ? '' : msg.body);
+    var authorName = opts.authorName
+      ? String(opts.authorName)
+      : shortKey(msg.author_device || msg.author_account || '成员');
+    var equivocation = Boolean(
+      (msg.local && msg.local.equivocation) || msg.equivocation
+    );
+    var attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
+    var html =
+      '<article class="gm-chat-msg" data-msg-id="' + escapeHtml(msgId) + '">' +
+        '<header class="gm-chat-msg-head">' +
+          '<strong class="gm-chat-author">' + escapeHtml(authorName) + '</strong>' +
+          '<span class="gm-chat-time">' + escapeHtml(formatTime(msg.created_at)) + '</span>' +
+          (equivocation
+            ? '<span class="gm-badge gm-badge-danger">签名流存在冲突（equivocation）</span>'
+            : '') +
+          '<button type="button" class="btn btn-sm" data-chat-reply="' + escapeHtml(msgId) +
+            '">回复</button>' +
+        '</header>';
+    if (msg.reply_to) {
+      html +=
+        '<div class="gm-chat-reply-quote">' +
+          '<span class="gm-hint-inline">回复 <span class="gm-mono">' + escapeHtml(shortKey(msg.reply_to)) + '</span></span>' +
+          (opts.replyText
+            ? '<span class="gm-chat-reply-snippet">' + renderMessageBody(String(opts.replyText)) + '</span>'
+            : '') +
+        '</div>';
+    }
+    if (body) {
+      html += '<div class="gm-chat-msg-body">' + renderMessageBody(body) + '</div>';
+    }
+    if (attachments.length) {
+      html += '<div class="gm-chat-attachments">' + attachments.map(function (att) {
+        return renderAttachmentHtml(msg, att, opts);
+      }).join('') + '</div>';
+    }
+    html += '</article>';
+    return html;
+  }
+
+  // ── DOM 与状态辅助 ────────────────────────────────────────────────────
+
+  function el(id) {
+    return document.getElementById(id);
+  }
+
+  function toast(message) {
+    if (deps && typeof deps.toast === 'function') { deps.toast(message); }
+  }
+
+  function showError(message) {
+    if (deps && typeof deps.showError === 'function') { deps.showError(message); }
+  }
+
+  function errorText(result, fallback) {
+    var code = result && result.code ? String(result.code) : '';
+    var map = {
+      channel_archived: '该频道已归档，不能发送消息（历史仍可阅读）。',
+      channel_limit: '频道数量已达上限。',
+      rate_limited: '操作过于频繁，请稍后再试。',
+      message_too_large: '消息内容过长，请精简后再试。',
+      clock_skew: '本机时间与空间时间偏差过大，请校准系统时钟后重试。',
+      nonce_conflict: '消息重试编号冲突，请重新发送。',
+      chat_storage_full: '聊天存储空间已满，无法继续操作。',
+      forbidden: '当前账号没有此操作的权限。',
+      policy_permission_denied: '当前账号没有此操作的权限。',
+      stale_head: '空间名单已更新，请重试。',
+      space_conflicted: '空间名单正在分叉冲突，暂时不能写入。',
+      unsupported: '当前版本尚未接入该功能。',
+      invalid_offset: '上传分块顺序不正确，请重新上传。',
+      upload_not_found: '上传任务已不存在，请重新选择附件。',
+      blob_mismatch: '附件校验失败（内容与摘要不一致），请重新上传。',
+      size_exceeded: '附件超过大小限制（单文件 ≤ 8 MiB）。',
+      not_found: '未找到对应内容。',
+      file_exists: '目标位置已有同名文件，请改名后重试。',
+      bad_request: '请求参数不正确。',
+      invalid_cursor: '分页游标无效，请刷新消息列表。'
+    };
+    if (code && map[code]) { return map[code]; }
+    if (result && result.error) { return String(result.error); }
+    return fallback || '操作失败';
+  }
+
+  function call(method, args) {
+    if (!deps || typeof deps.call !== 'function') {
+      return Promise.reject(new Error('Bridge 不可用'));
+    }
+    return deps.call(method, args || {});
+  }
+
+  function findChannel(channelId) {
+    for (var i = 0; i < state.channels.length; i += 1) {
+      if (state.channels[i].channel_id === channelId) { return state.channels[i]; }
+    }
+    return null;
+  }
+
+  function isUsableChannel(channelId) {
+    var ch = findChannel(channelId);
+    return Boolean(ch && !ch.archived);
+  }
+
+  function normalizeChannel(raw) {
+    var item = raw && typeof raw === 'object' ? raw : {};
+    return {
+      channel_id: String(item.channel_id || ''),
+      kind: String(item.kind || 'text'),
+      name: String(item.name || item.channel_id || ''),
+      topic: String(item.topic || ''),
+      archived: Boolean(item.archived),
+      created_at: item.created_at || 0,
+      unread_count: Number(item.unread_count || 0)
+    };
+  }
+
+  function deriveCanManage() {
+    var st = deps && typeof deps.getStatus === 'function' ? deps.getStatus() : null;
+    var caps = (st && st.capabilities) || {};
+    if (typeof caps.can_manage_channels === 'boolean') { return caps.can_manage_channels; }
+    return Boolean(st && st.space && st.space.role === 'owner');
+  }
+
+  function baseHeadId() {
+    if (deps && typeof deps.getBaseHeadId === 'function') {
+      return String(deps.getBaseHeadId() || '');
+    }
+    return '';
+  }
+
+  function notifyChannelsChanged() {
+    if (deps && typeof deps.onChannelsChanged === 'function') {
+      deps.onChannelsChanged(state.channels.slice(), state.canManage);
+    }
+  }
+
+  function renderHeader() {
+    var nameEl = el('chat-channel-name');
+    var topicEl = el('chat-channel-topic');
+    var manageBtn = el('btn-chat-manage');
+    var archivedBtn = el('btn-chat-archived');
+    var input = el('chat-input');
+    var sendBtn = el('btn-chat-send');
+    var attachBtn = el('btn-chat-attach');
+    var ch = findChannel(state.activeChannelId);
+    var displayName = ch ? (ch.name || ch.channel_id) : (state.activeChannelId === 'general' ? '综合' : (state.activeChannelId || '文字频道'));
+    var subtitle = ch && ch.topic
+      ? ch.topic
+      : '成员私密签名文字频道：ML-DSA-65 设备签名 + 后量子 TLS 传输（不是群组端到端加密）';
+    if (nameEl) { nameEl.textContent = displayName; }
+    if (topicEl) { topicEl.textContent = subtitle; }
+    var archived = Boolean(ch && ch.archived);
+    var archivedCount = state.channels.filter(function (item) { return item.archived; }).length;
+    if (manageBtn) {
+      manageBtn.hidden = !state.canManage || !ch;
+      manageBtn.disabled = !ch;
+    }
+    if (archivedBtn) {
+      archivedBtn.hidden = !state.canManage || archivedCount <= 0;
+      archivedBtn.textContent = '已归档（' + archivedCount + '）';
+    }
+    if (input) {
+      input.disabled = archived || state.channelsUnsupported;
+      input.placeholder = archived
+        ? '该频道已归档，历史可读但不可发送'
+        : (state.channelsUnsupported
+          ? '当前版本尚未接入文字频道'
+          : '输入消息，Enter 发送，Shift+Enter 换行');
+    }
+    if (sendBtn) { sendBtn.disabled = archived || state.channelsUnsupported; }
+    if (attachBtn) { attachBtn.disabled = archived || state.channelsUnsupported; }
+    var panel = el('panel-chat');
+    if (panel) {
+      panel.setAttribute('data-title', displayName || '文字频道');
+      panel.setAttribute('data-sub', subtitle);
+    }
+  }
+
+  function renderNotices() {
+    var box = el('chat-notices');
+    if (!box) { return; }
+    if (!state.noticeItems.length) {
+      box.hidden = true;
+      box.innerHTML = '';
+      return;
+    }
+    box.hidden = false;
+    box.innerHTML = state.noticeItems.map(function (item) {
+      var level = item.level === 'danger' ? ' danger' : (item.level === 'muted' ? ' muted' : '');
+      return '<div class="gm-chat-notice' + level + '">' + escapeHtml(item.text) + '</div>';
+    }).join('');
+  }
+
+  function replyTextFor(message, byId) {
+    if (!message || !message.reply_to) { return ''; }
+    var target = byId[message.reply_to];
+    if (!target) { return ''; }
+    var body = String(target.body || '');
+    if (body.length > 80) { return body.slice(0, 80) + '…'; }
+    return body;
+  }
+
+  function authorNameFor(message) {
+    var st = deps && typeof deps.getStatus === 'function' ? deps.getStatus() : null;
+    var roster = st && st.roster;
+    if (!roster || !Array.isArray(roster.members)) { return ''; }
+    var account = message && message.author_account ? String(message.author_account) : '';
+    if (!account) { return ''; }
+    for (var i = 0; i < roster.members.length; i += 1) {
+      var member = roster.members[i];
+      if (member && member.account_pub === account) {
+        return String(member.name || '成员');
+      }
+    }
+    return '';
+  }
+
+  function renderMessages() {
+    var box = el('chat-messages');
+    if (!box) { return; }
+    if (!state.messages.length) {
+      var emptyText = state.channelsUnsupported
+        ? '当前版本尚未接入文字频道功能。'
+        : '这个频道还没有消息，发送第一条消息吧。';
+      box.innerHTML =
+        '<div class="empty-state empty-state--inline"><div class="empty-state-text">' +
+          escapeHtml(emptyText) +
+        '</div></div>';
+      return;
+    }
+    var byId = {};
+    state.messages.forEach(function (msg) {
+      if (msg && msg.msg_id) { byId[msg.msg_id] = msg; }
+    });
+    var html = '';
+    if (state.hasMore) {
+      html +=
+        '<div class="gm-chat-load-more">' +
+          '<button type="button" class="btn btn-sm" id="btn-chat-load-earlier">加载更早消息</button>' +
+        '</div>';
+    }
+    html += state.messages.map(function (msg) {
+      return renderMessage(msg, {
+        authorName: authorNameFor(msg),
+        stateMap: state.attachmentStates,
+        savedPaths: state.savedPaths,
+        replyText: replyTextFor(msg, byId)
+      });
+    }).join('');
+    box.innerHTML = html;
+  }
+
+  function scrollToBottom() {
+    var box = el('chat-messages');
+    if (box) { box.scrollTop = box.scrollHeight; }
+  }
+
+  function renderReplyBar() {
+    var bar = el('chat-reply-bar');
+    if (!bar) { return; }
+    if (!state.replyTo) {
+      bar.hidden = true;
+      bar.innerHTML = '';
+      return;
+    }
+    bar.hidden = false;
+    var target = null;
+    for (var i = 0; i < state.messages.length; i += 1) {
+      if (state.messages[i].msg_id === state.replyTo) { target = state.messages[i]; break; }
+    }
+    var snippet = target ? String(target.body || '').slice(0, 80) : shortKey(state.replyTo);
+    bar.innerHTML =
+      '<span>正在回复 <span class="gm-mono">' + escapeHtml(shortKey(state.replyTo)) + '</span>' +
+        (snippet ? ('：' + escapeHtml(snippet)) : '') + '</span>' +
+      '<button type="button" class="btn btn-sm" id="btn-chat-cancel-reply">取消回复</button>';
+  }
+
+  function uploadPercent(task) {
+    if (!task || !task.size) { return 0; }
+    var total = task.state === 'uploading' || task.state === 'reading'
+      ? Number(task.size)
+      : (task.total || Number(task.size));
+    if (total <= 0) { return 0; }
+    var done = task.state === 'done' ? total : Number(task.progress || 0);
+    return Math.max(0, Math.min(100, Math.round(done * 100 / total)));
+  }
+
+  function renderAttachmentBar() {
+    var bar = el('chat-attachment-bar');
+    if (!bar) { return; }
+    if (!state.pendingAttachments.length && !state.uploads.length) {
+      bar.hidden = true;
+      bar.innerHTML = '';
+      return;
+    }
+    bar.hidden = false;
+    var parts = [];
+    state.pendingAttachments.forEach(function (ref, index) {
+      parts.push(
+        '<span class="gm-chat-pending-att">' +
+          '<span>' + escapeHtml(ref.name || '附件') + ' · 待发送</span>' +
+          '<button type="button" class="btn btn-sm" data-chat-remove-attachment="' + index + '"' +
+            ' aria-label="移除附件">移除</button>' +
+        '</span>'
+      );
+    });
+    state.uploads.forEach(function (task) {
+      var label = task.state === 'failed'
+        ? '上传失败：' + (task.error || '未知错误')
+        : (task.state === 'reading'
+          ? '正在计算摘要…'
+          : '正在上传 ' + uploadPercent(task) + '%');
+      parts.push(
+        '<span class="gm-chat-upload-task" data-state="' + escapeHtml(task.state || '') + '">' +
+          '<span>' + escapeHtml(task.name || '附件') + ' · ' + escapeHtml(label) + '</span>' +
+          '<button type="button" class="btn btn-sm" data-chat-cancel-upload="' + escapeHtml(task.id) + '">' +
+            (task.state === 'failed' ? '移除' : '取消') +
+          '</button>' +
+        '</span>'
+      );
+    });
+    bar.innerHTML = parts.join('');
+  }
+
+  function randomHex32() {
+    var bytes = new Uint8Array(16);
+    var cryptoObj = (typeof window !== 'undefined' && window.crypto) ? window.crypto : null;
+    if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+      cryptoObj.getRandomValues(bytes);
+    } else {
+      for (var i = 0; i < 16; i += 1) { bytes[i] = Math.floor(Math.random() * 256); }
+    }
+    var hex = '';
+    for (var j = 0; j < 16; j += 1) {
+      hex += (bytes[j] < 16 ? '0' : '') + bytes[j].toString(16);
+    }
+    return hex;
+  }
+
+  function bytesToBase64(bytes) {
+    var binary = '';
+    var chunk = 0x8000;
+    for (var i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + chunk, bytes.length)));
+    }
+    return btoa(binary);
+  }
+
+  function digestSha256Hex(buffer) {
+    var cryptoObj = (typeof window !== 'undefined' && window.crypto) ? window.crypto : null;
+    if (!cryptoObj || !cryptoObj.subtle || typeof cryptoObj.subtle.digest !== 'function') {
+      return Promise.reject(new Error('当前环境不支持本地 SHA-256 校验，无法上传附件'));
+    }
+    return cryptoObj.subtle.digest('SHA-256', buffer).then(function (hash) {
+      var bytes = new Uint8Array(hash);
+      var hex = '';
+      for (var i = 0; i < bytes.length; i += 1) {
+        hex += (bytes[i] < 16 ? '0' : '') + bytes[i].toString(16);
+      }
+      return hex;
+    });
+  }
+
+  function readFileBuffer(file) {
+    if (file && typeof file.arrayBuffer === 'function') {
+      return file.arrayBuffer();
+    }
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () { resolve(reader.result); };
+      reader.onerror = function () { reject(reader.error || new Error('读取文件失败')); };
+      reader.readAsArrayBuffer(file);
+    });
+  }
+
+  // ── 频道与消息加载 ────────────────────────────────────────────────────
+
+  function stopAllFetchTimers() {
+    Object.keys(state.fetchTimers).forEach(function (sha) {
+      clearTimeout(state.fetchTimers[sha]);
+      delete state.fetchTimers[sha];
+    });
+  }
+
+  function resetSpaceState(spaceId) {
+    stopAllFetchTimers();
+    // 切空间时保留当前频道 id 作为候选，由新空间的频道目录决定沿用还是回退。
+    var keepActiveChannel = spaceId ? state.activeChannelId : '';
+    state.spaceId = spaceId || '';
+    state.channels = [];
+    state.channelsLoaded = false;
+    state.channelsUnsupported = false;
+    state.canManage = false;
+    state.activeChannelId = keepActiveChannel;
+    state.messages = [];
+    state.hasMore = false;
+    state.nextCursor = null;
+    state.loadedKey = '';
+    state.loading = false;
+    state.sending = false;
+    state.replyTo = '';
+    state.inputNonce = '';
+    state.inputNonceKey = '';
+    state.pendingAttachments = [];
+    state.uploads = [];
+    state.attachmentStates = {};
+    state.savedPaths = {};
+    state.noticeItems = [];
+    state.equivocations = [];
+    state.lastMarkedArrival = {};
+  }
+
+  function setSpaceContext(spaceId) {
+    var next = spaceId || '';
+    if (!next) {
+      resetSpaceState('');
+      renderHeader();
+      renderMessages();
+      renderReplyBar();
+      renderAttachmentBar();
+      renderNotices();
+      notifyChannelsChanged();
+      return Promise.resolve();
+    }
+    if (state.spaceId === next) {
+      return loadChannels({ reloadMessages: true });
+    }
+    resetSpaceState(next);
+    renderHeader();
+    renderMessages();
+    renderReplyBar();
+    renderAttachmentBar();
+    renderNotices();
+    return loadChannels({ reloadMessages: false });
+  }
+
+  function pickFallbackChannelId() {
+    var general = findChannel('general');
+    if (general && !general.archived) { return 'general'; }
+    return '';
+  }
+
+  function reconcileActiveChannel() {
+    if (state.activeChannelId && isUsableChannel(state.activeChannelId)) {
+      return false;
+    }
+    var fallback = pickFallbackChannelId();
+    var changed = state.activeChannelId !== fallback;
+    state.activeChannelId = fallback;
+    if (changed) {
+      state.messages = [];
+      state.hasMore = false;
+      state.nextCursor = null;
+      state.loadedKey = '';
+      state.replyTo = '';
+      renderReplyBar();
+    }
+    return changed;
+  }
+
+  function loadChannels(options) {
+    var opts = options || {};
+    var sid = state.spaceId;
+    if (!sid || !deps) { return Promise.resolve(); }
+    var seq = state.channelsSeq + 1;
+    state.channelsSeq = seq;
+    return call('list_channels', { space_id: sid }).then(function (res) {
+      if (state.spaceId !== sid || state.channelsSeq !== seq) { return; }
+      if (!res || res.success === false) {
+        var code = res && res.code ? String(res.code) : '';
+        state.channelsLoaded = true;
+        state.channelsUnsupported = code === 'unsupported';
+        state.channels = [{
+          channel_id: 'general',
+          kind: 'text',
+          name: '综合',
+          topic: '',
+          archived: false,
+          created_at: 0,
+          unread_count: 0
+        }];
+        state.canManage = false;
+        reconcileActiveChannel();
+        if (!state.channelsUnsupported) {
+          state.noticeItems = [{ level: 'warn', text: errorText(res, '读取文字频道失败') }];
+        } else {
+          state.noticeItems = [{ level: 'muted', text: '当前版本尚未接入文字频道功能。' }];
+        }
+        renderHeader();
+        renderMessages();
+        renderNotices();
+        notifyChannelsChanged();
+        if (deps.isChatActive && deps.isChatActive() && !state.loading) {
+          return loadMessages({ reset: true });
+        }
+        return;
+      }
+      state.channelsUnsupported = false;
+      var rawChannels = Array.isArray(res.channels) ? res.channels : [];
+      state.channels = rawChannels.map(normalizeChannel).filter(function (item) {
+        return Boolean(item.channel_id);
+      });
+      state.canManage = typeof res.can_manage === 'boolean'
+        ? res.can_manage
+        : deriveCanManage();
+      state.channelsLoaded = true;
+      reconcileActiveChannel();
+      renderHeader();
+      renderMessages();
+      notifyChannelsChanged();
+      if (opts.reloadMessages !== false && state.activeChannelId && deps.isChatActive && deps.isChatActive()) {
+        if (isUsableChannel(state.activeChannelId) && !state.loading) {
+          return loadMessages({ reset: true });
+        }
+      }
+    }).catch(function (err) {
+      if (state.spaceId !== sid || state.channelsSeq !== seq) { return; }
+      state.channelsLoaded = true;
+      state.channelsUnsupported = true;
+      if (!state.channels.length) {
+        state.channels = [{
+          channel_id: 'general',
+          kind: 'text',
+          name: '综合',
+          topic: '',
+          archived: false,
+          created_at: 0,
+          unread_count: 0
+        }];
+      }
+      state.canManage = false;
+      if (!state.activeChannelId) { state.activeChannelId = 'general'; }
+      state.noticeItems = [{ level: 'warn', text: '读取文字频道失败：' + String(err && err.message ? err.message : err) }];
+      renderHeader();
+      renderNotices();
+      notifyChannelsChanged();
+    });
+  }
+
+  function loadMessages(options) {
+    var opts = options || {};
+    var sid = state.spaceId;
+    var cid = state.activeChannelId;
+    if (!sid || !cid || !deps) { return Promise.resolve(); }
+    var args = { space_id: sid, channel_id: cid, limit: 50 };
+    if (!opts.reset && state.nextCursor) {
+      args.before_cursor = state.nextCursor;
+    }
+    var seq = state.messagesSeq + 1;
+    state.messagesSeq = seq;
+    state.loading = true;
+    return call('list_messages', args).then(function (res) {
+      state.loading = false;
+      if (state.spaceId !== sid || state.activeChannelId !== cid || state.messagesSeq !== seq) { return; }
+      if (!res || res.success === false) {
+        var code = res && res.code ? String(res.code) : '';
+        state.noticeItems = [{
+          level: code === 'unsupported' ? 'muted' : 'warn',
+          text: code === 'unsupported'
+            ? '当前版本尚未接入文字频道功能。'
+            : errorText(res, '读取消息失败')
+        }];
+        state.loadedKey = sid + ':' + cid;
+        renderNotices();
+        renderMessages();
+        return;
+      }
+      var incoming = Array.isArray(res.messages) ? res.messages : [];
+      var notices = [];
+      if (res.floor_notice) {
+        notices.push({ level: 'warn', text: String(res.floor_notice) });
+      }
+      if (res.missing_history) {
+        if (Array.isArray(res.missing_history)) {
+          notices.push({ level: 'warn', text: '部分历史消息缺失：' + res.missing_history.map(String).join('、') });
+        } else {
+          notices.push({ level: 'warn', text: String(res.missing_history) });
+        }
+      }
+      if (res.truncated_notice) {
+        notices.push({ level: 'warn', text: String(res.truncated_notice) });
+      }
+      if (res.gaps && (Array.isArray(res.gaps) ? res.gaps.length : true)) {
+        notices.push({ level: 'warn', text: '部分消息流存在未补齐的缺口，已保留可用消息。' });
+      }
+      if (Array.isArray(res.equivocations) && res.equivocations.length) {
+        notices.push({
+          level: 'danger',
+          text: '发现签名流冲突（equivocation）：同一序号出现两份不同签名消息，已保留双方证据，请核实设备或重新配对。'
+        });
+      }
+      if (res.stream_states && typeof res.stream_states === 'object') {
+        var unrecoverable = false;
+        var removed = false;
+        Object.keys(res.stream_states).forEach(function (key) {
+          var streamState = res.stream_states[key];
+          if (!streamState) { return; }
+          if (streamState.gap_status === 'unrecoverable') { unrecoverable = true; }
+          if (streamState.removed) { removed = true; }
+        });
+        if (unrecoverable) {
+          notices.push({ level: 'warn', text: '存在无法补齐的历史缺口（unrecoverable）：其他在线成员都没有该消息，已停止重试。' });
+        }
+        if (removed) {
+          notices.push({ level: 'warn', text: '部分消息作者已被移出空间：旧历史保留只读，不再继续同步。' });
+        }
+      }
+      state.noticeItems = notices;
+      state.equivocations = Array.isArray(res.equivocations) ? res.equivocations : [];
+      if (opts.reset) {
+        state.messages = incoming;
+        state.hasMore = Boolean(res.has_more);
+        state.nextCursor = res.next_cursor || null;
+        state.loadedKey = sid + ':' + cid;
+        renderNotices();
+        renderMessages();
+        scrollToBottom();
+      } else {
+        var box = el('chat-messages');
+        var oldHeight = box ? box.scrollHeight : 0;
+        var oldTop = box ? box.scrollTop : 0;
+        var seen = {};
+        state.messages.forEach(function (msg) { if (msg && msg.msg_id) { seen[msg.msg_id] = true; } });
+        var older = incoming.filter(function (msg) {
+          return msg && msg.msg_id && !seen[msg.msg_id];
+        });
+        state.messages = older.concat(state.messages);
+        state.hasMore = Boolean(res.has_more);
+        state.nextCursor = res.next_cursor || null;
+        renderNotices();
+        renderMessages();
+        if (box) {
+          box.scrollTop = box.scrollHeight - oldHeight + oldTop;
+        }
+      }
+      seedAttachmentStates();
+      if (opts.reset) {
+        markReadIfVisible();
+      }
+    }).catch(function (err) {
+      state.loading = false;
+      if (state.spaceId !== sid || state.activeChannelId !== cid || state.messagesSeq !== seq) { return; }
+      state.noticeItems = [{ level: 'warn', text: '读取消息失败：' + String(err && err.message ? err.message : err) }];
+      renderNotices();
+    });
+  }
+
+  function seedAttachmentStates() {
+    state.messages.forEach(function (msg) {
+      if (!msg || !Array.isArray(msg.attachments)) { return; }
+      msg.attachments.forEach(function (att) {
+        if (!att || !att.sha256) { return; }
+        var sha = String(att.sha256);
+        if (state.attachmentStates[sha]) { return; }
+        var localState = msg.local && msg.local.attachment_state;
+        var value = '';
+        if (typeof localState === 'string') {
+          value = localState;
+        } else if (localState && typeof localState === 'object' && localState[sha]) {
+          value = typeof localState[sha] === 'string' ? localState[sha] : localState[sha].state;
+        }
+        if (value === 'fetching') {
+          state.attachmentStates[sha] = { state: 'fetching', bytes_done: 0, total_bytes: Number(att.size || 0) };
+          startAttachmentPoll(sha);
+        }
+      });
+    });
+  }
+
+  function markReadIfVisible() {
+    if (!state.spaceId || !state.activeChannelId || !deps) { return; }
+    if (deps.isChatActive && !deps.isChatActive()) { return; }
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') { return; }
+    var channel = findChannel(state.activeChannelId);
+    var unread = channel ? Number(channel.unread_count || 0) : 0;
+    var maxArrival = 0;
+    state.messages.forEach(function (msg) {
+      var value = msg && msg.local && msg.local.arrival_seq;
+      if (typeof value === 'number' && value > maxArrival) { maxArrival = value; }
+    });
+    var key = state.spaceId + ':' + state.activeChannelId;
+    if (state.loadedKey !== key) { return; }
+    if (state.lastMarkedArrival[key] === maxArrival && unread <= 0) { return; }
+    if (maxArrival === 0 && unread <= 0) {
+      state.lastMarkedArrival[key] = 0;
+      return;
+    }
+    var args = { space_id: state.spaceId, channel_id: state.activeChannelId };
+    if (maxArrival > 0) { args.through_arrival_seq = maxArrival; }
+    state.lastMarkedArrival[key] = maxArrival;
+    call('mark_channel_read', args).then(function (res) {
+      if (state.spaceId !== args.space_id || state.activeChannelId !== args.channel_id) { return; }
+      if (!res || res.success === false) {
+        delete state.lastMarkedArrival[key];
+        return;
+      }
+      var target = findChannel(args.channel_id);
+      if (target) {
+        target.unread_count = typeof res.unread_count === 'number' ? res.unread_count : 0;
+      }
+      renderHeader();
+      notifyChannelsChanged();
+    }).catch(function () {
+      delete state.lastMarkedArrival[key];
+    });
+  }
+
+  function setActiveChannel(channelId) {
+    var next = String(channelId || 'general');
+    var key = state.spaceId + ':' + next;
+    var same = state.activeChannelId === next && state.loadedKey === key;
+    state.activeChannelId = next;
+    if (same) {
+      renderHeader();
+      return Promise.resolve();
+    }
+    state.messages = [];
+    state.hasMore = false;
+    state.nextCursor = null;
+    state.noticeItems = [];
+    state.replyTo = '';
+    state.loadedKey = '';
+    renderHeader();
+    renderReplyBar();
+    renderNotices();
+    renderMessages();
+    if (!state.spaceId || !deps || !state.channelsLoaded) { return Promise.resolve(); }
+    return loadMessages({ reset: true });
+  }
+
+  // ── 发送与回复 ────────────────────────────────────────────────────────
+
+  function payloadKeyFor(body, replyTo, attachments) {
+    var refs = attachments.map(function (ref) {
+      return String(ref.upload_id || '') + ':' + String(ref.sha256 || '');
+    }).join(',');
+    return [state.spaceId, state.activeChannelId, body, replyTo || '', refs].join('|');
+  }
+
+  function utf8ByteLength(text) {
+    if (typeof TextEncoder !== 'undefined') {
+      return new TextEncoder().encode(String(text || '')).length;
+    }
+    return unescape(encodeURIComponent(String(text || ''))).length;
+  }
+
+  function setSending(sending) {
+    state.sending = sending;
+    var btn = el('btn-chat-send');
+    if (btn) { btn.disabled = sending; }
+  }
+
+  function clearDraft() {
+    var input = el('chat-input');
+    if (input) { input.value = ''; }
+    state.replyTo = '';
+    state.pendingAttachments = [];
+    state.inputNonce = '';
+    state.inputNonceKey = '';
+    renderReplyBar();
+    renderAttachmentBar();
+  }
+
+  function sendCurrent() {
+    if (state.sending || !state.spaceId || !state.activeChannelId || !deps) { return; }
+    var channel = findChannel(state.activeChannelId);
+    if (channel && channel.archived) {
+      showError('该频道已归档，不能发送消息。');
+      return;
+    }
+    var input = el('chat-input');
+    var body = input ? String(input.value || '') : '';
+    if (!body.trim() && !state.pendingAttachments.length) { return; }
+    if (Array.from(body).length > MAX_BODY_CHARS || utf8ByteLength(body) > MAX_BODY_BYTES) {
+      showError('消息内容过长（最多 4000 字符 / 16 KiB）。');
+      return;
+    }
+    if (state.pendingAttachments.length > MAX_ATTACHMENTS) {
+      showError('每条消息最多 4 个附件。');
+      return;
+    }
+    var key = payloadKeyFor(body, state.replyTo, state.pendingAttachments);
+    if (state.inputNonceKey !== key || !state.inputNonce) {
+      state.inputNonceKey = key;
+      state.inputNonce = randomHex32();
+    }
+    var args = {
+      space_id: state.spaceId,
+      channel_id: state.activeChannelId,
+      body: body,
+      client_nonce: state.inputNonce
+    };
+    if (state.replyTo) { args.reply_to = state.replyTo; }
+    if (state.pendingAttachments.length) {
+      args.attachments = state.pendingAttachments.map(function (ref) {
+        return { upload_id: ref.upload_id, sha256: ref.sha256 };
+      });
+    }
+    setSending(true);
+    call('send_message', args).then(function (res) {
+      if (state.spaceId !== args.space_id || state.activeChannelId !== args.channel_id) {
+        setSending(false);
+        return;
+      }
+      if (!res || res.success === false) {
+        setSending(false);
+        var code = res && res.code ? String(res.code) : '';
+        showError(errorText(res, '发送消息失败'));
+        if (code === 'nonce_conflict') {
+          state.inputNonceKey = '';
+          state.inputNonce = '';
+        }
+        if (code === 'channel_archived') {
+          loadChannels({ reloadMessages: true });
+        }
+        return;
+      }
+      showError('');
+      setSending(false);
+      var failedPeers = Array.isArray(res.failed_peers) ? res.failed_peers : [];
+      var delivered = Array.isArray(res.delivered_peers) ? res.delivered_peers : [];
+      clearDraft();
+      if (res.message && res.message.msg_id) {
+        var exists = state.messages.some(function (msg) { return msg.msg_id === res.message.msg_id; });
+        if (!exists) {
+          state.messages.push(res.message);
+          state.loadedKey = state.spaceId + ':' + state.activeChannelId;
+          renderMessages();
+          scrollToBottom();
+        }
+      }
+      if (failedPeers.length) {
+        state.noticeItems = [{
+          level: 'warn',
+          text: '消息已保存到本机，但以下设备尚未确认收到：' + failedPeers.map(String).join('、') +
+            (delivered.length ? ('（已确认 ' + delivered.length + ' 台）') : '')
+        }];
+        renderNotices();
+      }
+      toast('消息已发送');
+      loadMessages({ reset: true });
+    }).catch(function (err) {
+      setSending(false);
+      showError('发送消息失败：' + String(err && err.message ? err.message : err));
+    });
+  }
+
+  function setReplyTo(msgId) {
+    state.replyTo = String(msgId || '');
+    renderReplyBar();
+    var input = el('chat-input');
+    if (input) { input.focus(); }
+  }
+
+  // ── 附件上传与后台拉取 ────────────────────────────────────────────────
+
+  function startAttachmentPoll(sha) {
+    if (state.fetchTimers[sha] || state.disposed) { return; }
+    function tick() {
+      if (state.disposed || !state.spaceId) { delete state.fetchTimers[sha]; return; }
+      call('get_chat_attachment_status', { space_id: state.spaceId, sha256: sha }).then(function (res) {
+        if (state.disposed) { return; }
+        if (!res || res.success === false) {
+          state.attachmentStates[sha] = {
+            state: 'failed',
+            bytes_done: 0,
+            total_bytes: 0,
+            error: errorText(res, '查询附件拉取状态失败')
+          };
+          delete state.fetchTimers[sha];
+          renderMessages();
+          return;
+        }
+        updateAttachmentFromApi(sha, res);
+        renderMessages();
+        if (res.state === 'fetching') {
+          state.fetchTimers[sha] = setTimeout(tick, 600);
+        } else {
+          delete state.fetchTimers[sha];
+          if (res.state === 'cached') { toast('附件已拉取到本地缓存'); }
+        }
+      }).catch(function () {
+        if (state.disposed) { return; }
+        state.fetchTimers[sha] = setTimeout(tick, 1500);
+      });
+    }
+    state.fetchTimers[sha] = setTimeout(tick, 600);
+  }
+
+  function updateAttachmentFromApi(sha, res) {
+    state.attachmentStates[sha] = {
+      state: String(res.state || 'fetching'),
+      bytes_done: Number(res.bytes_done || 0),
+      total_bytes: Number(res.total_bytes || 0),
+      url: sanitizePreviewUrl(res.url || ''),
+      error: res.error ? String(res.error) : ''
+    };
+  }
+
+  function fetchAttachment(sha) {
+    var target = String(sha || '');
+    if (!state.spaceId || !target) { return; }
+    state.attachmentStates[target] = {
+      state: 'fetching',
+      bytes_done: 0,
+      total_bytes: 0,
+      url: '',
+      error: ''
+    };
+    renderMessages();
+    call('fetch_chat_attachment', { space_id: state.spaceId, sha256: target }).then(function (res) {
+      if (!res || res.success === false) {
+        state.attachmentStates[target] = {
+          state: 'failed',
+          bytes_done: 0,
+          total_bytes: 0,
+          url: '',
+          error: errorText(res, '拉取附件失败')
+        };
+        renderMessages();
+        return;
+      }
+      updateAttachmentFromApi(target, res);
+      renderMessages();
+      if (res.state === 'fetching') { startAttachmentPoll(target); }
+    }).catch(function (err) {
+      state.attachmentStates[target] = {
+        state: 'failed',
+        bytes_done: 0,
+        total_bytes: 0,
+        url: '',
+        error: String(err && err.message ? err.message : err)
+      };
+      renderMessages();
+    });
+  }
+
+  function saveAttachment(sha) {
+    var target = String(sha || '');
+    if (!state.spaceId || !target) { return; }
+    call('save_chat_attachment', {
+      space_id: state.spaceId,
+      sha256: target,
+      overwrite: false
+    }).then(function (res) {
+      if (!res || res.success === false) {
+        showError(errorText(res, '保存附件失败'));
+        return;
+      }
+      state.savedPaths[target] = String(res.local_path || '');
+      renderMessages();
+      toast('已保存附件：' + (res.local_path || target.slice(0, 8)));
+    }).catch(function (err) {
+      showError('保存附件失败：' + String(err && err.message ? err.message : err));
+    });
+  }
+
+  function appendNextChunk(task, buffer, offset, chunkSize) {
+    if (task.aborted || state.disposed) {
+      return Promise.reject({ code: 'aborted', error: '已取消' });
+    }
+    if (offset >= buffer.byteLength) {
+      return call('chat_finish_attachment_upload', {
+        space_id: state.spaceId,
+        upload_id: task.upload_id
+      });
+    }
+    var end = Math.min(offset + chunkSize, buffer.byteLength);
+    var slice = new Uint8Array(buffer, offset, end - offset);
+    return call('chat_append_attachment_chunk', {
+      space_id: state.spaceId,
+      upload_id: task.upload_id,
+      offset: offset,
+      data_b64: bytesToBase64(slice)
+    }).then(function (res) {
+      if (!res || res.success === false) { throw res; }
+      task.progress = end;
+      renderAttachmentBar();
+      return appendNextChunk(task, buffer, end, chunkSize);
+    });
+  }
+
+  function startUpload(file) {
+    if (!state.spaceId || !file) { return; }
+    if (state.pendingAttachments.length + state.uploads.length >= MAX_ATTACHMENTS) {
+      showError('每条消息最多 4 个附件。');
+      return;
+    }
+    if (!file.size || file.size > MAX_ATTACHMENT_BYTES) {
+      showError('附件大小必须在 1 B 到 8 MiB 之间：' + (file.name || ''));
+      return;
+    }
+    var task = {
+      id: 'u' + Date.now() + Math.floor(Math.random() * 100000),
+      file: file,
+      name: String(file.name || '附件'),
+      mime: String(file.type || 'application/octet-stream'),
+      size: Number(file.size || 0),
+      sha256: '',
+      upload_id: '',
+      chunk_size: DEFAULT_CHUNK_SIZE,
+      progress: 0,
+      total: Number(file.size || 0),
+      state: 'reading',
+      error: '',
+      aborted: false
+    };
+    state.uploads.push(task);
+    renderAttachmentBar();
+    readFileBuffer(file).then(function (buffer) {
+      return digestSha256Hex(buffer).then(function (sha) {
+        task.sha256 = sha;
+        return call('chat_begin_attachment_upload', {
+          space_id: state.spaceId,
+          name: task.name,
+          mime: task.mime,
+          total_size: task.size,
+          expected_sha256: sha
+        }).then(function (res) {
+          if (!res || res.success === false) { throw res; }
+          task.upload_id = String(res.upload_id || '');
+          task.chunk_size = Number(res.chunk_size || DEFAULT_CHUNK_SIZE);
+          task.state = 'uploading';
+          renderAttachmentBar();
+          return appendNextChunk(task, buffer, 0, task.chunk_size);
+        });
+      });
+    }).then(function (res) {
+      if (!res || res.success === false) { throw res; }
+      var ref = res.attachment_ref || {};
+      ref.upload_id = ref.upload_id || task.upload_id;
+      ref.sha256 = ref.sha256 || task.sha256;
+      ref.name = ref.name || task.name;
+      ref.mime = ref.mime || task.mime;
+      ref.size = ref.size || task.size;
+      if (!ref.kind) { ref.kind = isImagePreviewMime(ref.mime) ? 'image' : 'file'; }
+      state.uploads = state.uploads.filter(function (item) { return item.id !== task.id; });
+      state.pendingAttachments.push(ref);
+      renderAttachmentBar();
+    }).catch(function (err) {
+      if (task.aborted || (err && err.code === 'aborted')) {
+        state.uploads = state.uploads.filter(function (item) { return item.id !== task.id; });
+        renderAttachmentBar();
+        return;
+      }
+      task.state = 'failed';
+      task.error = errorText(err, '附件上传失败');
+      if (task.upload_id) {
+        call('chat_abort_attachment_upload', {
+          space_id: state.spaceId,
+          upload_id: task.upload_id
+        }).catch(function () {});
+      }
+      showError('附件上传失败：' + task.error);
+      renderAttachmentBar();
+    });
+  }
+
+  function cancelUpload(taskId) {
+    for (var i = 0; i < state.uploads.length; i += 1) {
+      var task = state.uploads[i];
+      if (task.id !== taskId) { continue; }
+      task.aborted = true;
+      state.uploads.splice(i, 1);
+      if (task.upload_id) {
+        call('chat_abort_attachment_upload', {
+          space_id: state.spaceId,
+          upload_id: task.upload_id
+        }).catch(function () {});
+      }
+      renderAttachmentBar();
+      return;
+    }
+  }
+
+  function handleFiles(fileList) {
+    var files = Array.prototype.slice.call(fileList || []);
+    files.forEach(function (file) { startUpload(file); });
+    var input = el('chat-file-input');
+    if (input) { input.value = ''; }
+  }
+
+  // ── 频道管理弹窗 ──────────────────────────────────────────────────────
+
+  function renderArchivedList() {
+    var box = el('channel-archived-list');
+    if (!box) { return; }
+    var archived = state.channels.filter(function (ch) { return ch.archived; });
+    if (!archived.length) {
+      box.innerHTML = '<div class="gm-hint-inline">暂无已归档频道。</div>';
+      return;
+    }
+    box.innerHTML = archived.map(function (ch) {
+      return '<div class="gm-row-item">' +
+        '<span>' + escapeHtml(ch.name || ch.channel_id) +
+          ' <span class="gm-hint-inline gm-mono">' + escapeHtml(ch.channel_id) + '</span></span>' +
+        '<button type="button" class="btn btn-sm" data-channel-unarchive="' + escapeHtml(ch.channel_id) + '">取消归档</button>' +
+      '</div>';
+    }).join('');
+  }
+
+  function openChannelModal(mode, channelId) {
+    state.channelModalMode = mode === 'manage' ? 'manage' : 'create';
+    state.channelModalChannelId = mode === 'manage'
+      ? String(channelId || state.activeChannelId || '')
+      : '';
+    var titleEl = el('channel-modal-title');
+    var createSection = el('channel-create-section');
+    var manageSection = el('channel-manage-section');
+    var archivedSection = el('channel-archived-section');
+    if (titleEl) {
+      titleEl.textContent = state.channelModalMode === 'create' ? '新建文字频道' : '频道管理';
+    }
+    if (createSection) { createSection.hidden = state.channelModalMode !== 'create'; }
+    if (manageSection) { manageSection.hidden = state.channelModalMode !== 'manage'; }
+    if (archivedSection) { archivedSection.hidden = state.channelModalMode !== 'manage'; }
+    if (el('btn-channel-create')) { el('btn-channel-create').hidden = state.channelModalMode !== 'create'; }
+    if (el('btn-channel-save')) { el('btn-channel-save').hidden = state.channelModalMode !== 'manage'; }
+    if (state.channelModalMode === 'create') {
+      if (el('channel-create-name')) { el('channel-create-name').value = ''; }
+      if (el('channel-create-topic')) { el('channel-create-topic').value = ''; }
+    } else {
+      var ch = findChannel(state.channelModalChannelId);
+      if (el('channel-edit-name')) { el('channel-edit-name').value = ch ? (ch.name || '') : ''; }
+      if (el('channel-edit-topic')) { el('channel-edit-topic').value = ch ? (ch.topic || '') : ''; }
+      if (el('channel-edit-id')) { el('channel-edit-id').textContent = state.channelModalChannelId; }
+      var archiveBtn = el('btn-channel-archive-toggle');
+      if (archiveBtn) {
+        var isGeneral = state.channelModalChannelId === 'general';
+        archiveBtn.disabled = isGeneral;
+        archiveBtn.textContent = ch && ch.archived ? '取消归档' : '归档频道';
+        archiveBtn.title = isGeneral ? '综合频道不能归档' : '';
+      }
+      renderArchivedList();
+    }
+    if (deps && typeof deps.openModal === 'function') { deps.openModal('channel-modal'); }
+  }
+
+  function closeChannelModal() {
+    if (deps && typeof deps.closeModal === 'function') { deps.closeModal('channel-modal'); }
+  }
+
+  function afterChannelMutation() {
+    return loadChannels({ reloadMessages: true });
+  }
+
+  function createChannelFromModal() {
+    var name = (el('channel-create-name') && el('channel-create-name').value || '').trim();
+    var topic = (el('channel-create-topic') && el('channel-create-topic').value || '').trim();
+    if (!name || name.length > 60) {
+      showError('频道名称长度必须在 1..60 个字符之间。');
+      return;
+    }
+    if (topic.length > 200) {
+      showError('频道主题最多 200 个字符。');
+      return;
+    }
+    var args = { space_id: state.spaceId, name: name };
+    if (topic) { args.topic = topic; }
+    var head = baseHeadId();
+    if (head) { args.base_head_id = head; }
+    call('create_channel', args).then(function (res) {
+      if (!res || res.success === false) {
+        showError(errorText(res, '创建频道失败'));
+        return;
+      }
+      closeChannelModal();
+      toast('已创建频道：' + name);
+      var createdId = res.channel && res.channel.channel_id ? res.channel.channel_id : '';
+      afterChannelMutation().then(function () {
+        if (createdId && deps && typeof deps.onRequestView === 'function') {
+          deps.onRequestView('chat:' + createdId);
+        }
+      });
+    }).catch(function (err) {
+      showError('创建频道失败：' + String(err && err.message ? err.message : err));
+    });
+  }
+
+  function updateChannelFromModal(patch) {
+    var cid = state.channelModalChannelId;
+    if (!cid) { return; }
+    var args = { space_id: state.spaceId, channel_id: cid };
+    Object.keys(patch || {}).forEach(function (key) { args[key] = patch[key]; });
+    var head = baseHeadId();
+    if (head) { args.base_head_id = head; }
+    call('update_channel', args).then(function (res) {
+      if (!res || res.success === false) {
+        showError(errorText(res, '更新频道失败'));
+        return;
+      }
+      closeChannelModal();
+      toast('已更新频道');
+      afterChannelMutation();
+    }).catch(function (err) {
+      showError('更新频道失败：' + String(err && err.message ? err.message : err));
+    });
+  }
+
+  function saveChannelFromModal() {
+    var name = (el('channel-edit-name') && el('channel-edit-name').value || '').trim();
+    var topic = (el('channel-edit-topic') && el('channel-edit-topic').value || '').trim();
+    if (!name || name.length > 60) {
+      showError('频道名称长度必须在 1..60 个字符之间。');
+      return;
+    }
+    if (topic.length > 200) {
+      showError('频道主题最多 200 个字符。');
+      return;
+    }
+    updateChannelFromModal({ name: name, topic: topic });
+  }
+
+  function toggleArchiveFromModal() {
+    var cid = state.channelModalChannelId;
+    if (!cid || cid === 'general') { return; }
+    var ch = findChannel(cid);
+    var nextArchived = !(ch && ch.archived);
+    var message = nextArchived
+      ? '归档频道「' + (ch ? ch.name : cid) + '」？归档后普通导航隐藏它，历史消息仍可阅读，之后可取消归档。'
+      : '取消归档频道「' + (ch ? ch.name : cid) + '」？';
+    var confirmPromise = deps && typeof deps.confirmAction === 'function'
+      ? deps.confirmAction(message, false)
+      : Promise.resolve(true);
+    confirmPromise.then(function (ok) {
+      if (!ok) { return; }
+      updateChannelFromModal({ archived: nextArchived });
+    });
+  }
+
+  // ── 事件绑定 ──────────────────────────────────────────────────────────
+
+  function bindEvents() {
+    if (bound) { return; }
+    bound = true;
+
+    var input = el('chat-input');
+    if (input) {
+      input.addEventListener('compositionstart', function () { state.isComposing = true; });
+      input.addEventListener('compositionend', function () { state.isComposing = false; });
+      input.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter' && !ev.shiftKey && !state.isComposing && !ev.isComposing && ev.keyCode !== 229) {
+          ev.preventDefault();
+          sendCurrent();
+        }
+      });
+    }
+    var sendBtn = el('btn-chat-send');
+    if (sendBtn) { sendBtn.addEventListener('click', sendCurrent); }
+    var attachBtn = el('btn-chat-attach');
+    var fileInput = el('chat-file-input');
+    if (attachBtn && fileInput) {
+      attachBtn.addEventListener('click', function () { fileInput.click(); });
+      fileInput.addEventListener('change', function () { handleFiles(fileInput.files); });
+    }
+    var manageBtn = el('btn-chat-manage');
+    if (manageBtn) {
+      manageBtn.addEventListener('click', function () {
+        openChannelModal('manage', state.activeChannelId);
+      });
+    }
+    var archivedBtn = el('btn-chat-archived');
+    if (archivedBtn) {
+      archivedBtn.addEventListener('click', function () {
+        openChannelModal('manage', state.activeChannelId);
+      });
+    }
+    var messagesBox = el('chat-messages');
+    if (messagesBox) {
+      messagesBox.addEventListener('click', function (ev) {
+        var target = ev.target;
+        if (!target || typeof target.closest !== 'function') { return; }
+        var replyBtn = target.closest('[data-chat-reply]');
+        if (replyBtn) {
+          setReplyTo(replyBtn.getAttribute('data-chat-reply') || '');
+          return;
+        }
+        var fetchBtn = target.closest('[data-chat-fetch]');
+        if (fetchBtn) {
+          fetchAttachment(fetchBtn.getAttribute('data-chat-fetch') || '');
+          return;
+        }
+        var saveBtn = target.closest('[data-chat-save]');
+        if (saveBtn) {
+          saveAttachment(saveBtn.getAttribute('data-chat-save') || '');
+          return;
+        }
+        if (target.closest('#btn-chat-load-earlier')) {
+          loadMessages({ reset: false });
+        }
+      });
+    }
+    var replyBar = el('chat-reply-bar');
+    if (replyBar) {
+      replyBar.addEventListener('click', function (ev) {
+        var target = ev.target;
+        if (target && typeof target.closest === 'function' && target.closest('#btn-chat-cancel-reply')) {
+          state.replyTo = '';
+          renderReplyBar();
+        }
+      });
+    }
+    var attachmentBar = el('chat-attachment-bar');
+    if (attachmentBar) {
+      attachmentBar.addEventListener('click', function (ev) {
+        var target = ev.target;
+        if (!target || typeof target.closest !== 'function') { return; }
+        var cancelBtn = target.closest('[data-chat-cancel-upload]');
+        if (cancelBtn) {
+          cancelUpload(cancelBtn.getAttribute('data-chat-cancel-upload') || '');
+          return;
+        }
+        var removeBtn = target.closest('[data-chat-remove-attachment]');
+        if (removeBtn) {
+          var index = Number(removeBtn.getAttribute('data-chat-remove-attachment'));
+          if (isFinite(index) && index >= 0 && index < state.pendingAttachments.length) {
+            state.pendingAttachments.splice(index, 1);
+            renderAttachmentBar();
+          }
+        }
+      });
+    }
+
+    var createBtn = el('btn-channel-create');
+    if (createBtn) { createBtn.addEventListener('click', createChannelFromModal); }
+    var saveBtn2 = el('btn-channel-save');
+    if (saveBtn2) { saveBtn2.addEventListener('click', saveChannelFromModal); }
+    var archiveBtn2 = el('btn-channel-archive-toggle');
+    if (archiveBtn2) { archiveBtn2.addEventListener('click', toggleArchiveFromModal); }
+    var closeBtn = el('btn-close-channel');
+    if (closeBtn) { closeBtn.addEventListener('click', closeChannelModal); }
+    var cancelBtn = el('btn-cancel-channel');
+    if (cancelBtn) { cancelBtn.addEventListener('click', closeChannelModal); }
+    var archivedList = el('channel-archived-list');
+    if (archivedList) {
+      archivedList.addEventListener('click', function (ev) {
+        var target = ev.target;
+        if (!target || typeof target.closest !== 'function') { return; }
+        var btn = target.closest('[data-channel-unarchive]');
+        if (!btn) { return; }
+        var cid = btn.getAttribute('data-channel-unarchive') || '';
+        if (!cid) { return; }
+        call('update_channel', (function () {
+          var args = { space_id: state.spaceId, channel_id: cid, archived: false };
+          var head = baseHeadId();
+          if (head) { args.base_head_id = head; }
+          return args;
+        })()).then(function (res) {
+          if (!res || res.success === false) {
+            showError(errorText(res, '取消归档失败'));
+            return;
+          }
+          toast('已取消归档');
+          renderArchivedList();
+          afterChannelMutation();
+        }).catch(function (err) {
+          showError('取消归档失败：' + String(err && err.message ? err.message : err));
+        });
+      });
+    }
+  }
+
+  window.GroupMeshChat = {
+    init: function (injected) {
+      deps = injected || {};
+      bindEvents();
+    },
+    setSpaceContext: setSpaceContext,
+    setActiveChannel: setActiveChannel,
+    getChannels: function () { return state.channels.slice(); },
+    hasLoadedChannels: function () { return state.channelsLoaded; },
+    hasChannel: function (channelId) { return Boolean(findChannel(String(channelId || ''))); },
+    isUsableChannel: isUsableChannel,
+    canManageChannels: function () { return state.canManage; },
+    getActiveChannelId: function () { return state.activeChannelId; },
+    currentChannel: function () { return findChannel(state.activeChannelId); },
+    openCreateChannelDialog: function () { openChannelModal('create', ''); },
+    openChannelModal: openChannelModal,
+    refreshFromChannels: function () { return loadChannels({ reloadMessages: true }); },
+    reloadMessages: function () { return loadMessages({ reset: true }); },
+    setVisible: function (visible) {
+      state.visible = Boolean(visible);
+      if (state.visible) { markReadIfVisible(); }
+    },
+    stopPolling: function () {
+      stopAllFetchTimers();
+      state.uploads.forEach(function (task) { task.aborted = true; });
+    },
+    escapeHtml: escapeHtml,
+    sanitizeUrl: sanitizeUrl,
+    safeUrl: sanitizeUrl,
+    sanitizePreviewUrl: sanitizePreviewUrl,
+    renderMessageBody: renderMessageBody,
+    renderMessageBodyHtml: renderMessageBody,
+    renderBodyHtml: renderMessageBody,
+    renderMessage: renderMessage,
+    renderMessageHtml: renderMessage,
+    isImagePreviewMime: isImagePreviewMime
+  };
+})();

@@ -1,0 +1,985 @@
+"""group-mesh M2-C 聊天与诚实状态的真实浏览器端到端用例（无跳过门禁目标）。
+
+覆盖：
+  - 动态文字频道导航（chat:general / 自定义频道 / 归档频道隐藏 / 未读徽标）；
+  - 头部动作 headerAction 的有权限出现与无权限省略，以及 chrome:nav-action 打开新建弹窗；
+  - 切换空间时当前 chat:<id> 不存在于新空间，自动回退 chat:general 并上报 view；
+  - Enter 发送消息、Shift+Enter 与 IME composing 不误发、未读已读同步；
+  - XSS 纯文本渲染：消息正文、频道名、附件名中的标记被转义，链接只允许 http/https；
+  - 零假绿点：成员抽屉与文件共享成员列表不出现 gm-dot-online，使用诚实文案；
+  - 局域网联机：默认仅本机 loopback、同网段可见显式警告、同网段转发二次警告、
+    手动发布端口与一键复制直连地址退路、可折叠 6 步教程。
+
+无头用例使用真实 Chrome + 真实插件页面脚本（仅 Bridge 返回受控桩数据），
+不依赖已构建的 cubby-mesh-agent 或 M2-B 后端；在具备 selenium + Chrome 时
+所有用例必须真实执行，不允许类内条件跳过。
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from typing import Any
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+PLUGIN_DIR = PROJECT_ROOT / 'plugins' / 'group-mesh' / 'frontend'
+SHELL_PUBLIC = PROJECT_ROOT / 'shell' / 'frontend' / 'public' / 'shell'
+
+
+def _have_selenium() -> bool:
+    try:
+        import selenium  # noqa: F401
+        from selenium import webdriver  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def _have_browser() -> bool:
+    from tests.harness.browser_binary import browser_binary
+
+    return browser_binary() is not None
+
+
+def wait_until(predicate, timeout: float = 6.0, interval: float = 0.05) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            if predicate():
+                return True
+        except Exception:
+            pass
+        time.sleep(interval)
+    return False
+
+
+def shell_injection() -> str:
+    parts = []
+    for name in ('variables.css', 'shared.css', 'base.css', 'effects.css'):
+        path = SHELL_PUBLIC / name
+        if path.is_file():
+            parts.append(f'<style>\n{path.read_text(encoding="utf-8")}\n</style>')
+    for js_name in ('toast.js', 'chrome-client.js'):
+        path = SHELL_PUBLIC / js_name
+        if path.is_file():
+            parts.append(f'<script>\n{path.read_text(encoding="utf-8")}\n</script>')
+    return '\n'.join(parts)
+
+
+def make_status(
+    space_id: str,
+    space_name: str,
+    *,
+    extra_spaces: list[dict[str, Any]] | None = None,
+    unread_count: int = 0,
+    can_manage_channels: bool = True,
+    lan_discovery_enabled: bool = True,
+) -> dict[str, Any]:
+    space = {
+        'id': space_id,
+        'name': space_name,
+        'icon': '',
+        'subnet': '100.88.14.0/24',
+        'subnet_epoch': 0,
+        'role': 'owner',
+        'policy_version': 1,
+        'disbanded': False,
+        'heads': [f'head_{space_id[:8]}'],
+        'version': 2,
+        'conflicted': False,
+        'owner_account': 'acct_owner',
+        'member_count': 2,
+        'device_count': 3,
+        'pending_count': 0,
+        'tun_desired': True,
+        'tun_effective': True,
+        'announcement': '今晚八点联机',
+        'lan_discovery_enabled': lan_discovery_enabled,
+    }
+    spaces = [space] + list(extra_spaces or [])
+    return {
+        'success': True,
+        'revision': 5,
+        'epoch': 'e1',
+        'account': {
+            'initialized': True,
+            'account_pub': 'acct_owner',
+            'name': '阿泽',
+            'primary': True,
+            'role': 'primary',
+            'device_id': 'dev_owner123',
+            'device_key': 'dkey_owner',
+            'device_name': '书房主机',
+            'protector': {'tier': 'dpapi'},
+        },
+        'spaces': spaces,
+        'space': space,
+        'roster': {
+            'space_id': space_id,
+            'subnet': '100.88.14.0/24',
+            'members': [
+                {
+                    'account_pub': 'acct_owner',
+                    'name': '阿泽',
+                    'devices': [
+                        {'device_key': 'dkey_owner', 'device_name': '书房主机', 'vip': '100.88.14.1'},
+                        {'device_key': 'dkey_owner_lap', 'device_name': '随身本', 'vip': '100.88.14.2'},
+                    ],
+                },
+                {
+                    'account_pub': 'acct_bob',
+                    'name': '老白',
+                    'devices': [
+                        {'device_key': 'dkey_bob', 'device_name': '老白PC', 'vip': '100.88.14.3'},
+                    ],
+                },
+            ],
+        },
+        'policy': {
+            'space_id': space_id,
+            'version': 1,
+            'owner_account': 'acct_owner',
+            'disbanded': False,
+            'admins': [],
+        },
+        'pending_requests': [],
+        'pair_requests': [],
+        'services': [],
+        'local_shares': [],
+        'join': None,
+        'conflicts': None,
+        'capabilities': {
+            'can_write_roster': True,
+            'can_approve': True,
+            'can_reject': True,
+            'can_edit_announcement': True,
+            'can_remove_member': True,
+            'can_issue_auto': True,
+            'can_set_admins': True,
+            'can_resolve_conflict': True,
+            'can_rotate_subnet': True,
+            'can_publish_service': True,
+            'can_toggle_tun': True,
+            'can_manage_channels': can_manage_channels,
+            'can_manage_network': True,
+            'can_pair_devices': True,
+        },
+        'tun': {
+            'daemon': {'available': True, 'running': True, 'data_plane_pq': True, 'interface_name': 'cubby0'},
+            'service': {'supported': True, 'installed': True, 'running': True, 'status_text': '服务运行中'},
+            'local': {'tun_role': 'dynamic', 'active_spaces': 1},
+        },
+        'node': {'running': True, 'listening': '[::]:19443'},
+        'legacy_unused': False,
+        'unread_total': unread_count,
+    }
+
+
+def make_channel(
+    channel_id: str,
+    name: str,
+    *,
+    topic: str = '',
+    archived: bool = False,
+    unread_count: int = 0,
+) -> dict[str, Any]:
+    return {
+        'channel_id': channel_id,
+        'kind': 'text',
+        'name': name,
+        'topic': topic,
+        'archived': archived,
+        'created_at': 1767225600,
+        'unread_count': unread_count,
+    }
+
+
+def make_message(
+    msg_id: str,
+    channel_id: str,
+    body: str,
+    *,
+    author_account: str = 'acct_bob',
+    author_device: str = 'dkey_bob',
+    created_at: int = 1767225600,
+    reply_to: str = '',
+    attachments: list[dict[str, Any]] | None = None,
+    arrival_seq: int = 1,
+    attachment_state: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    return {
+        'schema': 'cubby.chat-message/1',
+        'space_id': 'a' * 32,
+        'channel_id': channel_id,
+        'msg_id': msg_id,
+        'kind': 'text',
+        'author_account': author_account,
+        'author_device': author_device,
+        'stream_id': 'b' * 32,
+        'seq': 1,
+        'prev_msg_id': '',
+        'client_nonce': 'c' * 32,
+        'created_at': created_at,
+        'reply_to': reply_to,
+        'body': body,
+        'attachments': attachments or [],
+        'local': {
+            'arrival_seq': arrival_seq,
+            'attachment_state': attachment_state or {},
+        },
+    }
+
+
+STUB_JS = r"""
+(function () {
+  var T = window.__TEST;
+  window.__CALLS = [];
+  window.__CHROME_POSTS = [];
+  window.__TEST = T;
+  window.Bridge = {
+    call: function (method, args) {
+      args = args || {};
+      window.__CALLS.push({ method: method, args: JSON.parse(JSON.stringify(args)) });
+      var T = window.__TEST;
+      if (method === 'get_status') {
+        var sid = args.space_id ? String(args.space_id) : T.activeSpace;
+        T.activeSpace = sid;
+        var status = T.statusById[sid] || T.statusById[T.activeSpace] || T.statusById[T.initialSpace];
+        return Promise.resolve(JSON.parse(JSON.stringify(status)));
+      }
+      if (method === 'list_channels') {
+        var sid2 = String(args.space_id || '');
+        var channels = (T.channelsBySpace[sid2] || []).map(function (c) {
+          return JSON.parse(JSON.stringify(c));
+        });
+        return Promise.resolve({ success: true, channels: channels, can_manage: Boolean(T.canManage) });
+      }
+      if (method === 'list_messages') {
+        var key = String(args.space_id || '') + ':' + String(args.channel_id || '');
+        var list = (T.messagesByKey[key] || []).map(function (m) {
+          return JSON.parse(JSON.stringify(m));
+        });
+        return Promise.resolve({ success: true, messages: list, has_more: false, next_cursor: null });
+      }
+      if (method === 'mark_channel_read') {
+        var chs = T.channelsBySpace[String(args.space_id || '')] || [];
+        for (var i = 0; i < chs.length; i += 1) {
+          if (chs[i].channel_id === args.channel_id) { chs[i].unread_count = 0; }
+        }
+        return Promise.resolve({ success: true, unread_count: 0, unread_total: 0 });
+      }
+      if (method === 'send_message') {
+        T.sent = T.sent || [];
+        var msg = {
+          schema: 'cubby.chat-message/1',
+          space_id: args.space_id,
+          channel_id: args.channel_id,
+          msg_id: 'm_sent_' + String(T.sent.length + 1),
+          kind: 'text',
+          author_account: 'acct_owner',
+          author_device: 'dkey_owner',
+          stream_id: 'd'.repeat(32),
+          seq: T.sent.length + 1,
+          prev_msg_id: '',
+          client_nonce: args.client_nonce,
+          created_at: 1767225700,
+          reply_to: args.reply_to || '',
+          body: args.body || '',
+          attachments: [],
+          local: { arrival_seq: 100 + T.sent.length, attachment_state: {} }
+        };
+        T.sent.push({ args: JSON.parse(JSON.stringify(args)), msg: msg });
+        var mk = String(args.space_id || '') + ':' + String(args.channel_id || '');
+        T.messagesByKey[mk] = (T.messagesByKey[mk] || []).concat([msg]);
+        return Promise.resolve({ success: true, message: msg, delivered_peers: ['dkey_bob'], failed_peers: [] });
+      }
+      if (method === 'create_channel') {
+        var sid3 = String(args.space_id || '');
+        var created = {
+          channel_id: 'ch_new123456',
+          kind: 'text',
+          name: args.name || '新频道',
+          topic: args.topic || '',
+          archived: false,
+          created_at: 1767225600,
+          unread_count: 0
+        };
+        T.channelsBySpace[sid3] = (T.channelsBySpace[sid3] || []).concat([created]);
+        return Promise.resolve({ success: true, channel: created, roster_id: 'r_new', version: 3 });
+      }
+      if (method === 'update_channel') {
+        var sid4 = String(args.space_id || '');
+        var chs4 = T.channelsBySpace[sid4] || [];
+        for (var j = 0; j < chs4.length; j += 1) {
+          if (chs4[j].channel_id === args.channel_id) {
+            if (typeof args.name === 'string') { chs4[j].name = args.name; }
+            if (typeof args.topic === 'string') { chs4[j].topic = args.topic; }
+            if (typeof args.archived === 'boolean') { chs4[j].archived = args.archived; }
+          }
+        }
+        return Promise.resolve({ success: true, roster_id: 'r_upd', version: 4 });
+      }
+      if (method === 'list_peers') {
+        return Promise.resolve({ success: true, peers: T.peers || [] });
+      }
+      if (method === 'remote_cache') {
+        return Promise.resolve({ success: true, items: [], total_bytes: 0 });
+      }
+      if (method === 'get_space_history') {
+        return Promise.resolve({ success: true, history: [] });
+      }
+      if (method === 'list_lan_interfaces') {
+        return Promise.resolve({ success: true, interfaces: T.lanInterfaces || [] });
+      }
+      if (method === 'get_lan_gateway_status') {
+        return Promise.resolve(JSON.parse(JSON.stringify(T.lanGateway)));
+      }
+      if (method === 'set_local_lan_discovery') {
+        T.localLanCalls = T.localLanCalls || [];
+        T.localLanCalls.push(JSON.parse(JSON.stringify(args)));
+        T.lanGateway.local_settings = {
+          receive_enabled: Boolean(args.receive_enabled),
+          publish_host: Boolean(args.publish_host),
+          interface_ipv4: String(args.interface_ipv4 || ''),
+          announce_scope: args.announce_scope === 'lan' ? 'lan' : 'loopback',
+          lan_share_to_subnet: Boolean(args.lan_share_to_subnet)
+        };
+        return Promise.resolve({
+          success: true,
+          local: T.lanGateway.local_settings,
+          effective: true,
+          state: 'ok'
+        });
+      }
+      if (method === 'publish_manual_lan_room') {
+        T.publishCalls = T.publishCalls || [];
+        T.publishCalls.push(JSON.parse(JSON.stringify(args)));
+        return Promise.resolve({
+          success: true,
+          room: {
+            room_id: 'room_manual_1',
+            forward_port: 51234,
+            game_port: args.game_port,
+            source: 'manual',
+            state: 'active'
+          }
+        });
+      }
+      if (method === 'update_space_meta') {
+        T.spaceMetaCalls = T.spaceMetaCalls || [];
+        T.spaceMetaCalls.push(JSON.parse(JSON.stringify(args)));
+        return Promise.resolve({ success: true, roster_id: 'r_lan', version: 6 });
+      }
+      if (method === 'get_chat_attachment_status') {
+        return Promise.resolve({ success: true, state: 'cached', bytes_done: 10, total_bytes: 10 });
+      }
+      if (method === 'wait_changed') {
+        return new Promise(function () {});
+      }
+      return Promise.resolve({ success: true });
+    }
+  };
+  window.ChromeClient.post = function (payload) {
+    window.__CHROME_POSTS.push(JSON.parse(JSON.stringify(payload)));
+  };
+})();
+"""
+
+
+@unittest.skipUnless(_have_selenium(), '未安装 selenium')
+@unittest.skipUnless(_have_browser(), '本机没有可用 Chrome')
+class GroupMeshChatE2ETest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        from selenium import webdriver
+
+        from tests.harness.browser_binary import browser_binary
+
+        options = webdriver.ChromeOptions()
+        binary = browser_binary()
+        if binary:
+            options.binary_location = binary
+        options.add_argument('--headless=new')
+        options.add_argument('--disable-gpu')
+        options.add_argument('--no-sandbox')
+        options.add_argument('--window-size=1440,960')
+        cls.driver = webdriver.Chrome(options=options)
+        cls.driver.set_page_load_timeout(30)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        if getattr(cls, 'driver', None) is not None:
+            cls.driver.quit()
+
+    def _open_with_stub(self, test_data: dict[str, Any]) -> Path:
+        tmp = Path(tempfile.mkdtemp(prefix='cubby-gm-chat-e2e-'))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        (tmp / 'js').mkdir()
+        (tmp / 'group-mesh.css').write_text(
+            (PLUGIN_DIR / 'group-mesh.css').read_text(encoding='utf-8'),
+            encoding='utf-8',
+        )
+        for js_file in ('files.js', 'chat.js', 'lan.js', 'app.js'):
+            (tmp / 'js' / js_file).write_text(
+                (PLUGIN_DIR / 'js' / js_file).read_text(encoding='utf-8'),
+                encoding='utf-8',
+            )
+        # 载荷里可能含 `</script>`：内联脚本块会被它提前截断，把 `<` 转成 JS 的
+        # Unicode 转义后仍是合法 JSON/JS 对象字面量，解析后得到原始字符串。
+        encoded_data = json.dumps(test_data, ensure_ascii=False).replace('<', '\\u003c')
+        stub_script = (
+            '<script>\n'
+            f'window.__TEST = {encoded_data};\n'
+            f'{STUB_JS}\n'
+            '</script>'
+        )
+        raw_html = (PLUGIN_DIR / 'index.html').read_text(encoding='utf-8')
+        injected = raw_html.replace('</head>', f'{shell_injection()}\n{stub_script}\n</head>', 1)
+        page = tmp / 'index.html'
+        page.write_text(injected, encoding='utf-8')
+        self.driver.get(page.as_uri())
+        return tmp
+
+    def _dispatch_view(self, view: str) -> None:
+        self.driver.execute_script(
+            "window.dispatchEvent(new MessageEvent('message', {"
+            "  data: {type: 'cubby:view', view: arguments[0]},"
+            "  origin: location.origin, source: window}));",
+            view,
+        )
+
+    def _dispatch_action(self, action: str, payload: dict[str, Any] | None = None) -> None:
+        self.driver.execute_script(
+            "var payload = arguments[1] === null ? undefined : arguments[1];"
+            "var data = {type: 'cubby:action', action: arguments[0]};"
+            "if (payload !== undefined) data.payload = payload;"
+            "window.dispatchEvent(new MessageEvent('message', {"
+            "  data: data, origin: location.origin, source: window}));",
+            action,
+            payload,
+        )
+
+    def _calls(self, method: str) -> list[dict[str, Any]]:
+        return self.driver.execute_script(
+            "return (window.__CALLS || []).filter(c => c.method === arguments[0]);",
+            method,
+        )
+
+    def _last_chrome_post(self) -> dict[str, Any]:
+        return self.driver.execute_script(
+            "var list = window.__CHROME_POSTS || [];"
+            "return list.length ? JSON.parse(JSON.stringify(list[list.length - 1])) : {};"
+        )
+
+    def _base_data(self, space_id: str = 'a' * 32) -> dict[str, Any]:
+        status = make_status(space_id, '联机小队')
+        channels = [
+            make_channel('general', '综合', topic='默认文字频道', unread_count=2),
+            make_channel('ch_qa', '问答', topic='提问与解答', unread_count=1),
+            make_channel('ch_arch', '旧公告', archived=True),
+        ]
+        messages = {
+            f'{space_id}:general': [
+                make_message('m_init_1', 'general', '欢迎来到空间', arrival_seq=1),
+            ],
+            f'{space_id}:ch_qa': [
+                make_message('m_qa_1', 'ch_qa', '这里有人吗', arrival_seq=2),
+            ],
+        }
+        return {
+            'initialSpace': space_id,
+            'activeSpace': space_id,
+            'statusById': {space_id: status},
+            'channelsBySpace': {space_id: channels},
+            'messagesByKey': messages,
+            'canManage': True,
+            'peers': [],
+            'sent': [],
+            'lanInterfaces': [
+                {
+                    'name': '以太网',
+                    'ipv4': '192.168.1.10',
+                    'prefix_len': 24,
+                    'subnet_cidr': '192.168.1.0/24',
+                    'kind': 'lan',
+                }
+            ],
+            'lanGateway': {
+                'success': True,
+                'local_settings': {
+                    'receive_enabled': False,
+                    'publish_host': False,
+                    'interface_ipv4': '192.168.1.10',
+                    'announce_scope': 'loopback',
+                    'lan_share_to_subnet': False,
+                },
+                'interfaces': [
+                    {
+                        'name': '以太网',
+                        'ipv4': '192.168.1.10',
+                        'multicast_joined': False,
+                        'loopback_seen': False,
+                        'last_error': '',
+                    }
+                ],
+                'rooms': [],
+                'counters': {'rooms_total': 0},
+                'last_error': '',
+            },
+        }
+
+    # ------------------------------------------------------------------ 用例
+
+    def test_dynamic_channels_unread_badges_header_action_and_space_fallback(self) -> None:
+        sid1 = 'a' * 32
+        sid2 = 'b' * 32
+        data = self._base_data(sid1)
+        status1 = make_status(sid1, '联机小队')
+        status2 = make_status(
+            sid2,
+            '新空间',
+            extra_spaces=[{
+                'id': sid1,
+                'name': '联机小队',
+                'icon': '',
+                'subnet': '100.88.14.0/24',
+                'subnet_epoch': 0,
+                'role': 'owner',
+                'policy_version': 1,
+                'disbanded': False,
+                'heads': [f'head_{sid1[:8]}'],
+                'version': 2,
+                'conflicted': False,
+                'owner_account': 'acct_owner',
+                'member_count': 2,
+                'device_count': 3,
+                'pending_count': 0,
+                'tun_desired': True,
+                'tun_effective': True,
+                'announcement': '',
+                'lan_discovery_enabled': True,
+            }],
+        )
+        data['statusById'] = {sid1: status1, sid2: status2}
+        data['channelsBySpace'][sid2] = [
+            make_channel('general', '综合', unread_count=1),
+        ]
+        data['messagesByKey'][f'{sid2}:general'] = [
+            make_message('m_new_space', 'general', '新空间欢迎消息', arrival_seq=3),
+        ]
+        self._open_with_stub(data)
+
+        def dynamic_nav_ready() -> bool:
+            return bool(self.driver.execute_script(
+                "return (window.__CHROME_POSTS || []).some(function (post) {"
+                "  var group = post.nav && post.nav.text_channels;"
+                "  return group && Array.isArray(group.items) &&"
+                "    group.items.some(function (item) { return item.id === 'chat:ch_qa'; });"
+                "});"
+            ))
+
+        self.assertTrue(wait_until(dynamic_nav_ready), '动态频道没有通过 cubby:chrome 上报')
+        group = self.driver.execute_script(
+            "var list = window.__CHROME_POSTS || [];"
+            "for (var i = list.length - 1; i >= 0; i -= 1) {"
+            "  var g = list[i].nav && list[i].nav.text_channels;"
+            "  if (g && Array.isArray(g.items)) return g;"
+            "}"
+            "return null;"
+        )
+        self.assertIsNotNone(group)
+        ids = [item['id'] for item in group['items']]
+        self.assertIn('chat:general', ids)
+        self.assertIn('chat:ch_qa', ids)
+        self.assertNotIn('chat:ch_arch', ids, '归档频道必须从普通导航隐藏')
+        badges = {item['id']: item.get('badge') for item in group['items']}
+        self.assertEqual(badges.get('chat:general'), '2')
+        self.assertEqual(badges.get('chat:ch_qa'), '1')
+        self.assertEqual(group.get('headerAction', {}).get('id'), 'new-channel')
+        self.assertEqual(group.get('headerAction', {}).get('title'), '新建频道')
+
+        # 点击动态频道视图：共享聊天面板显示对应频道，并请求该频道消息
+        self._dispatch_view('chat:ch_qa')
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var n = document.getElementById('chat-channel-name');"
+            "return n && n.textContent.trim() === '问答';"
+        )), '切到 chat:qa 后聊天面板未显示对应频道')
+        self.assertTrue(wait_until(lambda: any(
+            call['args'].get('channel_id') == 'ch_qa'
+            for call in self._calls('list_messages')
+        )), 'chat:qa 未请求对应频道的 list_messages')
+
+        # headerAction -> chrome:nav-action 打开新建频道弹窗
+        self._dispatch_action('chrome:nav-action', {'sectionId': 'text_channels', 'actionId': 'new-channel'})
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var m = document.getElementById('channel-modal');"
+            "return Boolean(m && m.classList.contains('active'));"
+        )), 'chrome:nav-action 未打开新建频道弹窗')
+        self.driver.execute_script("document.getElementById('btn-cancel-channel').click();")
+        self.assertTrue(wait_until(lambda: not self.driver.execute_script(
+            "var m = document.getElementById('channel-modal');"
+            "return Boolean(m && m.classList.contains('active'));"
+        )), '关闭频道弹窗失败')
+
+        # 切换空间：新空间没有 ch_qa -> 自动回退 chat:general 并上报 view
+        self._dispatch_action('chrome:rail-select', {'id': sid2})
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var name = document.getElementById('chat-channel-name');"
+            "var list = window.__CHROME_POSTS || [];"
+            "var last = list.length ? list[list.length - 1] : {};"
+            "return Boolean(name && name.textContent.trim() === '综合' && last.view === 'chat:general');"
+        )), '切空间后未回退 chat:general 或未上报 view=chat:general')
+        self.assertTrue(any(
+            call['args'].get('space_id') == sid2
+            for call in self._calls('list_channels')
+        ), '切换空间后未重新读取新空间频道目录')
+
+    def test_header_action_omitted_without_manage_channels(self) -> None:
+        sid = 'a' * 32
+        data = self._base_data(sid)
+        data['statusById'][sid] = make_status(sid, '联机小队', can_manage_channels=False)
+        data['canManage'] = False
+        self._open_with_stub(data)
+
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "return (window.__CHROME_POSTS || []).some(function (post) {"
+            "  var g = post.nav && post.nav.text_channels;"
+            "  return g && Array.isArray(g.items) && g.items.length > 0;"
+            "});"
+        )), '无管理权限时仍应上报动态频道 items')
+        group = self.driver.execute_script(
+            "var list = window.__CHROME_POSTS || [];"
+            "for (var i = list.length - 1; i >= 0; i -= 1) {"
+            "  var g = list[i].nav && list[i].nav.text_channels;"
+            "  if (g && Array.isArray(g.items)) return g;"
+            "}"
+            "return null;"
+        )
+        self.assertIsNotNone(group)
+        self.assertFalse(
+            'headerAction' in group,
+            f'无 manage_channels 权限时插件不应上报 headerAction：{group}',
+        )
+        self.driver.execute_script("document.body.click();")
+
+    def test_send_message_enter_shift_enter_ime_and_unread_sync(self) -> None:
+        sid = 'a' * 32
+        data = self._base_data(sid)
+        self._open_with_stub(data)
+
+        self._dispatch_view('chat:general')
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var n = document.getElementById('chat-channel-name');"
+            "return n && n.textContent.trim() === '综合';"
+        )), '未进入综合频道')
+        self.assertTrue(wait_until(lambda: len(self._calls('mark_channel_read')) >= 1),
+                        '进入可见频道渲染后未调用 mark_channel_read')
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var list = window.__CHROME_POSTS || [];"
+            "var last = list.length ? list[list.length - 1] : {};"
+            "var g = last.nav && last.nav.text_channels;"
+            "if (!g || !Array.isArray(g.items)) return false;"
+            "var general = g.items.filter(function (i) { return i.id === 'chat:general'; })[0];"
+            "return general && !general.badge;"
+        )), '阅读后未读徽标未清除')
+
+        # Shift+Enter 不发送
+        self.driver.execute_script(
+            "var input = document.getElementById('chat-input');"
+            "input.value = '第一行';"
+            "input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', shiftKey: true, bubbles: true}));"
+        )
+        time.sleep(0.15)
+        self.assertEqual(len(self._calls('send_message')), 0, 'Shift+Enter 不应发送消息')
+
+        # IME composing 回车不发送
+        self.driver.execute_script(
+            "var input = document.getElementById('chat-input');"
+            "input.value = '组合输入中';"
+            "input.dispatchEvent(new Event('compositionstart', {bubbles: true}));"
+            "input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));"
+            "input.dispatchEvent(new Event('compositionend', {bubbles: true}));"
+        )
+        time.sleep(0.15)
+        self.assertEqual(len(self._calls('send_message')), 0, 'IME composing 时回车不应发送')
+
+        # 正常 Enter 发送
+        self.driver.execute_script(
+            "var input = document.getElementById('chat-input');"
+            "input.value = '今晚八点开新档';"
+            "input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));"
+        )
+        self.assertTrue(wait_until(lambda: len(self._calls('send_message')) >= 1),
+                        'Enter 未触发 send_message')
+        sent_call = self._calls('send_message')[-1]['args']
+        self.assertEqual(sent_call.get('space_id'), sid)
+        self.assertEqual(sent_call.get('channel_id'), 'general')
+        self.assertEqual(sent_call.get('body'), '今晚八点开新档')
+        nonce = str(sent_call.get('client_nonce') or '')
+        self.assertRegex(nonce, r'^[0-9a-f]{32}$')
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var box = document.getElementById('chat-messages');"
+            "return Boolean(box && box.textContent.indexOf('今晚八点开新档') >= 0);"
+        )), '发送成功的消息未显示在消息列表')
+        self.assertEqual(
+            self.driver.execute_script("return document.getElementById('chat-input').value;"),
+            '',
+            '发送成功后输入区应清空',
+        )
+        self.assertTrue(any(
+            isinstance(call['args'].get('through_arrival_seq'), int)
+            for call in self._calls('mark_channel_read')
+        ), 'mark_channel_read 应携带已知最大 arrival_seq 水位')
+
+    def test_xss_plain_text_rendering_and_safe_links(self) -> None:
+        sid = 'a' * 32
+        data = self._base_data(sid)
+        payload = '\'"><img src=x onerror="window.__xss=1">'
+        body = (
+            '<script>window.__xss=1</script> ' + payload +
+            ' javascript:alert(1) data:text/html,<script>window.__xss=1</script> '
+            'https://example.com/safe?q=1'
+        )
+        attachment = {
+            'kind': 'file',
+            'name': payload + '.txt',
+            'mime': 'text/plain',
+            'size': 12,
+            'sha256': 'a' * 64,
+        }
+        data['channelsBySpace'][sid] = [
+            make_channel('general', payload, topic=payload, unread_count=0),
+        ]
+        data['messagesByKey'][f'{sid}:general'] = [
+            make_message('m_xss_1', 'general', body, attachments=[attachment], arrival_seq=1),
+        ]
+        self._open_with_stub(data)
+        self._dispatch_view('chat:general')
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var box = document.getElementById('chat-messages');"
+            "return Boolean(box && box.textContent.indexOf('javascript:alert(1)') >= 0);"
+        )), 'XSS 用例消息未渲染')
+
+        self.assertIsNone(self.driver.execute_script("return window.__xss;"))
+        self.assertEqual(self.driver.execute_script(
+            "return document.querySelectorAll('#chat-messages img').length;"
+        ), 0, '消息正文或非图片附件中的标记被当成 <img> 插入')
+        self.assertEqual(self.driver.execute_script(
+            "return document.querySelectorAll('#chat-messages script').length;"
+        ), 0, '消息正文中的 <script> 未按纯文本转义')
+        anchors = self.driver.execute_script(
+            "return Array.from(document.querySelectorAll('#chat-messages a')).map(function (a) {"
+            "  return a.getAttribute('href') || '';"
+            "});"
+        )
+        self.assertTrue(anchors, '合法 https 链接应渲染为可点击链接')
+        for href in anchors:
+            self.assertTrue(
+                href.startswith('http://') or href.startswith('https://'),
+                f'聊天内链接只允许 http/https，实得：{href}',
+            )
+        self.assertFalse(
+            any('javascript:' in h or 'data:' in h for h in anchors),
+            f'javascript:/data: 链接不得进入 href：{anchors}',
+        )
+        rendered_text = self.driver.execute_script(
+            "return document.getElementById('chat-messages').textContent;"
+        )
+        self.assertIn(payload, rendered_text, '载荷应按纯文本可见而非消失')
+        self.assertIn(payload + '.txt', rendered_text, '附件名应按纯文本显示')
+        self.assertEqual(
+            self.driver.execute_script(
+                "return document.getElementById('chat-channel-name').textContent.trim();"
+            ),
+            payload,
+            '频道名应按纯文本渲染',
+        )
+        self.assertEqual(self.driver.execute_script(
+            "return document.querySelectorAll('#panel-chat img').length;"
+        ), 0, '频道/消息区域不得因正文载荷出现 img')
+
+        helpers = self.driver.execute_script(
+            "var api = window.GroupMeshChat;"
+            "if (!api) return null;"
+            "return {"
+            "  js: api.renderMessageBody('javascript:alert(1) data:text/html,x'),"
+            "  html: api.renderMessageBody('https://example.com/a?b=1&c=2'),"
+            "  badUrl: api.sanitizeUrl('javascript:alert(1)'),"
+            "  dataUrl: api.sanitizeUrl('data:text/html,<script>x</script>'),"
+            "  okUrl: api.sanitizeUrl('https://example.com/ok')"
+            "};"
+        )
+        self.assertIsNotNone(helpers)
+        self.assertNotIn('<a', helpers['js'])
+        self.assertNotIn('javascript:', helpers['html'])
+        self.assertIn('href="https://example.com/a?b=1&amp;c=2"', helpers['html'])
+        self.assertEqual(helpers['badUrl'], '')
+        self.assertEqual(helpers['dataUrl'], '')
+        self.assertEqual(helpers['okUrl'], 'https://example.com/ok')
+
+    def test_no_fake_online_green_dots_and_honest_member_peer_labels(self) -> None:
+        for rel in ('js/app.js', 'js/files.js', 'group-mesh.css'):
+            source = (PLUGIN_DIR / rel).read_text(encoding='utf-8')
+            self.assertNotIn('gm-dot-online', source, f'{rel} 仍残留假在线绿点类名')
+
+        sid = 'a' * 32
+        data = self._base_data(sid)
+        data['peers'] = [
+            {
+                'device_id': 'dkey_bob',
+                'name': '老白PC',
+                'vip': '100.88.14.3',
+                'online': True,
+                'shares': [],
+            },
+            {
+                'device_id': 'dkey_cat',
+                'name': '小周本',
+                'vip': '100.88.14.4',
+                'online': False,
+                'shares': [],
+            },
+        ]
+        self._open_with_stub(data)
+
+        self._dispatch_action('members')
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var d = document.getElementById('member-drawer');"
+            "return Boolean(d && !d.hidden && d.textContent.indexOf('随身本') >= 0);"
+        )), '成员抽屉未展开')
+        drawer_text = self.driver.execute_script(
+            "return document.getElementById('member-drawer').textContent;"
+        )
+        self.assertIn('成员 / 已登记设备', drawer_text)
+        self.assertIn('虚拟 IP', drawer_text)
+        self.assertIn('不表示设备实时可达', drawer_text)
+        self.assertEqual(
+            self.driver.execute_script("return document.querySelectorAll('.gm-dot-online').length;"),
+            0,
+            '成员抽屉不得出现假在线绿点',
+        )
+
+        self._dispatch_view('files')
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var p = document.querySelector('#remote-peers-list');"
+            "return Boolean(p && p.textContent.indexOf('老白PC') >= 0);"
+        )), '文件共享成员列表未渲染')
+        peer_text = self.driver.execute_script(
+            "return document.querySelector('#remote-peers-list').textContent;"
+        )
+        self.assertIn('上次探测可达', peer_text)
+        self.assertIn('暂不可达', peer_text)
+        self.assertEqual(
+            self.driver.execute_script("return document.querySelectorAll('.gm-dot-online').length;"),
+            0,
+            '文件共享成员列表不得出现假在线绿点',
+        )
+
+    def test_lan_opt_in_loopback_warning_subnet_share_manual_and_tutorial(self) -> None:
+        sid = 'a' * 32
+        data = self._base_data(sid)
+        data['lanGateway']['rooms'] = [
+            {
+                'space_id': sid,
+                'host_device': 'dkey_bob',
+                'host_vip': '100.88.14.3',
+                'room_id': 'room_auto_1',
+                'source': 'auto',
+                'forward_port': 51234,
+                'motd': '老白的房间',
+                'state': 'active',
+                'local_proxies': [],
+            }
+        ]
+        self._open_with_stub(data)
+
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var body = document.getElementById('lan-overview-body');"
+            "var sel = body && body.querySelector('[data-lan-scope]');"
+            "var iface = body && body.querySelector('[data-lan-interface]');"
+            "var direct = body && body.querySelector('[data-copy-text]');"
+            "return Boolean(sel && sel.value === 'loopback' && iface && iface.value === '192.168.1.10'"
+            "  && direct && direct.getAttribute('data-copy-text') === '100.88.14.3:51234');"
+        )), '局域网卡片未以默认仅本机/网卡选项渲染')
+        self.assertEqual(self.driver.execute_script(
+            "var c = document.querySelector('[data-lan-share]');"
+            "return Boolean(c && c.disabled);"
+        ), True, '默认仅本机模式下同网段转发必须禁用')
+        tutorial = self.driver.execute_script(
+            "var t = document.querySelector('#lan-overview-body .gm-lan-tutorial');"
+            "return {summary: t ? t.querySelector('summary').textContent : '', steps: t ? t.querySelectorAll('ol li').length : 0};"
+        )
+        self.assertIn('6 步指引', tutorial['summary'])
+        self.assertEqual(tutorial['steps'], 6, '用户教程必须是 6 步')
+        direct_btn = self.driver.execute_script(
+            "var b = document.querySelector('#lan-overview-body [data-copy-text]');"
+            "return b ? b.getAttribute('data-copy-text') : '';"
+        )
+        self.assertEqual(direct_btn, '100.88.14.3:51234',
+                         '加入方必须可一键复制 host_vip:forward_port 直连地址')
+        self.assertIn(
+            '仅本机',
+            self.driver.execute_script(
+                "return document.getElementById('lan-announce-warning').textContent;"
+            ),
+        )
+
+        # 切到同网段可见：显式警告 + 设置以 lan/不共享子网落盘
+        self.driver.execute_script(
+            "var sel = document.querySelector('[data-lan-scope]');"
+            "sel.value = 'lan';"
+            "sel.dispatchEvent(new Event('change', {bubbles: true}));"
+        )
+        self.assertTrue(wait_until(lambda: bool(self.driver.execute_script(
+            "return (window.__TEST.localLanCalls || []).some(function (c) {"
+            "  return c.announce_scope === 'lan' && c.lan_share_to_subnet === false;"
+            "});"
+        ))), '切换到同网段可见未调用 set_local_lan_discovery')
+        warning = self.driver.execute_script(
+            "return document.getElementById('lan-announce-warning').textContent;"
+        )
+        self.assertIn('同 Wi-Fi/局域网设备将能看到房间名与端口', warning)
+
+        # 同网段转发二次警告后开启
+        self.assertTrue(wait_until(lambda: not self.driver.execute_script(
+            "return document.querySelector('[data-lan-share]').disabled;"
+        )), '同网段可见模式开启后转发选项应可操作')
+        self.driver.execute_script(
+            "var c = document.querySelector('[data-lan-share]');"
+            "c.checked = true;"
+            "c.dispatchEvent(new Event('change', {bubbles: true}));"
+        )
+        self.assertTrue(wait_until(lambda: bool(self.driver.execute_script(
+            "return (window.__TEST.localLanCalls || []).some(function (c) {"
+            "  return c.announce_scope === 'lan' && c.lan_share_to_subnet === true;"
+            "});"
+        ))), '开启同网段转发未调用 set_local_lan_discovery')
+
+        # 手动发布端口退路
+        self.driver.execute_script(
+            "var p = document.querySelector('[data-lan-field=\"manualPort\"]');"
+            "p.value = '25565';"
+            "p.dispatchEvent(new Event('input', {bubbles: true}));"
+            "document.querySelector('[data-lan-action=\"manual-publish\"]').click();"
+        )
+        self.assertTrue(wait_until(lambda: bool(self.driver.execute_script(
+            "return (window.__TEST.publishCalls || []).some(function (c) {"
+            "  return Number(c.game_port) === 25565;"
+            "});"
+        ))), '手动发布本机房间未调用 publish_manual_lan_room')
+        self.assertTrue(self.driver.execute_script(
+            "var diag = document.getElementById('lan-diag-body');"
+            "return Boolean(diag && diag.textContent.indexOf('公告可见范围') >= 0);"
+        ), '诊断面板应显示真实局域网网关状态')
+
+
+if __name__ == '__main__':   # pragma: no cover
+    unittest.main()

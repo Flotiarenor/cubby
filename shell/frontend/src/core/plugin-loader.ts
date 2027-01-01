@@ -13,6 +13,12 @@ export interface PluginChromeNavItem {
   visible?: boolean
 }
 
+export interface PluginChromeNavHeaderAction {
+  id: string
+  icon?: string
+  title: string
+}
+
 export interface PluginChromeNavSection {
   id?: string
   section?: string
@@ -20,6 +26,7 @@ export interface PluginChromeNavSection {
   visible?: boolean
   collapsible?: boolean
   collapsed?: boolean
+  headerAction?: PluginChromeNavHeaderAction | null
   items: PluginChromeNavItem[]
 }
 
@@ -145,6 +152,7 @@ export interface PluginChromeNavState {
   badgeVariant?: PluginChromeBadgeVariant
   meta?: string
   items?: PluginChromeNavItem[]
+  headerAction?: PluginChromeNavHeaderAction | null
 }
 
 export interface PluginChromeState {

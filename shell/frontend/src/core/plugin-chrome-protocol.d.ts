@@ -5,7 +5,7 @@
  * 且不需要 `--experimental-strip-types`。与 plugin-url.js / plugin-visibility.js
  * 是同一种分工。
  */
-import type { PluginChromeState } from './plugin-loader'
+import type { PluginChromeNavHeaderAction, PluginChromeState } from './plugin-loader'
 
 /** 壳接受的插件 chrome 消息类型；每一项都必须在 App.vue 里有处理分支 */
 export declare const PLUGIN_CHROME_MESSAGE_TYPES: readonly string[]
@@ -78,10 +78,22 @@ export declare function freshnessOverviewErrorText(error: unknown): string
 /** `rail.items` 单次上报的条数上限 */
 export declare const RAIL_ITEMS_MAX: number
 
+/** 导航分组头动作 id 的合法形状（`^[a-z0-9-]{1,32}$`） */
+export declare const NAV_HEADER_ACTION_ID_RE: RegExp
+
+/**
+ * 归一化导航分组头动作：`id` 必须匹配 `^[a-z0-9-]{1,32}$`，`title` 去空白后
+ * 1..64 字符，`icon` 若提供则仅接受 `icon:<name>`；非法输入返回 null。
+ */
+export declare function normalizeNavHeaderAction(
+  value: unknown,
+): PluginChromeNavHeaderAction | null
+
 /**
  * 把一条 `cubby:chrome` 补丁并进当前状态，返回新状态（不修改入参）：
  * 字符串字段覆盖、brand 侧栏标题覆盖、rail 整份替换、badges 整份替换并丢空值、
- * actions/nav/search 按键合并、status 缺省回退、statusItems 只接受数组。
+ * actions/nav/search 按键合并（nav 组 patch 整组替换，headerAction null / 省略清除）、
+ * status 缺省回退、statusItems 只接受数组。
  */
 export declare function mergeChromeState(
   state: PluginChromeState,

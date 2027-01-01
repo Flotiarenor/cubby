@@ -164,12 +164,52 @@
     return document.querySelector('#gm-panels > .gm-panel[data-panel="' + panelName + '"]');
   }
 
+  function currentViewId() {
+    if (state.panel !== 'chat') { return state.panel; }
+    var chatMod = window.GroupMeshChat;
+    var activeId = chatMod && typeof chatMod.getActiveChannelId === 'function'
+      ? chatMod.getActiveChannelId()
+      : '';
+    return 'chat:' + (activeId || 'general');
+  }
+
+  function baseHeadId() {
+    var st = state.status;
+    if (!st) { return ''; }
+    if (st.space && Array.isArray(st.space.heads)) {
+      if (st.space.heads.length === 1) { return String(st.space.heads[0] || ''); }
+      return '';
+    }
+    if (st.roster && st.roster.head_id) { return String(st.roster.head_id); }
+    return '';
+  }
+
+  function chatPanelMeta() {
+    var chatMod = window.GroupMeshChat;
+    var channel = chatMod && typeof chatMod.currentChannel === 'function'
+      ? chatMod.currentChannel()
+      : null;
+    if (channel) {
+      return {
+        title: channel.name || channel.channel_id || '文字频道',
+        sub: channel.topic || '成员私密签名文字频道'
+      };
+    }
+    return { title: '文字频道', sub: '成员私密签名文字频道' };
+  }
+
   function pushChrome() {
     if (!chromeClient) { return; }
     var st = state.status;
-    var section = sectionOf(state.panel);
+    var panelKey = state.panel === 'chat' ? 'chat' : state.panel;
+    var section = sectionOf(panelKey);
     var title = section ? (section.getAttribute('data-title') || '团体组网') : '团体组网';
     var subtitle = section ? (section.getAttribute('data-sub') || '') : '';
+    if (state.panel === 'chat') {
+      var chatMeta = chatPanelMeta();
+      title = chatMeta.title;
+      subtitle = chatMeta.sub;
+    }
 
     var spaces = (st && Array.isArray(st.spaces)) ? st.spaces : [];
     var activeSpace = (st && st.space) ? st.space : null;
@@ -196,22 +236,58 @@
       navPatch.diagnostics = { badge: String(diagAttention), badgeVariant: 'danger' };
     }
 
+    var chatMod = window.GroupMeshChat;
+    if (chatMod && typeof chatMod.hasLoadedChannels === 'function' && chatMod.hasLoadedChannels()) {
+      var channels = typeof chatMod.getChannels === 'function' ? chatMod.getChannels() : [];
+      var visibleChannels = channels.filter(function (channel) {
+        return channel && !channel.archived;
+      });
+      if (!visibleChannels.length) {
+        visibleChannels = [{ channel_id: 'general', name: '综合', unread_count: 0 }];
+      }
+      var chatItems = visibleChannels.map(function (channel) {
+        var item = {
+          id: 'chat:' + channel.channel_id,
+          label: channel.name || channel.channel_id || '频道',
+          icon: 'icon:file-text'
+        };
+        var unread = Number(channel.unread_count || 0);
+        if (unread > 0) {
+          item.badge = unread > 99 ? '99+' : String(unread);
+          item.badgeVariant = 'danger';
+        }
+        return item;
+      });
+      var groupPatch = { items: chatItems };
+      if (typeof chatMod.canManageChannels === 'function' && chatMod.canManageChannels()) {
+        groupPatch.headerAction = { id: 'new-channel', icon: 'icon:plus', title: '新建频道' };
+      }
+      navPatch.text_channels = groupPatch;
+    }
+
     var railItems = spaces.map(function (sp) {
       var dotState = 'idle';
-      var badgeVariant = 'default';
-      var rBadge = '';
       if (sp.conflicted) {
         dotState = 'error';
-        badgeVariant = 'danger';
-        rBadge = '!';
       } else if (sp.pending_count && sp.pending_count > 0) {
         dotState = 'warn';
-        badgeVariant = 'danger';
-        rBadge = String(sp.pending_count);
       } else if (sp.tun_effective === true) {
         dotState = 'ok';
       } else if (sp.tun_effective === 'degraded') {
         dotState = 'warn';
+      }
+      var badgeVariant = 'default';
+      var rBadge = '';
+      if (sp.conflicted) {
+        badgeVariant = 'danger';
+        rBadge = '!';
+      } else if (sp.pending_count && sp.pending_count > 0) {
+        badgeVariant = 'danger';
+        rBadge = String(sp.pending_count);
+      } else if (Number(sp.unread_count || 0) > 0) {
+        var unreadTotal = Number(sp.unread_count);
+        rBadge = unreadTotal > 99 ? '99+' : String(unreadTotal);
+        badgeVariant = 'default';
       }
       var cleanName = String(sp.name || '空间').trim();
       var item = {
@@ -310,25 +386,98 @@
       },
       status: { text: singleStatusText, state: singleStatusState },
       statusItems: statusItems,
+      view: currentViewId(),
       freshness_scope: ''
     });
   }
 
-  function setPanel(panelName) {
-    var valid = ['overview', 'files', 'diagnostics'];
-    var next = valid.indexOf(panelName) >= 0 ? panelName : 'overview';
-    state.panel = next;
+  function applyPanelDom(panelName) {
     var panels = document.querySelectorAll('#gm-panels > .gm-panel');
     for (var i = 0; i < panels.length; i += 1) {
-      var isTarget = panels[i].getAttribute('data-panel') === next;
+      var isTarget = panels[i].getAttribute('data-panel') === panelName;
       if (isTarget) {
         panels[i].setAttribute('data-active', 'true');
       } else {
         panels[i].removeAttribute('data-active');
       }
     }
-    if (next === 'diagnostics' && state.activeSpaceId) {
+  }
+
+  function resolveViewTarget(requestedView) {
+    var raw = typeof requestedView === 'string' && requestedView ? requestedView : 'overview';
+    var chatMod = window.GroupMeshChat;
+    if (raw === 'chat') { raw = 'chat:general'; }
+    if (raw.indexOf('chat:') === 0) {
+      var cid = raw.slice(5) || 'general';
+      if (!chatMod) { return 'overview'; }
+      var loaded = typeof chatMod.hasLoadedChannels === 'function' && chatMod.hasLoadedChannels();
+      if (!loaded) { return 'chat:' + cid; }
+      if (typeof chatMod.isUsableChannel === 'function' && chatMod.isUsableChannel(cid)) {
+        return 'chat:' + cid;
+      }
+      if (typeof chatMod.isUsableChannel === 'function' && chatMod.isUsableChannel('general')) {
+        return 'chat:general';
+      }
+      return 'overview';
+    }
+    if (raw === 'overview' || raw === 'files' || raw === 'diagnostics') { return raw; }
+    return 'overview';
+  }
+
+  function applyViewTarget(viewTarget) {
+    if (viewTarget.indexOf('chat:') === 0) {
+      var cid = viewTarget.slice(5) || 'general';
+      state.panel = 'chat';
+      applyPanelDom('chat');
+      var chatMod = window.GroupMeshChat;
+      if (chatMod && typeof chatMod.setActiveChannel === 'function') {
+        var promise = chatMod.setActiveChannel(cid);
+        if (promise && typeof promise.then === 'function') {
+          promise.then(function () { pushChrome(); });
+        }
+      }
+      return;
+    }
+    state.panel = viewTarget;
+    applyPanelDom(viewTarget);
+    if (viewTarget === 'diagnostics' && state.activeSpaceId) {
       loadSpaceHistory(state.activeSpaceId);
+    }
+  }
+
+  function setPanel(panelName) {
+    var requested = typeof panelName === 'string' && panelName ? panelName : 'overview';
+    if (requested === 'chat') { requested = 'chat:general'; }
+    if (requested.indexOf('chat:') !== 0 && requested !== 'overview'
+        && requested !== 'files' && requested !== 'diagnostics') {
+      requested = 'overview';
+    }
+    var target = resolveViewTarget(requested);
+    applyViewTarget(target);
+    pushChrome();
+  }
+
+  function onChatChannelsChanged() {
+    if (state.panel === 'chat') {
+      var chatMod = window.GroupMeshChat;
+      var activeId = chatMod && typeof chatMod.getActiveChannelId === 'function'
+        ? chatMod.getActiveChannelId()
+        : '';
+      var usable = Boolean(activeId && chatMod && typeof chatMod.isUsableChannel === 'function'
+        && chatMod.isUsableChannel(activeId));
+      if (!usable) {
+        var fallback = (chatMod && typeof chatMod.isUsableChannel === 'function'
+          && chatMod.isUsableChannel('general')) ? 'chat:general' : 'overview';
+        applyViewTarget(fallback);
+        pushChrome();
+        return;
+      }
+      if (chatMod && typeof chatMod.setActiveChannel === 'function') {
+        var promise = chatMod.setActiveChannel(activeId);
+        if (promise && typeof promise.then === 'function') {
+          promise.then(function () { pushChrome(); });
+        }
+      }
     }
     pushChrome();
   }
@@ -896,8 +1045,12 @@
     }
     drawer.hidden = false;
     var members = st.roster.members || [];
+    var deviceCount = 0;
+    members.forEach(function (member) {
+      deviceCount += Array.isArray(member.devices) ? member.devices.length : 0;
+    });
     if (titleEl) {
-      titleEl.textContent = '空间成员（' + members.length + ' 人）';
+      titleEl.textContent = '成员 / 已登记设备（' + members.length + ' 人 · ' + deviceCount + ' 台）';
     }
 
     var policy = st.policy || {};
@@ -908,7 +1061,9 @@
     var myDev = (st.account && st.account.device_key) || '';
     var canRemove = Boolean(st.capabilities && st.capabilities.can_remove_member);
 
-    body.innerHTML = members.map(function (m) {
+    body.innerHTML =
+      '<div class="gm-hint-inline">成员 / 已登记设备 + 虚拟 IP：仅列出空间名单已登记的设备，不表示设备实时可达或已连接。</div>' +
+      members.map(function (m) {
       var mRole = m.account_pub === ownerAcct ? 'owner' : (adminSet[m.account_pub] ? 'admin' : 'member');
       var bInfo = roleBadgeInfo(mRole, false);
       var allowRemovePerson = canRemove && (
@@ -926,7 +1081,7 @@
             var isSelfDev = d.device_key === myDev;
             return (
               '<div class="gm-device-item">' +
-                '<span><span class="gm-dot gm-dot-online"></span> ' +
+                '<span>' +
                   escapeHtml(d.device_name || '设备') + (isSelfDev ? ' · 本机' : '') + '</span>' +
                 '<div class="gm-actions">' +
                   (d.vip
@@ -956,8 +1111,20 @@
       if (window.GroupMeshFiles) {
         window.GroupMeshFiles.setSpaceContext(st.space.id, st.local_shares || []);
       }
+      if (window.GroupMeshChat) {
+        window.GroupMeshChat.setSpaceContext(st.space.id);
+      }
+      if (window.GroupMeshLan) {
+        window.GroupMeshLan.setStatus(st);
+      }
     } else {
       renderMemberDrawer(null);
+      if (window.GroupMeshChat) {
+        window.GroupMeshChat.setSpaceContext('');
+      }
+      if (window.GroupMeshLan) {
+        window.GroupMeshLan.setStatus(st);
+      }
     }
     pushChrome();
   }
@@ -1151,6 +1318,16 @@
         toggleCurrentSpaceTun();
       } else if (aid === 'copy-vip') {
         copyText(localVirtualIp(state.status), '已复制本机虚拟 IP');
+      }
+      return;
+    }
+    if (action === 'chrome:nav-action') {
+      var navActionId = (payload && typeof payload === 'object' && payload.actionId)
+        ? String(payload.actionId)
+        : '';
+      if (navActionId === 'new-channel' && window.GroupMeshChat
+          && typeof window.GroupMeshChat.openCreateChannelDialog === 'function') {
+        window.GroupMeshChat.openCreateChannelDialog();
       }
     }
   }
@@ -1739,6 +1916,7 @@
     if (typeof window.PluginLifecycle.onShow === 'function') {
       window.PluginLifecycle.onShow(function () {
         state.visible = true;
+        if (window.GroupMeshChat) { window.GroupMeshChat.setVisible(true); }
         if (window.Freshness && typeof window.Freshness.sync === 'function') {
           window.Freshness.sync('group-mesh', '').then(function (rep) {
             if (freshnessChanged(rep)) {
@@ -1752,6 +1930,7 @@
     if (typeof window.PluginLifecycle.onHide === 'function') {
       window.PluginLifecycle.onHide(function () {
         state.visible = false;
+        if (window.GroupMeshChat) { window.GroupMeshChat.setVisible(false); }
         stopWatchLoop();
         if (window.GroupMeshFiles) { window.GroupMeshFiles.stopPolling(); }
       });
@@ -1762,6 +1941,8 @@
         state.visible = false;
         stopWatchLoop();
         if (window.GroupMeshFiles) { window.GroupMeshFiles.stopPolling(); }
+        if (window.GroupMeshChat) { window.GroupMeshChat.stopPolling(); }
+        if (window.GroupMeshLan) { window.GroupMeshLan.stopPolling(); }
       });
     }
   }
@@ -1796,6 +1977,44 @@
           state.peersCount = count;
           pushChrome();
         }
+      });
+    }
+
+    if (window.GroupMeshChat) {
+      window.GroupMeshChat.init({
+        call: call,
+        toast: toast,
+        showError: showError,
+        escapeHtml: escapeHtml,
+        iconHtml: iconHtml,
+        formatSize: formatSize,
+        formatTime: formatTime,
+        confirmAction: confirmAction,
+        openModal: openModal,
+        closeModal: closeModal,
+        refresh: refresh,
+        getStatus: function () { return state.status; },
+        getBaseHeadId: baseHeadId,
+        isChatActive: function () {
+          return Boolean(state.visible && state.panel === 'chat' && state.status && state.status.space);
+        },
+        onChannelsChanged: onChatChannelsChanged,
+        onRequestView: function (view) { setPanel(view); }
+      });
+    }
+
+    if (window.GroupMeshLan) {
+      window.GroupMeshLan.init({
+        call: call,
+        toast: toast,
+        showError: showError,
+        escapeHtml: escapeHtml,
+        formatSize: formatSize,
+        formatTime: formatTime,
+        confirmAction: confirmAction,
+        refresh: refresh,
+        getStatus: function () { return state.status; },
+        getBaseHeadId: baseHeadId
       });
     }
 

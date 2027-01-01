@@ -66,10 +66,55 @@
                   </div>
                   <div id="services-body" class="gm-body"></div>
                 </section>
+
+                <section class="gm-card gm-card-wide obx-card-lift" id="lan-card">
+                  <div class="gm-card-head">
+                    <div class="gm-card-title">
+                      <h2>局域网联机</h2>
+                      <span class="gm-badge">Minecraft 自动发现（兼容性，尽力而为）</span>
+                    </div>
+                    <span class="gm-hint-inline">手动发布与复制直连地址始终可用</span>
+                  </div>
+                  <div id="lan-overview-body" class="gm-body"></div>
+                </section>
               </div>
             </section>
 
-            <!-- 频道 2：文件共享 -->
+            <!-- 频道 2：文字频道（动态频道共享此面板） -->
+            <section class="gm-panel" data-panel="chat" id="panel-chat"
+                     data-title="文字频道"
+                     data-sub="成员私密签名文字频道">
+              <div class="gm-chat-stage">
+                <section class="gm-card gm-chat-card obx-card-lift">
+                  <div class="gm-card-head gm-chat-head">
+                    <div class="gm-card-title">
+                      <h2 id="chat-channel-name">综合</h2>
+                    </div>
+                    <div class="gm-actions">
+                      <button type="button" class="btn btn-sm" id="btn-chat-archived" hidden>已归档</button>
+                      <button type="button" class="btn btn-sm" id="btn-chat-manage" hidden>频道管理</button>
+                    </div>
+                  </div>
+                  <div id="chat-channel-topic" class="gm-hint-inline"></div>
+                  <div id="chat-notices" class="gm-chat-notices" role="status" aria-live="polite" hidden></div>
+                  <div id="chat-messages" class="gm-chat-messages obx-scroll" aria-live="polite"></div>
+                  <div id="chat-compose" class="gm-chat-compose">
+                    <div id="chat-reply-bar" class="gm-chat-reply-bar" hidden></div>
+                    <div id="chat-attachment-bar" class="gm-chat-attachment-bar" hidden></div>
+                    <div class="gm-chat-input-row">
+                      <textarea id="chat-input" rows="2" placeholder="输入消息，Enter 发送，Shift+Enter 换行" aria-label="消息输入"></textarea>
+                      <div class="gm-chat-compose-actions">
+                        <input type="file" id="chat-file-input" multiple hidden>
+                        <button type="button" class="btn btn-sm" id="btn-chat-attach">添加附件</button>
+                        <button type="button" class="btn btn-sm btn-primary" id="btn-chat-send">发送</button>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+              </div>
+            </section>
+
+            <!-- 频道 3：文件共享 -->
             <section class="gm-panel" data-panel="files" id="panel-files"
                      data-title="文件共享"
                      data-sub="按空间隔离的共享文件夹、远端浏览、二进制流式传输与按需物化">
@@ -127,7 +172,7 @@
               </div>
             </section>
 
-            <!-- 频道 3：网络与诊断 -->
+            <!-- 频道 4：网络与诊断 -->
             <section class="gm-panel" data-panel="diagnostics" id="panel-diagnostics"
                      data-title="网络与诊断"
                      data-sub="后量子身份保护、设备配对、恢复包、管理员授权与虚拟网段治理">
@@ -161,6 +206,15 @@
                   </div>
                   <div id="governance-body" class="gm-body"></div>
                   <div id="history-body" class="gm-history-list"></div>
+                </section>
+
+                <section class="gm-card gm-card-wide obx-card-lift" id="lan-diag-card">
+                  <div class="gm-card-head">
+                    <div class="gm-card-title">
+                      <h2>局域网网关状态（实测）</h2>
+                    </div>
+                  </div>
+                  <div id="lan-diag-body" class="gm-body"></div>
                 </section>
               </div>
             </section>
@@ -392,9 +446,53 @@
         </div>
       </div>
     </div>
+
+    <!-- 弹窗：新建文字频道 / 频道管理（改名、主题、归档与取消归档） -->
+    <div id="channel-modal" class="modal">
+      <div class="modal-box obx-anim-scale">
+        <h3 id="channel-modal-title">新建文字频道</h3>
+        <div class="modal-body">
+          <div id="channel-create-section">
+            <label class="gm-field">
+              <span>频道名称（1–60 字符）</span>
+              <input type="text" id="channel-create-name" maxlength="60" placeholder="例如：建筑交流">
+            </label>
+            <label class="gm-field">
+              <span>频道主题（可选，≤200 字符）</span>
+              <input type="text" id="channel-create-topic" maxlength="200" placeholder="这个频道聊什么">
+            </label>
+          </div>
+          <div id="channel-manage-section" hidden>
+            <div class="gm-hint-inline">频道 ID：<span class="gm-mono" id="channel-edit-id"></span></div>
+            <label class="gm-field">
+              <span>频道名称（1–60 字符）</span>
+              <input type="text" id="channel-edit-name" maxlength="60">
+            </label>
+            <label class="gm-field">
+              <span>频道主题（可选，≤200 字符）</span>
+              <input type="text" id="channel-edit-topic" maxlength="200">
+            </label>
+            <div class="gm-actions">
+              <button type="button" class="btn btn-sm btn-danger" id="btn-channel-archive-toggle">归档频道</button>
+            </div>
+          </div>
+          <div id="channel-archived-section" hidden>
+            <h4>已归档频道</h4>
+            <div id="channel-archived-list"></div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn" id="btn-cancel-channel">关闭</button>
+          <button type="button" class="btn btn-primary" id="btn-channel-create">创建频道</button>
+          <button type="button" class="btn btn-primary" id="btn-channel-save" hidden>保存修改</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <script src="js/files.js"></script>
+  <script src="js/chat.js"></script>
+  <script src="js/lan.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

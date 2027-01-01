@@ -264,7 +264,7 @@
         const id = String(peer.device_id || '').trim();
         if (!id) return '';
         const name = String(peer.name || peer.member_name || '').trim() || id;
-        const parts = [peer.online ? '在线' : '离线'];
+        const parts = [peer.online ? '上次探测可达' : '暂不可达'];
         if (peer.member_name && peer.member_name !== name) parts.push(String(peer.member_name));
         if (peer.vip) parts.push(String(peer.vip));
         else if (Array.isArray(peer.endpoint) && peer.endpoint.length) parts.push(peer.endpoint.join(':'));
