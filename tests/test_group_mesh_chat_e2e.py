@@ -850,11 +850,21 @@ class GroupMeshChatE2ETest(unittest.TestCase):
         ]
         self._open_with_stub(data)
 
+        # 宽屏（1440x960 >= 1080px）右侧成员栏默认展开，并可通过 members 动作收起与再展开
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var d = document.getElementById('member-drawer');"
+            "return Boolean(d && !d.hidden && d.textContent.indexOf('随身本') >= 0);"
+        )), '宽屏下成员抽屉未默认展开')
+        self._dispatch_action('members')
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var d = document.getElementById('member-drawer');"
+            "return Boolean(d && d.hidden);"
+        )), '触发 members 动作未收起成员抽屉')
         self._dispatch_action('members')
         self.assertTrue(wait_until(lambda: self.driver.execute_script(
             "var d = document.getElementById('member-drawer');"
             "return Boolean(d && !d.hidden && d.textContent.indexOf('随身本') >= 0);"
-        )), '成员抽屉未展开')
+        )), '再次触发 members 动作未重新展开成员抽屉')
         drawer_text = self.driver.execute_script(
             "return document.getElementById('member-drawer').textContent;"
         )

@@ -10,11 +10,15 @@
 (function () {
   'use strict';
 
+  function isWideViewport() {
+    return typeof window !== 'undefined' && Number(window.innerWidth || 0) >= 1080;
+  }
+
   var state = {
     status: null,
     activeSpaceId: '',
     panel: 'overview',
-    membersOpen: false,
+    membersOpen: isWideViewport(),
     spaceHubTab: 'create',
     activePairOfferId: '',
     legacyDismissed: false,
@@ -75,6 +79,20 @@
     var s = String(key || '');
     if (s.length <= 16) { return s; }
     return s.slice(0, 10) + '…' + s.slice(-6);
+  }
+
+  function avatarInitial(name) {
+    var chars = Array.from(String(name || '').trim());
+    return chars.length ? chars[0].toUpperCase() : '?';
+  }
+
+  function avatarHue(seed) {
+    var text = String(seed || 'cubby');
+    var hash = 0;
+    for (var i = 0; i < text.length; i += 1) {
+      hash = ((hash << 5) - hash + text.charCodeAt(i)) | 0;
+    }
+    return Math.abs(hash) % 360;
   }
 
   function toast(message) {
@@ -321,36 +339,38 @@
         var tunActions = [];
         var tunState = 'idle';
         var tunLine = '虚拟网未开启';
+        var tunSub = myVip || activeSpace.subnet || activeSpace.name;
         if (activeSpace.tun_effective === 'conflict') {
           tunState = 'error';
-          tunLine = '子网分叉冲突 · 虚拟网已停用';
+          tunLine = '子网分叉冲突';
+          tunSub = '虚拟网已停用';
         } else if (activeSpace.tun_effective === true) {
           tunState = 'ok';
-          tunLine = (myVip || activeSpace.subnet) + ' · 虚拟网已连入';
+          tunLine = '虚拟局域网已连接';
         } else if (activeSpace.tun_desired) {
           tunState = 'warn';
-          tunLine = (myVip || activeSpace.subnet) + ' · 等待虚拟网卡服务';
+          tunLine = '等待虚拟网卡服务';
         } else if (myVip) {
-          tunLine = myVip + ' · 虚拟网未连入';
+          tunLine = '虚拟网未开启';
         }
         if (myVip) {
-          tunActions.push({ id: 'copy-vip', label: '复制 IP' });
+          tunActions.push({ id: 'copy-vip', label: '复制' });
         }
         if (st && st.capabilities && st.capabilities.can_toggle_tun) {
           tunActions.push({
             id: 'toggle-tun',
-            label: activeSpace.tun_desired ? '断开' : '连入',
+            label: activeSpace.tun_desired ? '断开' : '开启',
             variant: activeSpace.tun_desired ? 'default' : 'primary'
           });
         }
         statusItems.push({
           id: 'space-tun',
           text: tunLine,
-          subtext: activeSpace.name,
+          subtext: tunSub,
           state: tunState,
           actions: tunActions
         });
-        singleStatusText = tunLine + (pendingCount ? (' · ' + pendingCount + ' 条待审批') : '');
+        singleStatusText = tunLine + (myVip ? (' · ' + myVip) : '') + (pendingCount ? (' · ' + pendingCount + ' 条待审批') : '');
         singleStatusState = tunState;
       } else {
         singleStatusText = acct.name + ' · 暂无空间';
@@ -392,6 +412,11 @@
   }
 
   function applyPanelDom(panelName) {
+    var content = el('gm-content');
+    if (content) {
+      content.classList.toggle('gm-content--chat-active', panelName === 'chat');
+      content.setAttribute('data-active-panel', panelName);
+    }
     var panels = document.querySelectorAll('#gm-panels > .gm-panel');
     for (var i = 0; i < panels.length; i += 1) {
       var isTarget = panels[i].getAttribute('data-panel') === panelName;
@@ -755,24 +780,29 @@
       }
       if (caps.can_toggle_tun) {
         tunRight.push(
-          '<button type="button" class="btn btn-sm ' + (sp.tun_desired ? '' : 'btn-primary') + '" data-toggle-space-tun="1">' +
-            (sp.tun_desired ? '断开此空间虚拟网' : '连入此空间虚拟网') +
+          '<button type="button" class="btn ' + (sp.tun_desired ? 'btn-danger' : 'btn-primary') + ' gm-hero-toggle-btn" data-toggle-space-tun="1">' +
+            (sp.tun_desired ? '停止虚拟局域网' : '开启虚拟局域网') +
           '</button>'
         );
       }
 
       tunStrip.innerHTML =
-        '<div class="gm-tun-meta">' +
-          '<span><strong>虚拟局域网</strong> ' + statusBadge + '</span>' +
-          (sp.subnet ? '<span class="gm-mono">网段：' + escapeHtml(sp.subnet) + '</span>' : '') +
+        '<div class="gm-hero-vip-block">' +
+          '<div class="gm-hero-kicker">本机虚拟 IP（点击即复制）</div>' +
           (myVip
-            ? '<span>本机虚拟 IP：<button type="button" class="gm-vip-pill" data-copy-text="' + escapeHtml(myVip) + '">' +
-                escapeHtml(myVip) + '</button></span>'
-            : '') +
-          '<span class="gm-hint-inline">' + escapeHtml(String(sp.member_count || 0)) + ' 人 · ' +
-            escapeHtml(String(sp.device_count || 0)) + ' 台设备</span>' +
+            ? '<button type="button" class="gm-hero-vip-btn" data-copy-text="' + escapeHtml(myVip) + '" title="点击复制虚拟 IP">' +
+                '<span class="gm-mono">' + escapeHtml(myVip) + '</span>' +
+                '<span class="gm-hero-copy-cue">复制</span>' +
+              '</button>'
+            : '<div class="gm-hero-vip-empty gm-mono">' + escapeHtml(sp.subnet || '尚未分配虚拟 IP') + '</div>') +
+          '<div class="gm-tun-meta">' +
+            statusBadge +
+            (sp.subnet ? '<span class="gm-subnet-pill gm-mono">' + escapeHtml(sp.subnet) + '</span>' : '') +
+            '<span class="gm-hint-inline">' + escapeHtml(String(sp.member_count || 0)) + ' 人 · ' +
+              escapeHtml(String(sp.device_count || 0)) + ' 台已登记设备</span>' +
+          '</div>' +
         '</div>' +
-        '<div class="gm-actions">' + tunRight.join('') + '</div>';
+        '<div class="gm-hero-tun-actions">' + tunRight.join('') + '</div>';
     }
 
     var annEl = el('overview-announcement');
@@ -1062,41 +1092,46 @@
     var canRemove = Boolean(st.capabilities && st.capabilities.can_remove_member);
 
     body.innerHTML =
-      '<div class="gm-hint-inline">成员 / 已登记设备 + 虚拟 IP：仅列出空间名单已登记的设备，不表示设备实时可达或已连接。</div>' +
+      '<div class="gm-drawer-note">成员 / 已登记设备 + 虚拟 IP：仅列出空间名单已登记的设备，不表示设备实时可达或已连接。</div>' +
+      '<div class="gm-member-list">' +
       members.map(function (m) {
+      var mName = String(m.name || '成员');
       var mRole = m.account_pub === ownerAcct ? 'owner' : (adminSet[m.account_pub] ? 'admin' : 'member');
       var bInfo = roleBadgeInfo(mRole, false);
+      var hue = avatarHue(m.account_pub || mName);
       var allowRemovePerson = canRemove && (
         sp.role === 'owner'
           ? (m.account_pub !== ownerAcct || (m.devices || []).length > 1)
           : (mRole === 'member')
       );
       return (
-        '<div class="gm-person-card">' +
+        '<div class="gm-person-group">' +
           '<div class="gm-person-head">' +
-            '<span>' + escapeHtml(m.name || '成员') + (m.account_pub === myAcct ? '（我）' : '') + '</span>' +
-            '<span class="' + bInfo.cls + '">' + bInfo.text + '</span>' +
+            '<span class="gm-avatar-sm" aria-hidden="true" style="--gm-hue:' + hue + '">' + escapeHtml(avatarInitial(mName)) + '</span>' +
+            '<span class="gm-person-name">' + escapeHtml(mName) + (m.account_pub === myAcct ? '<span class="gm-self-tag">我</span>' : '') + '</span>' +
+            '<span class="' + bInfo.cls + ' gm-role-chip">' + bInfo.text + '</span>' +
           '</div>' +
+          '<div class="gm-device-list">' +
           (m.devices || []).map(function (d) {
             var isSelfDev = d.device_key === myDev;
             return (
               '<div class="gm-device-item">' +
-                '<span>' +
-                  escapeHtml(d.device_name || '设备') + (isSelfDev ? ' · 本机' : '') + '</span>' +
-                '<div class="gm-actions">' +
+                '<div class="gm-device-meta">' +
+                  '<span class="gm-device-name">' + escapeHtml(d.device_name || '设备') + (isSelfDev ? ' · 本机' : '') + '</span>' +
                   (d.vip
-                    ? '<button type="button" class="gm-vip-pill" data-copy-text="' + escapeHtml(d.vip) + '">' + escapeHtml(d.vip) + '</button>'
-                    : '') +
-                  (allowRemovePerson && !isSelfDev
-                    ? '<button type="button" class="btn btn-sm btn-danger" data-remove-device="' + escapeHtml(d.device_key) + '" aria-label="移除设备">移除</button>'
+                    ? '<button type="button" class="gm-vip-pill gm-vip-pill--ghost" data-copy-text="' + escapeHtml(d.vip) + '" title="点击复制虚拟 IP">' + escapeHtml(d.vip) + '</button>'
                     : '') +
                 '</div>' +
+                (allowRemovePerson && !isSelfDev
+                  ? '<button type="button" class="btn btn-sm btn-danger gm-device-remove" data-remove-device="' + escapeHtml(d.device_key) + '" aria-label="移除设备">移除</button>'
+                  : '') +
               '</div>'
             );
           }).join('') +
+          '</div>' +
         '</div>'
       );
-    }).join('');
+    }).join('') + '</div>';
   }
 
   function renderAll() {

@@ -41,23 +41,26 @@
             <section class="gm-panel" data-panel="overview" id="panel-overview"
                      data-title="空间大厅"
                      data-sub="空间公告、虚拟局域网状态与在线联机服务">
-              <div class="gm-grid">
-                <section class="gm-card gm-card-wide obx-card-lift" id="space-hero-card">
-                  <div class="gm-card-head">
+              <div class="gm-overview-inner">
+                <section class="gm-card gm-ann-bar" id="space-ann-card">
+                  <div class="gm-card-head gm-ann-head">
                     <div class="gm-card-title">
                       <h2 id="overview-space-name">空间概览</h2>
                       <span id="overview-role-badge" class="gm-badge">成员</span>
                     </div>
                     <div id="overview-hero-actions" class="gm-actions"></div>
                   </div>
-                  <div id="overview-tun-strip" class="gm-tun-strip"></div>
                   <div id="overview-announcement" class="gm-announcement"></div>
                 </section>
 
-                <section class="gm-card gm-card-wide obx-card-lift" id="services-card">
-                  <div class="gm-card-head">
+                <section class="gm-card gm-hero-card" id="space-hero-card">
+                  <div id="overview-tun-strip" class="gm-tun-strip"></div>
+                </section>
+
+                <section class="gm-section-block" id="services-card">
+                  <div class="gm-section-head">
                     <div class="gm-card-title">
-                      <h2>在线服务目录</h2>
+                      <h2>在线服务</h2>
                       <span id="services-count-badge" class="gm-badge gm-badge-muted">0 项</span>
                     </div>
                     <div class="gm-actions">
@@ -67,13 +70,13 @@
                   <div id="services-body" class="gm-body"></div>
                 </section>
 
-                <section class="gm-card gm-card-wide obx-card-lift" id="lan-card">
+                <section class="gm-card gm-lan-card" id="lan-card">
                   <div class="gm-card-head">
                     <div class="gm-card-title">
                       <h2>局域网联机</h2>
-                      <span class="gm-badge">Minecraft 自动发现（兼容性，尽力而为）</span>
+                      <span class="gm-badge">Minecraft 自动发现 · 尽力而为</span>
                     </div>
-                    <span class="gm-hint-inline">手动发布与复制直连地址始终可用</span>
+                    <span class="gm-hint-inline">直连地址始终可用</span>
                   </div>
                   <div id="lan-overview-body" class="gm-body"></div>
                 </section>
@@ -85,32 +88,32 @@
                      data-title="文字频道"
                      data-sub="成员私密签名文字频道">
               <div class="gm-chat-stage">
-                <section class="gm-card gm-chat-card obx-card-lift">
-                  <div class="gm-card-head gm-chat-head">
-                    <div class="gm-card-title">
+                <div class="gm-chat-surface">
+                  <div class="gm-chat-head">
+                    <div class="gm-chat-head-left">
+                      <span class="gm-chat-hash" aria-hidden="true">#</span>
                       <h2 id="chat-channel-name">综合</h2>
+                      <span class="gm-chat-head-sep" aria-hidden="true"></span>
+                      <div id="chat-channel-topic" class="gm-chat-topic"></div>
                     </div>
                     <div class="gm-actions">
                       <button type="button" class="btn btn-sm" id="btn-chat-archived" hidden>已归档</button>
                       <button type="button" class="btn btn-sm" id="btn-chat-manage" hidden>频道管理</button>
                     </div>
                   </div>
-                  <div id="chat-channel-topic" class="gm-hint-inline"></div>
                   <div id="chat-notices" class="gm-chat-notices" role="status" aria-live="polite" hidden></div>
                   <div id="chat-messages" class="gm-chat-messages obx-scroll" aria-live="polite"></div>
                   <div id="chat-compose" class="gm-chat-compose">
                     <div id="chat-reply-bar" class="gm-chat-reply-bar" hidden></div>
                     <div id="chat-attachment-bar" class="gm-chat-attachment-bar" hidden></div>
-                    <div class="gm-chat-input-row">
-                      <textarea id="chat-input" rows="2" placeholder="输入消息，Enter 发送，Shift+Enter 换行" aria-label="消息输入"></textarea>
-                      <div class="gm-chat-compose-actions">
-                        <input type="file" id="chat-file-input" multiple hidden>
-                        <button type="button" class="btn btn-sm" id="btn-chat-attach">添加附件</button>
-                        <button type="button" class="btn btn-sm btn-primary" id="btn-chat-send">发送</button>
-                      </div>
+                    <div class="gm-chat-input-tray">
+                      <input type="file" id="chat-file-input" multiple hidden>
+                      <button type="button" class="btn btn-sm gm-chat-attach-btn" id="btn-chat-attach" aria-label="添加附件">添加附件</button>
+                      <textarea id="chat-input" rows="1" placeholder="输入消息，Enter 发送，Shift+Enter 换行" aria-label="消息输入"></textarea>
+                      <button type="button" class="btn btn-sm btn-primary gm-chat-send-btn" id="btn-chat-send">发送</button>
                     </div>
                   </div>
-                </section>
+                </div>
               </div>
             </section>
 
@@ -118,57 +121,59 @@
             <section class="gm-panel" data-panel="files" id="panel-files"
                      data-title="文件共享"
                      data-sub="按空间隔离的共享文件夹、远端浏览、二进制流式传输与按需物化">
-              <div class="gm-stack">
-                <section class="gm-card obx-card-lift">
-                  <div class="gm-card-head">
-                    <div class="gm-card-title">
-                      <h2>我在此空间共享的文件夹</h2>
+              <div class="gm-page-inner">
+                <div class="gm-stack">
+                  <section class="gm-card">
+                    <div class="gm-card-head">
+                      <div class="gm-card-title">
+                        <h2>我在此空间共享的文件夹</h2>
+                      </div>
+                      <div class="gm-actions">
+                        <button type="button" class="btn btn-sm" id="btn-refresh-local-shares">扫描用量</button>
+                      </div>
                     </div>
-                    <div class="gm-actions">
-                      <button type="button" class="btn btn-sm" id="btn-refresh-local-shares">扫描用量</button>
+                    <div id="local-shares-body" class="gm-body"></div>
+                    <div class="gm-form" id="add-share-form">
+                      <input type="text" id="share-id-input" placeholder="共享名称（如 photos 或 docs）">
+                      <div class="gm-path-picker">
+                        <input type="text" id="share-path-input" placeholder="选择要共享的本机文件夹">
+                        <button type="button" class="btn btn-sm" id="btn-browse-share-dir">浏览…</button>
+                      </div>
+                      <select id="share-read-select" aria-label="读取权限">
+                        <option value="group">读：全体空间成员</option>
+                        <option value="admins">读：仅群主与管理员</option>
+                        <option value="owner">读：仅我的账号</option>
+                      </select>
+                      <select id="share-write-select" aria-label="写入权限">
+                        <option value="owner">写：仅我的账号</option>
+                        <option value="admins">写：群主与管理员</option>
+                        <option value="group">写：全体空间成员</option>
+                      </select>
+                      <button type="button" class="btn btn-primary" id="btn-add-share">添加共享</button>
                     </div>
-                  </div>
-                  <div id="local-shares-body" class="gm-body"></div>
-                  <div class="gm-form" id="add-share-form">
-                    <input type="text" id="share-id-input" placeholder="共享名称（如 photos 或 docs）">
-                    <div class="gm-path-picker">
-                      <input type="text" id="share-path-input" placeholder="选择要共享的本机文件夹">
-                      <button type="button" class="btn btn-sm" id="btn-browse-share-dir">浏览…</button>
-                    </div>
-                    <select id="share-read-select" aria-label="读取权限">
-                      <option value="group">读：全体空间成员</option>
-                      <option value="admins">读：仅群主与管理员</option>
-                      <option value="owner">读：仅我的账号</option>
-                    </select>
-                    <select id="share-write-select" aria-label="写入权限">
-                      <option value="owner">写：仅我的账号</option>
-                      <option value="admins">写：群主与管理员</option>
-                      <option value="group">写：全体空间成员</option>
-                    </select>
-                    <button type="button" class="btn btn-primary" id="btn-add-share">添加共享</button>
-                  </div>
-                </section>
+                  </section>
 
-                <section class="gm-card obx-card-lift">
-                  <div class="gm-card-head">
-                    <div class="gm-card-title">
-                      <h2>空间成员共享浏览</h2>
+                  <section class="gm-card">
+                    <div class="gm-card-head">
+                      <div class="gm-card-title">
+                        <h2>空间成员共享浏览</h2>
+                      </div>
+                      <div class="gm-actions">
+                        <span id="remote-cache-summary" class="gm-hint-inline"></span>
+                        <button type="button" class="btn btn-sm" id="btn-clear-remote-cache">清理物化缓存</button>
+                        <button type="button" class="btn btn-sm" id="btn-refresh-peers">刷新成员共享</button>
+                      </div>
                     </div>
-                    <div class="gm-actions">
-                      <span id="remote-cache-summary" class="gm-hint-inline"></span>
-                      <button type="button" class="btn btn-sm" id="btn-clear-remote-cache">清理物化缓存</button>
-                      <button type="button" class="btn btn-sm" id="btn-refresh-peers">刷新成员共享</button>
+                    <div id="remote-transfer-status" class="gm-transfer-bar" hidden></div>
+                    <div class="gm-remote">
+                      <div class="gm-remote-peers obx-scroll" id="remote-peers-list"></div>
+                      <div class="gm-remote-files obx-scroll">
+                        <div class="gm-remote-toolbar" id="remote-breadcrumb"></div>
+                        <div id="remote-entries-body" class="gm-body"></div>
+                      </div>
                     </div>
-                  </div>
-                  <div id="remote-transfer-status" class="gm-transfer-bar" hidden></div>
-                  <div class="gm-remote">
-                    <div class="gm-remote-peers obx-scroll" id="remote-peers-list"></div>
-                    <div class="gm-remote-files obx-scroll">
-                      <div class="gm-remote-toolbar" id="remote-breadcrumb"></div>
-                      <div id="remote-entries-body" class="gm-body"></div>
-                    </div>
-                  </div>
-                </section>
+                  </section>
+                </div>
               </div>
             </section>
 
@@ -176,46 +181,48 @@
             <section class="gm-panel" data-panel="diagnostics" id="panel-diagnostics"
                      data-title="网络与诊断"
                      data-sub="后量子身份保护、设备配对、恢复包、管理员授权与虚拟网段治理">
-              <div class="gm-grid">
-                <section class="gm-card obx-card-lift">
-                  <div class="gm-card-head">
-                    <div class="gm-card-title">
-                      <h2>账号与后量子安全</h2>
+              <div class="gm-page-inner">
+                <div class="gm-grid">
+                  <section class="gm-card">
+                    <div class="gm-card-head">
+                      <div class="gm-card-title">
+                        <h2>账号与后量子安全</h2>
+                      </div>
+                      <div id="account-diag-actions" class="gm-actions"></div>
                     </div>
-                    <div id="account-diag-actions" class="gm-actions"></div>
-                  </div>
-                  <div id="account-diag-body" class="gm-body"></div>
-                </section>
+                    <div id="account-diag-body" class="gm-body"></div>
+                  </section>
 
-                <section class="gm-card obx-card-lift">
-                  <div class="gm-card-head">
-                    <div class="gm-card-title">
-                      <h2>虚拟网卡与隧道服务</h2>
+                  <section class="gm-card">
+                    <div class="gm-card-head">
+                      <div class="gm-card-title">
+                        <h2>虚拟网卡与隧道服务</h2>
+                      </div>
+                      <div id="tun-diag-actions" class="gm-actions"></div>
                     </div>
-                    <div id="tun-diag-actions" class="gm-actions"></div>
-                  </div>
-                  <div id="tun-diag-body" class="gm-body"></div>
-                </section>
+                    <div id="tun-diag-body" class="gm-body"></div>
+                  </section>
 
-                <section class="gm-card gm-card-wide obx-card-lift" id="governance-card">
-                  <div class="gm-card-head">
-                    <div class="gm-card-title">
-                      <h2>空间治理、子网轮换与签名历史</h2>
+                  <section class="gm-card gm-card-wide" id="governance-card">
+                    <div class="gm-card-head">
+                      <div class="gm-card-title">
+                        <h2>空间治理、子网轮换与签名历史</h2>
+                      </div>
+                      <div id="governance-actions" class="gm-actions"></div>
                     </div>
-                    <div id="governance-actions" class="gm-actions"></div>
-                  </div>
-                  <div id="governance-body" class="gm-body"></div>
-                  <div id="history-body" class="gm-history-list"></div>
-                </section>
+                    <div id="governance-body" class="gm-body"></div>
+                    <div id="history-body" class="gm-history-list"></div>
+                  </section>
 
-                <section class="gm-card gm-card-wide obx-card-lift" id="lan-diag-card">
-                  <div class="gm-card-head">
-                    <div class="gm-card-title">
-                      <h2>局域网网关状态（实测）</h2>
+                  <section class="gm-card gm-card-wide" id="lan-diag-card">
+                    <div class="gm-card-head">
+                      <div class="gm-card-title">
+                        <h2>局域网网关状态（实测）</h2>
+                      </div>
                     </div>
-                  </div>
-                  <div id="lan-diag-body" class="gm-body"></div>
-                </section>
+                    <div id="lan-diag-body" class="gm-body"></div>
+                  </section>
+                </div>
               </div>
             </section>
 

@@ -182,6 +182,20 @@
     return text.slice(0, 10) + '…' + text.slice(-6);
   }
 
+  function avatarInitial(name) {
+    var chars = Array.from(String(name || '').trim());
+    return chars.length ? chars[0].toUpperCase() : '?';
+  }
+
+  function avatarHue(seed) {
+    var text = String(seed || 'cubby');
+    var hash = 0;
+    for (var i = 0; i < text.length; i += 1) {
+      hash = ((hash << 5) - hash + text.charCodeAt(i)) | 0;
+    }
+    return Math.abs(hash) % 360;
+  }
+
   function isImagePreviewMime(mime) {
     return Object.prototype.hasOwnProperty.call(IMAGE_MIME_WHITELIST, String(mime || '').toLowerCase());
   }
@@ -292,17 +306,20 @@
       (msg.local && msg.local.equivocation) || msg.equivocation
     );
     var attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
+    var hue = avatarHue(msg.author_account || msg.author_device || authorName);
     var html =
       '<article class="gm-chat-msg" data-msg-id="' + escapeHtml(msgId) + '">' +
-        '<header class="gm-chat-msg-head">' +
-          '<strong class="gm-chat-author">' + escapeHtml(authorName) + '</strong>' +
-          '<span class="gm-chat-time">' + escapeHtml(formatTime(msg.created_at)) + '</span>' +
-          (equivocation
-            ? '<span class="gm-badge gm-badge-danger">签名流存在冲突（equivocation）</span>'
-            : '') +
-          '<button type="button" class="btn btn-sm" data-chat-reply="' + escapeHtml(msgId) +
-            '">回复</button>' +
-        '</header>';
+        '<div class="gm-chat-avatar" aria-hidden="true" style="--gm-hue:' + hue + '">' +
+          escapeHtml(avatarInitial(authorName)) +
+        '</div>' +
+        '<div class="gm-chat-msg-content">' +
+          '<header class="gm-chat-msg-head">' +
+            '<strong class="gm-chat-author">' + escapeHtml(authorName) + '</strong>' +
+            '<span class="gm-chat-time">' + escapeHtml(formatTime(msg.created_at)) + '</span>' +
+            (equivocation
+              ? '<span class="gm-badge gm-badge-danger">签名流存在冲突（equivocation）</span>'
+              : '') +
+          '</header>';
     if (msg.reply_to) {
       html +=
         '<div class="gm-chat-reply-quote">' +
@@ -320,7 +337,13 @@
         return renderAttachmentHtml(msg, att, opts);
       }).join('') + '</div>';
     }
-    html += '</article>';
+    html +=
+        '</div>' +
+        '<div class="gm-chat-msg-actions">' +
+          '<button type="button" class="btn btn-sm gm-chat-action-btn" data-chat-reply="' + escapeHtml(msgId) +
+            '">回复</button>' +
+        '</div>' +
+      '</article>';
     return html;
   }
 
@@ -1521,12 +1544,18 @@
 
     var input = el('chat-input');
     if (input) {
+      var resizeInput = function () {
+        input.style.height = 'auto';
+        input.style.height = Math.min(160, Math.max(24, input.scrollHeight)) + 'px';
+      };
       input.addEventListener('compositionstart', function () { state.isComposing = true; });
       input.addEventListener('compositionend', function () { state.isComposing = false; });
+      input.addEventListener('input', resizeInput);
       input.addEventListener('keydown', function (ev) {
         if (ev.key === 'Enter' && !ev.shiftKey && !state.isComposing && !ev.isComposing && ev.keyCode !== 229) {
           ev.preventDefault();
           sendCurrent();
+          input.style.height = 'auto';
         }
       });
     }

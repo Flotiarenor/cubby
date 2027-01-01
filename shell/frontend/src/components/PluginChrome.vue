@@ -847,7 +847,12 @@ onBeforeUnmount(() => {
         :data-status-kind="statusKind"
       >
         <template v-if="statusItems.length && statusRich">
-          <div v-for="item in statusItems" :key="item.id" class="plugin-status-row">
+          <div
+            v-for="item in statusItems"
+            :key="item.id"
+            class="plugin-status-row"
+            :data-status-item="item.id"
+          >
             <div class="plugin-status-main">
               <div class="plugin-status-head">
                 <span class="plugin-status-dot" :data-state="item.state || 'idle'"></span>

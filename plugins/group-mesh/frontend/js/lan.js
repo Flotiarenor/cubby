@@ -29,6 +29,8 @@
     manualMotd: '',
     manualLocalAddress: '',
     appliedSpaceId: '',
+    configOpen: false,
+    tutorialOpen: false,
     disposed: false
   };
 
@@ -443,7 +445,7 @@
   }
 
   function tutorialHtml() {
-    return '<details class="gm-lan-tutorial">' +
+    return '<details class="gm-lan-tutorial"' + (state.tutorialOpen ? ' open' : '') + '>' +
       '<summary>局域网联机 6 步指引（零基础，不涉及技术术语）</summary>' +
       '<ol class="gm-lan-steps">' +
         TUTORIAL_STEPS.map(function (step) {
@@ -476,94 +478,111 @@
     var loopbackMode = state.announceScope !== 'lan';
     var interfaceSelectDisabled = !state.interfaces.length ? ' disabled' : '';
     var shareDisabled = loopbackMode ? ' disabled' : '';
+    var gateway = state.gateway || {};
+    var roomsCount = (Array.isArray(gateway.rooms) ? gateway.rooms : []).filter(function (room) {
+      return room && typeof room === 'object' && (!room.space_id || room.space_id === state.spaceId);
+    }).length;
     var warningText = loopbackMode
       ? '当前为「仅本机」（隐私默认）：不向物理局域网发送房间公告，公共 Wi-Fi 旁观者看不到房间信息。若本机 Minecraft 收不到回环公告，请点房间上的「复制直连地址」或切换为同网段可见模式。'
       : '同网段可见模式已开启：同 Wi-Fi/局域网设备将能看到房间名与端口。';
     var html = '';
-    html += '<div class="gm-lan-block">' +
-      '<div class="gm-card-head"><div class="gm-card-title"><h3>空间开关</h3></div>' +
+
+    html += '<div class="gm-lan-strip">' +
+      '<div class="gm-lan-strip-main">' +
         '<label class="gm-check gm-lan-inline-check">' +
           '<input type="checkbox" data-lan-space-toggle="1"' +
             (policyEnabled ? ' checked' : '') +
             (canManageNetwork ? '' : ' disabled') +
             '>' +
-          '<span>允许本空间使用局域网游戏发现（空间设置，默认关闭）</span>' +
+          '<span>允许局域网游戏发现</span>' +
         '</label>' +
-      '</div>' +
-      (canManageNetwork
-        ? '<div class="gm-hint-inline">仅表示空间允许；每台电脑仍须在本机单独勾选才会监听、发公告或代理。</div>'
-        : '<div class="gm-hint-inline">仅群主或获授权的管理员可修改空间开关。</div>') +
-      (policyEnabled
-        ? ''
-        : '<div class="gm-banner gm-banner-warn">空间尚未允许局域网游戏发现：即使本机勾选，也不会启动监听与转发。</div>') +
-    '</div>';
-
-    html += '<div class="gm-lan-block">' +
-      '<div class="gm-card-head"><div class="gm-card-title"><h3>本机设置（仅本机生效）</h3></div>' +
-        '<button type="button" class="btn btn-sm" data-lan-action="refresh">刷新局域网状态</button>' +
-      '</div>' +
-      (tunEffective
-        ? ''
-        : '<div class="gm-banner gm-banner-warn">虚拟局域网尚未连入：即使勾选本机发现，也不会接收或发布房间。</div>') +
-      '<label class="gm-check">' +
-        '<input type="checkbox" data-lan-receive="1"' + (state.receiveEnabled ? ' checked' : '') + '>' +
-        '<span>允许此电脑发现/显示局域网游戏（本机 opt-in，默认不监听）</span>' +
-      '</label>' +
-      '<label class="gm-check">' +
-        '<input type="checkbox" data-lan-publish-host="1"' + (state.publishHost ? ' checked' : '') + '>' +
-        '<span>允许本机发布房间（同一时间最多一个空间）</span>' +
-      '</label>' +
-      '<div class="gm-form-grid">' +
-        '<label class="gm-field"><span>用于联机的物理网卡</span>' +
-          '<select data-lan-interface="1"' + interfaceSelectDisabled + '>' +
-            interfaceOptionsHtml() +
-          '</select>' +
-        '</label>' +
-        '<label class="gm-field"><span>公告可见范围</span>' +
-          '<select data-lan-scope="1">' +
-            '<option value="loopback"' + (loopbackMode ? ' selected' : '') + '>仅本机（隐私默认，不向局域网广播）</option>' +
-            '<option value="lan"' + (loopbackMode ? '' : ' selected') + '>同网段可见（向所选网卡发送房间公告）</option>' +
-          '</select>' +
-        '</label>' +
-      '</div>' +
-      '<div class="gm-hint' + (loopbackMode ? '' : ' gm-lan-warning') + '" id="lan-announce-warning">' +
-        esc(warningText) +
-      '</div>' +
-      '<label class="gm-check">' +
-        '<input type="checkbox" data-lan-share="1"' +
-          (state.lanShareToSubnet && !loopbackMode ? ' checked' : '') +
-          shareDisabled +
-        '>' +
-        '<span>允许同网段设备经本机转发连接（默认关闭；仅同网段可见模式可用，开启前会再次警告安全风险）</span>' +
-      '</label>' +
-    '</div>';
-
-    html += '<div class="gm-lan-block">' +
-      '<div class="gm-card-head"><div class="gm-card-title"><h3>手动发布本机房间（一等退路）</h3></div></div>' +
-      '<div class="gm-hint">自动发现不可用或看不到房间时，填写 Minecraft 聊天栏显示的本机端口，手动发布后让成员刷新并复制直连地址。</div>' +
-      '<div class="gm-form-grid">' +
-        '<label class="gm-field"><span>游戏端口（1024–65535）</span>' +
-          '<input type="number" min="1024" max="65535" data-lan-field="manualPort" value="' + esc(state.manualPort) + '" placeholder="例如：54321">' +
-        '</label>' +
-        '<label class="gm-field"><span>房间名称（可选）</span>' +
-          '<input type="text" maxlength="60" data-lan-field="manualMotd" value="' + esc(state.manualMotd) + '" placeholder="例如：周末生存">' +
-        '</label>' +
-        '<label class="gm-field"><span>本机游戏地址（可选）</span>' +
-          '<input type="text" data-lan-field="manualLocalAddress" value="' + esc(state.manualLocalAddress) + '" placeholder="留空自动探测 127.0.0.1:端口">' +
-        '</label>' +
+        '<span class="gm-badge ' + (policyEnabled ? 'gm-badge-ok' : 'gm-badge-muted') + '">' +
+          (policyEnabled ? (loopbackMode ? '仅本机' : '同网段可见') : '空间未开启') +
+        '</span>' +
+        (roomsCount > 0 ? '<span class="gm-badge gm-badge-accent">' + esc(String(roomsCount)) + ' 个房间</span>' : '') +
+        (!tunEffective ? '<span class="gm-badge gm-badge-warn">虚拟网未连入</span>' : '') +
       '</div>' +
       '<div class="gm-actions">' +
-        '<button type="button" class="btn btn-sm btn-primary" data-lan-action="manual-publish">手动发布本机房间</button>' +
+        '<button type="button" class="btn btn-sm" data-lan-action="refresh">刷新</button>' +
       '</div>' +
     '</div>';
 
-    html += '<div class="gm-lan-block">' +
-      '<div class="gm-card-head"><div class="gm-card-title"><h3>可加入的房间（复制直连地址始终可用）</h3></div>' +
-        '<span class="gm-hint-inline">自动发现是预置兼容、尽力自动，不保证所有环境自动出现</span>' +
+    if (roomsCount > 0) {
+      html += '<div class="gm-lan-rooms-wrap">' + renderRoomsHtml(st) + '</div>';
+    } else {
+      html += '<div class="gm-lan-rooms-empty">暂无可加入的局域网房间 · 看不到房间时可展开下方配置手动发布端口并复制直连地址。</div>';
+    }
+    if (state.error) {
+      html += '<div class="gm-banner gm-banner-warn">' + esc(state.error) + '</div>';
+    }
+
+    html += '<details class="gm-lan-config"' + (state.configOpen ? ' open' : '') + '>' +
+      '<summary>展开局域网发现设置与手动发布</summary>' +
+      '<div class="gm-lan-config-body">' +
+        '<div class="gm-lan-block">' +
+          '<div class="gm-card-head"><div class="gm-card-title"><h3>空间策略与本机开关</h3></div></div>' +
+          (canManageNetwork
+            ? '<div class="gm-hint-inline">空间开关仅表示允许；每台电脑仍须在本机单独勾选才会监听、发公告或代理。</div>'
+            : '<div class="gm-hint-inline">仅群主或获授权的管理员可修改空间开关。</div>') +
+          (policyEnabled
+            ? ''
+            : '<div class="gm-banner gm-banner-warn">空间尚未允许局域网游戏发现：即使本机勾选，也不会启动监听与转发。</div>') +
+          (tunEffective
+            ? ''
+            : '<div class="gm-banner gm-banner-warn">虚拟局域网尚未连入：即使勾选本机发现，也不会接收或发布房间。</div>') +
+          '<label class="gm-check">' +
+            '<input type="checkbox" data-lan-receive="1"' + (state.receiveEnabled ? ' checked' : '') + '>' +
+            '<span>允许此电脑发现/显示局域网游戏（本机 opt-in，默认不监听）</span>' +
+          '</label>' +
+          '<label class="gm-check">' +
+            '<input type="checkbox" data-lan-publish-host="1"' + (state.publishHost ? ' checked' : '') + '>' +
+            '<span>允许本机发布房间（同一时间最多一个空间）</span>' +
+          '</label>' +
+          '<div class="gm-form-grid">' +
+            '<label class="gm-field"><span>用于联机的物理网卡</span>' +
+              '<select data-lan-interface="1"' + interfaceSelectDisabled + '>' +
+                interfaceOptionsHtml() +
+              '</select>' +
+            '</label>' +
+            '<label class="gm-field"><span>公告可见范围</span>' +
+              '<select data-lan-scope="1">' +
+                '<option value="loopback"' + (loopbackMode ? ' selected' : '') + '>仅本机（隐私默认，不向局域网广播）</option>' +
+                '<option value="lan"' + (loopbackMode ? '' : ' selected') + '>同网段可见（向所选网卡发送房间公告）</option>' +
+              '</select>' +
+            '</label>' +
+          '</div>' +
+          '<div class="gm-hint' + (loopbackMode ? '' : ' gm-lan-warning') + '" id="lan-announce-warning">' +
+            esc(warningText) +
+          '</div>' +
+          '<label class="gm-check">' +
+            '<input type="checkbox" data-lan-share="1"' +
+              (state.lanShareToSubnet && !loopbackMode ? ' checked' : '') +
+              shareDisabled +
+            '>' +
+            '<span>允许同网段设备经本机转发连接（默认关闭；仅同网段可见模式可用，开启前会再次警告安全风险）</span>' +
+          '</label>' +
+        '</div>' +
+
+        '<div class="gm-lan-block">' +
+          '<div class="gm-card-head"><div class="gm-card-title"><h3>手动发布本机房间（一等退路）</h3></div></div>' +
+          '<div class="gm-hint">自动发现不可用或看不到房间时，填写 Minecraft 聊天栏显示的本机端口，手动发布后让成员刷新并复制直连地址。</div>' +
+          '<div class="gm-form-grid">' +
+            '<label class="gm-field"><span>游戏端口（1024–65535）</span>' +
+              '<input type="number" min="1024" max="65535" data-lan-field="manualPort" value="' + esc(state.manualPort) + '" placeholder="例如：54321">' +
+            '</label>' +
+            '<label class="gm-field"><span>房间名称（可选）</span>' +
+              '<input type="text" maxlength="60" data-lan-field="manualMotd" value="' + esc(state.manualMotd) + '" placeholder="例如：周末生存">' +
+            '</label>' +
+            '<label class="gm-field"><span>本机游戏地址（可选）</span>' +
+              '<input type="text" data-lan-field="manualLocalAddress" value="' + esc(state.manualLocalAddress) + '" placeholder="留空自动探测 127.0.0.1:端口">' +
+            '</label>' +
+          '</div>' +
+          '<div class="gm-actions">' +
+            '<button type="button" class="btn btn-sm btn-primary" data-lan-action="manual-publish">手动发布本机房间</button>' +
+          '</div>' +
+        '</div>' +
       '</div>' +
-      renderRoomsHtml(st) +
-      (state.error ? ('<div class="gm-banner gm-banner-warn">' + esc(state.error) + '</div>') : '') +
-    '</div>';
+    '</details>';
 
     html += tutorialHtml();
     box.innerHTML = html;
@@ -797,6 +816,16 @@
     }
   }
 
+  function handleToggle(ev) {
+    var target = ev.target;
+    if (!target || typeof target.matches !== 'function') { return; }
+    if (target.matches('#lan-overview-body .gm-lan-config')) {
+      state.configOpen = Boolean(target.open);
+    } else if (target.matches('#lan-overview-body .gm-lan-tutorial')) {
+      state.tutorialOpen = Boolean(target.open);
+    }
+  }
+
   function bindRootEvents() {
     if (bound) { return; }
     bound = true;
@@ -805,6 +834,7 @@
     root.addEventListener('click', handleClick);
     root.addEventListener('change', handleChange);
     root.addEventListener('input', handleInput);
+    root.addEventListener('toggle', handleToggle, true);
   }
 
   window.GroupMeshLan = {
