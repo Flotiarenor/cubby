@@ -246,6 +246,18 @@ def _dag_head_ids(rosters_by_id: Dict[str, Dict[str, Any]]) -> Set[str]:
     return {rid for rid in rosters_by_id if rid not in referenced}
 
 
+def _policy_head_ids(rosters_by_id: Dict[str, Dict[str, Any]], policy_id: str) -> Set[str]:
+    if not policy_id:
+        return set()
+    scoped = {
+        rid: roster
+        for rid, roster in rosters_by_id.items()
+        if isinstance(roster, dict)
+        and str(roster.get('policy_hash') or '') == policy_id
+    }
+    return _dag_head_ids(scoped)
+
+
 def _members_by_account(roster: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     result: Dict[str, Dict[str, Any]] = {}
     for entry in roster.get('members') or []:
@@ -583,7 +595,7 @@ class SpaceStore:
                 or roster.get('lan_discovery_enabled')
                 != base_for_check.get('lan_discovery_enabled')
             )
-            if touches_channels_or_lan and len(_dag_head_ids(rosters_by_id)) > 1:
+            if touches_channels_or_lan and len(_policy_head_ids(rosters_by_id, policy_id)) > 1:
                 raise MeshError(
                     'space_conflicted',
                     '空间存在名单分叉冲突，解决冲突前禁止修改频道或局域网发现开关',

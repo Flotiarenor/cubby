@@ -36,6 +36,9 @@ MAX_EQUIVOCATIONS_PER_CHANNEL = 200
 MAX_SYNC_MESSAGES = 50
 MAX_SYNC_BYTES = 512 * 1024
 MAX_AVAILABLE_STREAMS = 256
+MAX_SYNC_REQUEST_STREAMS = 256
+MAX_SYNC_STREAM_KEY_LEN = 4096
+SYNC_RATE_LIMIT_PER_MINUTE = 300
 CLOCK_SKEW_SECONDS = 300
 MAX_CHAT_FETCH_BYTES = 256 * 1024
 MAX_ATTACHMENT_BYTES = 256 * 1024 * 1024
@@ -186,6 +189,7 @@ class ChatStore:
         self._send_times: Dict[str, List[float]] = {}
         self._new_stream_times: Dict[str, List[float]] = {}
         self._push_times: Dict[str, List[float]] = {}
+        self._sync_times: Dict[str, List[float]] = {}
         self._records_cache: Dict[str, Tuple[int, int, List[Dict[str, Any]]]] = {}
         self._profile_roles = get_profile_role_store(
             self._coord if self._coord is not None else self.store
@@ -1215,18 +1219,25 @@ class ChatStore:
             shas |= self._referenced_shas_in_records(records)
         return shas
 
-    def message_references_sha(self, space_id: str, sha256: str) -> bool:
-        valid_authors: Set[str] = set()
+    def _attachment_candidates(
+        self,
+        space_id: str,
+        sha256: str,
+    ) -> List[Tuple[int, Dict[str, Any], Dict[str, Any]]]:
+        """Return verified attachments for a SHA from current, valid space members."""
         try:
             snap = self._space_snapshot(space_id)
-            eff = snap.get('effective_roster')
-            if isinstance(eff, dict):
-                valid_authors = set(_all_devices_map(eff).keys())
         except MeshError:
-            return False
+            return []
+        eff = snap.get('effective_roster')
+        devs = _all_devices_map(eff) if isinstance(eff, dict) else {}
+        if not devs:
+            return []
         cdir = self.store.space_dir(space_id) / 'chat'
         if not cdir.is_dir():
-            return False
+            return []
+        candidates: List[Tuple[int, Dict[str, Any], Dict[str, Any]]] = []
+        order = 0
         for path in sorted(cdir.glob('*.messages.jsonl')):
             channel_id = path.name[: -len('.messages.jsonl')]
             if not _CHANNEL_ID_RE.fullmatch(channel_id):
@@ -1235,35 +1246,74 @@ class ChatStore:
                 message = record.get('message')
                 if not isinstance(message, dict):
                     continue
-                if valid_authors and message.get('author_device') not in valid_authors:
+                author_device = str(message.get('author_device') or '')
+                binding = devs.get(author_device)
+                if binding is None or str(message.get('author_account') or '') != str(binding[0]):
                     continue
+                matched: Optional[Dict[str, Any]] = None
                 for att in message.get('attachments') or []:
                     if isinstance(att, dict) and att.get('sha256') == sha256:
-                        return True
-        return False
+                        matched = att
+                        break
+                if matched is None:
+                    continue
+                try:
+                    self._verify_message(message)
+                except Exception:
+                    continue
+                candidates.append((order, message, matched))
+                order += 1
+        return candidates
+
+    def _local_blob_path(self, space_id: str, sha256: str) -> Optional[Path]:
+        blobs = self._blobs
+        getter = getattr(blobs, 'blob_path', None) if blobs is not None else None
+        if callable(getter):
+            try:
+                found = getter(space_id, sha256)
+                if isinstance(found, Path) and found.is_file():
+                    return found
+            except Exception:
+                pass
+        base = self.store.space_dir(space_id) / 'chat-blobs'
+        for sub in ('pinned', 'cache'):
+            candidate = base / sub / sha256
+            if candidate.is_file():
+                return candidate
+        return None
+
+    def message_references_sha(self, space_id: str, sha256: str) -> bool:
+        return bool(self._attachment_candidates(space_id, sha256))
 
     def attachment_meta_for_sha(self, space_id: str, sha256: str) -> Optional[Dict[str, Any]]:
-        cdir = self.store.space_dir(space_id) / 'chat'
-        if not cdir.is_dir():
+        candidates = self._attachment_candidates(space_id, sha256)
+        if not candidates:
             return None
-        for path in sorted(cdir.glob('*.messages.jsonl')):
-            channel_id = path.name[: -len('.messages.jsonl')]
-            if not _CHANNEL_ID_RE.fullmatch(channel_id):
-                continue
-            for record in self._load_channel_records(space_id, channel_id):
-                message = record.get('message')
-                if not isinstance(message, dict):
-                    continue
-                for att in message.get('attachments') or []:
-                    if isinstance(att, dict) and att.get('sha256') == sha256:
-                        return {
-                            'name': str(att.get('name') or ''),
-                            'mime': str(att.get('mime') or ''),
-                            'size': int(att.get('size') or 0),
-                            'sha256': sha256,
-                            'kind': str(att.get('kind') or 'file'),
-                        }
-        return None
+        local_device = str(self._identity().get('device_key') or '')
+        blob = self._local_blob_path(space_id, sha256)
+        actual_size: Optional[int] = None
+        if blob is not None:
+            try:
+                actual_size = int(blob.stat().st_size)
+            except OSError:
+                actual_size = None
+
+        def rank(item: Tuple[int, Dict[str, Any], Dict[str, Any]]) -> Tuple[int, int, int]:
+            order, message, att = item
+            size_matches = actual_size is not None and int(att.get('size') or 0) == actual_size
+            own = bool(local_device) and str(message.get('author_device') or '') == local_device
+            if actual_size is not None:
+                return (0 if size_matches else 1, 0 if own else 1, order)
+            return (0 if own else 1, 0, order)
+
+        chosen = min(candidates, key=rank)[2]
+        return {
+            'name': str(chosen.get('name') or ''),
+            'mime': str(chosen.get('mime') or ''),
+            'size': int(chosen.get('size') or 0),
+            'sha256': sha256,
+            'kind': str(chosen.get('kind') or 'file'),
+        }
 
     def _demote_unreferenced_blobs(self, space_id: str) -> None:
         referenced = self.referenced_attachment_shas(space_id)
@@ -1851,21 +1901,31 @@ class ChatStore:
             streams_req = {}
         if not isinstance(streams_req, dict):
             raise MeshError('bad_request', 'streams 必须是对象')
+        if len(streams_req) > MAX_SYNC_REQUEST_STREAMS:
+            raise MeshError(
+                'bad_request',
+                f'streams 条目数不能超过 {MAX_SYNC_REQUEST_STREAMS}',
+            )
+        normalized_vectors: List[Tuple[str, str, str, int]] = []
+        for raw_key, vec in streams_req.items():
+            if not isinstance(raw_key, str) or len(raw_key) > MAX_SYNC_STREAM_KEY_LEN:
+                raise MeshError('bad_request', 'stream 键必须是长度受限的字符串')
+            author, stream_id = _parse_stream_key(raw_key)
+            if vec is None:
+                vec = {}
+            if not isinstance(vec, dict):
+                raise MeshError('bad_request', 'streams 向量项必须是对象')
+            req_cont = vec.get('contiguous_to', 0)
+            if not _is_strict_int(req_cont) or int(req_cont) < 0:
+                raise MeshError('bad_request', 'contiguous_to 必须是非负整数')
+            normalized_vectors.append((raw_key, author, stream_id, int(req_cont)))
         with self._channel_lock(space_id, cid):
             records = self._load_channel_records(space_id, cid)
             meta_doc = self._load_streams_meta_locked(space_id, cid)
             meta_streams = meta_doc['streams']
             stream_states: Dict[str, Any] = {}
             candidates: Dict[str, List[Dict[str, Any]]] = {}
-            for raw_key, vec in streams_req.items():
-                author, stream_id = _parse_stream_key(raw_key)
-                if vec is None:
-                    vec = {}
-                if not isinstance(vec, dict):
-                    raise MeshError('bad_request', 'streams 向量项必须是对象')
-                req_cont = vec.get('contiguous_to', 0)
-                if not _is_strict_int(req_cont) or int(req_cont) < 0:
-                    raise MeshError('bad_request', 'contiguous_to 必须是非负整数')
+            for raw_key, author, stream_id, req_cont in normalized_vectors:
                 removed = author not in valid_authors
                 state = self._compute_stream_state_from(
                     records,
@@ -1896,7 +1956,7 @@ class ChatStore:
                         and _is_strict_int(message.get('seq'))
                     ):
                         seq_val = int(message['seq'])
-                        if seq_val >= floor_seq and seq_val > int(req_cont):
+                        if seq_val >= floor_seq and seq_val > req_cont:
                             selected.append({'seq': seq_val, 'message': message})
                 selected.sort(key=lambda item: item['seq'])
                 if selected:
@@ -1915,10 +1975,40 @@ class ChatStore:
             'space_id': space_id,
             'channel_id': cid,
             'messages': [],
-            'stream_states': stream_states,
-            'available_streams': available,
+            'stream_states': {},
+            'available_streams': [],
             'has_more': False,
         }
+        if truncated:
+            response['truncated'] = True
+        metadata_budget = max(0, MAX_SYNC_BYTES // 2)
+
+        def encoded_size(value: Dict[str, Any]) -> int:
+            return len(json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
+
+        fitted_states: Dict[str, Any] = {}
+        for key, state in stream_states.items():
+            trial = dict(fitted_states)
+            trial[key] = state
+            if encoded_size({**response, 'stream_states': trial}) + 32 > metadata_budget:
+                truncated = True
+                continue
+            fitted_states = trial
+        response['stream_states'] = fitted_states
+        fitted_available: List[Dict[str, Any]] = []
+        for entry in available:
+            trial_available = [*fitted_available, entry]
+            trial: Dict[str, Any] = {
+                **response,
+                'available_streams': trial_available,
+            }
+            if truncated:
+                trial['truncated'] = True
+            if encoded_size(trial) + 32 > metadata_budget:
+                truncated = True
+                continue
+            fitted_available = trial_available
+        response['available_streams'] = fitted_available
         if truncated:
             response['truncated'] = True
         base_bytes = len(json.dumps(response, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
@@ -2183,6 +2273,13 @@ class ChatStore:
         params: Dict[str, Any],
     ) -> Dict[str, Any]:
         self._check_peer_member(space_id, peer_device_key)
+        if not self._allow_rate(
+            self._sync_times,
+            peer_device_key,
+            SYNC_RATE_LIMIT_PER_MINUTE,
+            60.0,
+        ):
+            raise MeshError('rate_limited', '聊天同步请求过于频繁')
         channel_id = validate_channel_id(params.get('channel_id'))
         snap = self._space_snapshot(space_id)
         channels = self._channels_map(snap)

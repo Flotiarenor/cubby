@@ -878,47 +878,57 @@ class StickerStore:
             if not began.get('success'):
                 return began
             upload_id = str(began.get('upload_id') or '')
-            raw_chunk_size = began.get('chunk_size')
-            chunk_size = (
-                int(raw_chunk_size)
-                if isinstance(raw_chunk_size, int) and not isinstance(raw_chunk_size, bool)
-                else _DEFAULT_CHUNK_SIZE
-            )
-            if chunk_size <= 0:
-                chunk_size = _DEFAULT_CHUNK_SIZE
-            offset = 0
-            while offset < len(data):
-                chunk = data[offset:offset + chunk_size]
-                appended = blobs.append_chunk(
-                    sid,
-                    upload_id=upload_id,
-                    offset=offset,
-                    data_b64=base64.b64encode(chunk).decode('ascii'),
+            completed = False
+            try:
+                raw_chunk_size = began.get('chunk_size')
+                chunk_size = (
+                    int(raw_chunk_size)
+                    if isinstance(raw_chunk_size, int) and not isinstance(raw_chunk_size, bool)
+                    else _DEFAULT_CHUNK_SIZE
                 )
-                if not isinstance(appended, dict):
-                    raise MeshError('internal', '表情上传分块失败')
-                if not appended.get('success'):
-                    return appended
-                offset += len(chunk)
-            finished = blobs.finish_upload(sid, upload_id)
-            if not isinstance(finished, dict):
-                raise MeshError('internal', '表情上传完成失败')
-            if not finished.get('success'):
-                return finished
-            ref = finished.get('attachment_ref')
-            if not isinstance(ref, dict):
-                raise MeshError('internal', '表情附件引用缺失')
-            result = chat_store.send_message(
-                sid,
-                channel_id=channel_id,
-                body='',
-                reply_to=reply_to,
-                attachments=[ref],
-                client_nonce=client_nonce,
-            )
-            if isinstance(result, dict):
-                return result
-            raise MeshError('internal', '表情消息发送失败')
+                if chunk_size <= 0:
+                    chunk_size = _DEFAULT_CHUNK_SIZE
+                offset = 0
+                while offset < len(data):
+                    chunk = data[offset:offset + chunk_size]
+                    appended = blobs.append_chunk(
+                        sid,
+                        upload_id=upload_id,
+                        offset=offset,
+                        data_b64=base64.b64encode(chunk).decode('ascii'),
+                    )
+                    if not isinstance(appended, dict):
+                        raise MeshError('internal', '表情上传分块失败')
+                    if not appended.get('success'):
+                        return appended
+                    offset += len(chunk)
+                finished = blobs.finish_upload(sid, upload_id)
+                if not isinstance(finished, dict):
+                    raise MeshError('internal', '表情上传完成失败')
+                if not finished.get('success'):
+                    return finished
+                ref = finished.get('attachment_ref')
+                if not isinstance(ref, dict):
+                    raise MeshError('internal', '表情附件引用缺失')
+                result = chat_store.send_message(
+                    sid,
+                    channel_id=channel_id,
+                    body='',
+                    reply_to=reply_to,
+                    attachments=[ref],
+                    client_nonce=client_nonce,
+                )
+                if isinstance(result, dict):
+                    if result.get('success') is not False:
+                        completed = True
+                    return result
+                raise MeshError('internal', '表情消息发送失败')
+            finally:
+                if upload_id and not completed:
+                    try:
+                        blobs.abort_upload(sid, upload_id)
+                    except Exception:
+                        pass
         except MeshError as exc:
             return exc.to_dict()
         except Exception as exc:

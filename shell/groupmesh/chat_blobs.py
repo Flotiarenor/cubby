@@ -172,6 +172,64 @@ def _staging_limit_bytes() -> int:
     return MAX_STAGING_BYTES
 
 
+def _upload_activity_ts(
+    meta: Any,
+    part: Path,
+    ready: Path,
+    meta_file: Optional[Path] = None,
+) -> int:
+    """Return the latest meaningful activity timestamp for one staging upload."""
+    state = str(meta.get('state') or '') if isinstance(meta, dict) else ''
+    stamps: List[int] = []
+
+    if state == 'uploading':
+        fields: Tuple[str, ...] = ('updated_at',)
+        primary: Optional[Path] = part
+    elif state == 'ready':
+        fields = ('finished_at', 'updated_at')
+        primary = ready
+    else:
+        fields = ('finished_at', 'updated_at')
+        primary = None
+
+    if isinstance(meta, dict):
+        for field in fields:
+            value = meta.get(field)
+            if _is_strict_int(value) and int(value) > 0:
+                stamps.append(int(value))
+    if primary is not None:
+        if primary.is_file():
+            try:
+                stamps.append(int(primary.stat().st_mtime))
+            except OSError:
+                pass
+    else:
+        for path in (part, ready):
+            if path.is_file():
+                try:
+                    stamps.append(int(path.stat().st_mtime))
+                except OSError:
+                    pass
+
+    if not stamps and isinstance(meta, dict):
+        created = meta.get('created_at')
+        if _is_strict_int(created) and int(created) > 0:
+            stamps.append(int(created))
+    if not stamps:
+        for path in (part, ready):
+            if path.is_file():
+                try:
+                    stamps.append(int(path.stat().st_mtime))
+                except OSError:
+                    pass
+    if not stamps and meta_file is not None and meta_file.is_file():
+        try:
+            stamps.append(int(meta_file.stat().st_mtime))
+        except OSError:
+            pass
+    return max(stamps) if stamps else 0
+
+
 class ChatBlobStore:
     """Space-isolated chat blob staging, pinned retention, LRU cache, and fetch tasks."""
 
@@ -200,6 +258,7 @@ class ChatBlobStore:
         self.chat_store = chat_store
         self.download_dir_getter = download_dir_getter
         self._lock = threading.RLock()
+        self._staging_lock = threading.RLock()
         self._upload_locks_guard = threading.Lock()
         self._upload_locks: Dict[str, threading.RLock] = {}
         self._send_refs: Dict[Tuple[str, str], int] = {}
@@ -567,37 +626,38 @@ class ChatBlobStore:
         expected = validate_sha256(expected_sha256, field='expected_sha256')
         thumb = self._validate_thumb_input(thumb_b64, thumb_mime)
         clean_duration = self._validate_duration_ms(duration_ms)
-        self.cleanup_orphans(space_id)
-        used_bytes, active_uploads = self._staging_usage(space_id)
-        if active_uploads >= MAX_CONCURRENT_UPLOADS:
-            raise MeshError('rate_limited', '并发附件上传数量超过上限')
-        if used_bytes + int(total_size) > _staging_limit_bytes():
-            raise MeshError('chat_storage_full', '附件暂存空间已满')
-        upload_id = uuid.uuid4().hex
-        thumb_mime_clean = thumb[0] if thumb is not None else None
-        thumb_b64_clean = (
-            base64.b64encode(thumb[1]).decode('ascii') if thumb is not None else None
-        )
-        meta = {
-            'upload_id': upload_id,
-            'space_id': space_id,
-            'name': clean_name,
-            'mime': clean_mime,
-            'total_size': int(total_size),
-            'expected_sha256': expected,
-            'received_bytes': 0,
-            'state': 'uploading',
-            'chunks': [],
-            'created_at': now_ts(),
-            'updated_at': now_ts(),
-            'finished_at': None,
-            'attachment_ref': None,
-            'thumb_mime': thumb_mime_clean,
-            'thumb_b64': thumb_b64_clean,
-            'duration_ms': clean_duration,
-        }
-        with self._upload_lock(space_id, upload_id):
-            self._save_upload_meta(space_id, upload_id, meta)
+        with self._staging_lock:
+            self.cleanup_orphans(space_id)
+            used_bytes, active_uploads = self._staging_usage(space_id)
+            if active_uploads >= MAX_CONCURRENT_UPLOADS:
+                raise MeshError('rate_limited', '并发附件上传数量超过上限')
+            if used_bytes + int(total_size) > _staging_limit_bytes():
+                raise MeshError('chat_storage_full', '附件暂存空间已满')
+            upload_id = uuid.uuid4().hex
+            thumb_mime_clean = thumb[0] if thumb is not None else None
+            thumb_b64_clean = (
+                base64.b64encode(thumb[1]).decode('ascii') if thumb is not None else None
+            )
+            meta = {
+                'upload_id': upload_id,
+                'space_id': space_id,
+                'name': clean_name,
+                'mime': clean_mime,
+                'total_size': int(total_size),
+                'expected_sha256': expected,
+                'received_bytes': 0,
+                'state': 'uploading',
+                'chunks': [],
+                'created_at': now_ts(),
+                'updated_at': now_ts(),
+                'finished_at': None,
+                'attachment_ref': None,
+                'thumb_mime': thumb_mime_clean,
+                'thumb_b64': thumb_b64_clean,
+                'duration_ms': clean_duration,
+            }
+            with self._upload_lock(space_id, upload_id):
+                self._save_upload_meta(space_id, upload_id, meta)
         self._bump()
         return {
             'success': True,
@@ -799,6 +859,10 @@ class ChatBlobStore:
         return {'success': True, 'space_id': space_id, 'upload_id': uid, 'state': 'aborted'}
 
     def cleanup_orphans(self, space_id: Optional[str] = None) -> int:
+        with self._staging_lock:
+            return self._cleanup_orphans_locked(space_id)
+
+    def _cleanup_orphans_locked(self, space_id: Optional[str] = None) -> int:
         removed = 0
         if space_id is not None:
             space_ids = [space_id]
@@ -829,20 +893,8 @@ class ChatBlobStore:
                 meta = self._load_upload_meta(sid, upload_id)
                 part = self.part_path(sid, upload_id)
                 ready = self.ready_path(sid, upload_id)
-                stamps: List[int] = []
-                if isinstance(meta, dict):
-                    for field in ('updated_at', 'finished_at', 'created_at'):
-                        if _is_strict_int(meta.get(field)) and int(meta[field]) > 0:
-                            stamps.append(int(meta[field]))
-                for path in (part, ready):
-                    if path.is_file():
-                        try:
-                            stamps.append(int(path.stat().st_mtime))
-                        except OSError:
-                            pass
-                if not stamps:
-                    stamps.append(now)
-                if now - min(stamps) < ORPHAN_TTL_SECONDS:
+                activity = _upload_activity_ts(meta, part, ready, meta_file)
+                if activity <= 0 or now - activity < ORPHAN_TTL_SECONDS:
                     continue
                 self._remove_upload_files(sid, upload_id)
                 removed += 1
@@ -1108,17 +1160,43 @@ class ChatBlobStore:
     # ── background fetch state machine ────────────────────────────────────
 
     def _scan_message_meta(self, space_id: str, sha256: str) -> Optional[Dict[str, Any]]:
-        if self.chat_store is not None and hasattr(self.chat_store, 'attachment_meta_for_sha'):
-            meta = self.chat_store.attachment_meta_for_sha(space_id, sha256)
-            if isinstance(meta, dict):
-                self.remember_attachment_meta(space_id, meta)
-                return meta
-        known = self._load_attachment_index(space_id).get(sha256)
-        if isinstance(known, dict):
-            return known
+        method = getattr(self.chat_store, 'attachment_meta_for_sha', None)
+        if callable(method):
+            try:
+                meta = method(space_id, sha256)
+            except Exception:
+                meta = None
+            else:
+                if isinstance(meta, dict):
+                    self.remember_attachment_meta(space_id, meta)
+                    return meta
+                known = self._load_attachment_index(space_id).get(sha256)
+                return known if isinstance(known, dict) else None
+        valid_devices: Dict[str, str] = {}
+        try:
+            snap = self.store.load_space_snapshot(space_id)
+            eff = snap.get('effective_roster')
+            if isinstance(eff, dict):
+                valid_devices = {
+                    dkey: acct for dkey, (acct, _dev) in _all_devices_map(eff).items()
+                }
+        except Exception:
+            return None
+        if not valid_devices:
+            return None
+        local_device = str(self._identity().get('device_key') or '')
+        local_blob = self.blob_path(space_id, sha256)
+        actual_size: Optional[int] = None
+        if local_blob is not None:
+            try:
+                actual_size = int(local_blob.stat().st_size)
+            except OSError:
+                actual_size = None
         cdir = self.store.space_dir(space_id) / 'chat'
         if not cdir.is_dir():
             return None
+        candidates: List[Tuple[int, int, Dict[str, Any]]] = []
+        order = 0
         for path in sorted(cdir.glob('*.messages.jsonl')):
             try:
                 lines = path.read_bytes().splitlines()
@@ -1134,8 +1212,18 @@ class ChatBlobStore:
                 message = record.get('message') if isinstance(record, dict) else None
                 if not isinstance(message, dict):
                     continue
+                author = str(message.get('author_device') or '')
+                expected_account = valid_devices.get(author)
+                if expected_account is None or str(message.get('author_account') or '') != expected_account:
+                    continue
                 for att in message.get('attachments') or []:
                     if isinstance(att, dict) and att.get('sha256') == sha256:
+                        verify = getattr(self.agent, 'call_json', None)
+                        if callable(verify):
+                            try:
+                                verify('crypto.verify_chat_message', message)
+                            except Exception:
+                                continue
                         meta = {
                             'name': str(att.get('name') or ''),
                             'mime': str(att.get('mime') or ''),
@@ -1143,9 +1231,18 @@ class ChatBlobStore:
                             'sha256': sha256,
                             'kind': str(att.get('kind') or 'file'),
                         }
-                        self.remember_attachment_meta(space_id, meta)
-                        return meta
-        return None
+                        size_matches = actual_size is not None and int(meta['size']) == actual_size
+                        own = bool(local_device) and author == local_device
+                        priority = 0 if (size_matches or (actual_size is None and own)) else 1
+                        candidates.append((priority, order, meta))
+                        order += 1
+                        break
+        if not candidates:
+            known = self._load_attachment_index(space_id).get(sha256)
+            return known if isinstance(known, dict) else None
+        meta = min(candidates, key=lambda item: (item[0], item[1]))[2]
+        self.remember_attachment_meta(space_id, meta)
+        return meta
 
     def _is_attachment_referenced(self, space_id: str, sha256: str) -> bool:
         checker = getattr(self.chat_store, 'message_references_sha', None)

@@ -193,9 +193,15 @@ class ProfileRoleStore:
 
     def require_space_admin(self, account_pub: str, space_id: str) -> None:
         eff = self.require_space_member(account_pub, space_id)
-        if account_pub == str(eff.get('owner_account') or ''):
+        if self.space_store is None:
+            raise MeshError('space_not_found', f'空间存储不可用: {space_id}')
+        snap = self.space_store.load_space_snapshot(space_id)
+        policy = snap.get('policy') if isinstance(snap, dict) else None
+        policy_map = policy if isinstance(policy, dict) else {}
+        owner = str(policy_map.get('owner_account') or eff.get('owner_account') or '')
+        if account_pub == owner:
             return
-        admins = eff.get('admins') or []
+        admins = policy_map.get('admins') or []
         if not any(
             isinstance(a, dict) and str(a.get('account_pub') or '') == account_pub
             for a in admins

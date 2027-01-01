@@ -205,10 +205,17 @@ class _LanForwardListener:
 
     def start(self) -> int:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind((self._bind_host, 0))
-        sock.listen(64)
-        sock.settimeout(0.5)
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind((self._bind_host, 0))
+            sock.listen(64)
+            sock.settimeout(0.5)
+        except Exception:
+            try:
+                sock.close()
+            except OSError:
+                pass
+            raise
         self._sock = sock
         port = int(sock.getsockname()[1])
         self._thread = threading.Thread(
@@ -356,6 +363,7 @@ class LanGateway:
         self._lan_echo_events: List[Tuple[int, str]] = []
         self._lan_listeners: Dict[Tuple[str, str], List[_LanForwardListener]] = {}
         self._lan_publish_times: Dict[str, List[float]] = {}
+        self._lan_publish_pending: Dict[str, int] = {}
         self._lan_counters: Dict[str, int] = {
             'echo_dropped': 0,
             'rooms_evicted': 0,
@@ -392,6 +400,7 @@ class LanGateway:
 
     def _lan_on_snapshot_changed(self, _snapshots: Any = None) -> None:
         self._lan_sync_agent_snapshot(best_effort=True)
+        self._lan_reconcile_room_lifecycle()
 
     # ── Agent bridge helpers ──────────────────────────────────────────────
 
@@ -628,6 +637,18 @@ class LanGateway:
             allowed_vips = [item['vip'] for item in allowed_peers if item.get('vip')]
         snap['allowed_peer_vips'] = [str(v) for v in allowed_vips if str(v).strip()]
         snap['allowed_peers'] = allowed_peers
+        with self._lan_lock:
+            settings = self._lan_settings.get(sid)
+            settings_copy = dict(settings) if isinstance(settings, dict) else None
+        if settings_copy is not None:
+            receive_effective, publish_effective = self._lan_effective_flags(
+                snap, settings_copy
+            )
+            snap['receive_enabled'] = bool(settings_copy.get('receive_enabled'))
+            snap['publish_host'] = bool(settings_copy.get('publish_host'))
+            snap['receive_effective'] = receive_effective
+            snap['publish_effective'] = publish_effective
+            snap['effective'] = bool(receive_effective or publish_effective)
         return snap
 
     def _lan_snapshot_payload(self) -> List[Dict[str, Any]]:
@@ -783,6 +804,7 @@ class LanGateway:
                 self._lan_remote_rooms.pop(key, None)
 
     def _lan_drop_room_locked(self, key: Tuple[str, str]) -> Optional[Dict[str, Any]]:
+        self._lan_remote_rooms.pop(key, None)
         room = self._lan_rooms.pop(key, None)
         if room is None:
             return None
@@ -796,6 +818,83 @@ class LanGateway:
                 self._lan_clear_echo_for_port(int(proxy['port']))
                 self._lan_host_ports.discard(int(proxy['port']))
         return room
+
+    @staticmethod
+    def _lan_effective_flags(
+        snap: Optional[Dict[str, Any]],
+        settings: Optional[Dict[str, Any]],
+    ) -> Tuple[bool, bool]:
+        if not isinstance(snap, dict) or not isinstance(settings, dict):
+            return False, False
+        base = bool(
+            snap.get('lan_discovery_enabled')
+            and snap.get('tun_effective')
+            and snap.get('local_vip')
+            and not snap.get('conflicted')
+        )
+        return (
+            base and bool(settings.get('receive_enabled')),
+            base and bool(settings.get('publish_host')),
+        )
+
+    @staticmethod
+    def _lan_network_settings(settings: Optional[Dict[str, Any]]) -> Tuple[Any, ...]:
+        if not isinstance(settings, dict):
+            return ('', '', False)
+        return (
+            str(settings.get('announce_scope') or 'loopback'),
+            str(settings.get('interface_ipv4') or ''),
+            bool(settings.get('lan_share_to_subnet')),
+        )
+
+    def _lan_reconcile_rooms_locked(
+        self,
+        space_id: str,
+        snap: Optional[Dict[str, Any]],
+        *,
+        old_settings: Optional[Dict[str, Any]] = None,
+        rebuild_bindings: bool = False,
+    ) -> None:
+        settings = self._lan_settings.get(space_id)
+        receive_effective, publish_effective = self._lan_effective_flags(snap, settings)
+        rebuild = bool(
+            rebuild_bindings
+            or (
+                isinstance(old_settings, dict)
+                and isinstance(settings, dict)
+                and self._lan_network_settings(old_settings)
+                != self._lan_network_settings(settings)
+            )
+        )
+        keys = [
+            key
+            for key in list(self._lan_rooms.keys())
+            if key[0] == space_id
+        ]
+        for key in keys:
+            room = self._lan_rooms.get(key)
+            if not isinstance(room, dict):
+                continue
+            is_local = bool(room.get('local', True))
+            if (
+                rebuild
+                or (is_local and not publish_effective)
+                or (not is_local and not receive_effective)
+            ):
+                self._lan_drop_room_locked(key)
+        for key in [key for key in list(self._lan_remote_rooms.keys()) if key[0] == space_id]:
+            if rebuild or not receive_effective:
+                self._lan_remote_rooms.pop(key, None)
+
+    def _lan_reconcile_room_lifecycle(self) -> None:
+        with self._lan_lock:
+            space_ids = set(self._lan_settings.keys())
+            space_ids.update(key[0] for key in self._lan_rooms)
+            space_ids.update(key[0] for key in self._lan_remote_rooms)
+        for sid in sorted(space_ids):
+            snap = self._lan_snapshot_for(sid)
+            with self._lan_lock:
+                self._lan_reconcile_rooms_locked(sid, snap)
 
     def _lan_publish_rate_check(self, space_id: str) -> None:
         now = time.monotonic()
@@ -902,22 +1001,18 @@ class LanGateway:
                     'lan_share_to_subnet': lan_share_to_subnet,
                     'host_device': self._lan_host_device(),
                 }
+                old_settings = self._lan_settings.get(space_id)
+                old_copy = dict(old_settings) if isinstance(old_settings, dict) else None
                 self._lan_settings[space_id] = settings
-                effective = bool(
-                    snap is not None
-                    and snap.get('lan_discovery_enabled')
-                    and snap.get('tun_effective')
-                    and snap.get('local_vip')
-                    and (receive_enabled or publish_host)
-                    and not snap.get('conflicted')
+                receive_effective, publish_effective = self._lan_effective_flags(
+                    snap, settings
                 )
-                if not effective:
-                    # Stop local rooms/proxies for this space when it is no longer effective.
-                    affected = [
-                        key for key in self._lan_rooms if key[0] == space_id
-                    ]
-                    for key in affected:
-                        self._lan_drop_room_locked(key)
+                effective = bool(receive_effective or publish_effective)
+                self._lan_reconcile_rooms_locked(
+                    space_id,
+                    snap,
+                    old_settings=old_copy,
+                )
                 state = (
                     'active'
                     if effective
@@ -958,6 +1053,8 @@ class LanGateway:
                 'success': True,
                 'local': dict(settings),
                 'effective': effective,
+                'receive_effective': receive_effective,
+                'publish_effective': publish_effective,
                 'state': state,
             }
 
@@ -990,164 +1087,216 @@ class LanGateway:
                 )
             if not snap.get('tun_effective') or not snap.get('local_vip'):
                 raise MeshError('tun_unavailable', '该空间虚拟网络尚未生效')
-            with self._lan_lock:
-                settings = self._lan_settings.get(space_id)
-                if not isinstance(settings, dict) or not settings.get('publish_host'):
-                    raise MeshError('lan_disabled', '请先在本机开启该空间的 LAN 发布模式')
-                self._lan_prune_rooms()
-                local_room_count = sum(
-                    1
-                    for (sid, _rid), room in self._lan_rooms.items()
-                    if sid == space_id and room.get('local', True)
-                )
-                if local_room_count >= MAX_LOCAL_ROOMS_PER_SPACE:
-                    raise MeshError('room_limit', '该空间本机发布房间数已达上限')
-                space_room_count = sum(
-                    1
-                    for (sid, _rid), room in self._lan_rooms.items()
-                    if sid == space_id
-                ) + sum(
-                    1
-                    for (sid, _rid) in self._lan_remote_rooms
-                    if sid == space_id
-                )
-                if space_room_count >= MAX_ROOMS_PER_SPACE:
-                    raise MeshError('room_limit', '该空间 LAN 房间缓存已达上限')
-                total_rooms = len(self._lan_rooms) + len(self._lan_remote_rooms)
-                if total_rooms >= MAX_ROOMS_GLOBAL:
-                    raise MeshError('room_limit', '本机 LAN 房间总数已达上限')
-            self._lan_publish_rate_check(space_id)
-            host_device = self._lan_host_device()
-            agent_result: Optional[Dict[str, Any]] = None
-            try:
-                agent_result = self._lan_try_agent(
-                    'lan.publish_manual_room',
-                    {
-                        'space_id': space_id,
-                        'game_port': game_port,
-                        'motd': motd,
-                        'local_address': local_address,
-                        'host_device': host_device,
-                        'reserved_ports': sorted(self._lan_reserved_ports()),
-                    },
-                )
-            except MeshError as err:
-                self._lan_last_error = err.message
-                raise
-            room_id = secrets.token_hex(8)
-            forward_port = 0
-            expires_at = int(time.time() * 1000) + LAN_ADV_TTL_MS
-            if isinstance(agent_result, dict) and isinstance(agent_result.get('room'), dict):
-                room_obj = agent_result['room']
-                room_id = str(room_obj.get('room_id') or room_id)
-                forward_port = int(room_obj.get('forward_port') or 0)
-                expires_at = int(room_obj.get('expires_at') or expires_at)
-            if not room_id or len(room_id) != 16:
-                room_id = secrets.token_hex(8)
-            local_vip = str(snap.get('local_vip') or '')
-            allowed_peer_vips = {
-                str(ip) for ip in (snap.get('allowed_peer_vips') or []) if str(ip).strip()
-            }
-            interface_ip = str(
-                (settings or {}).get('interface_ipv4') or '127.0.0.1'
-            )
-            announce_scope = str((settings or {}).get('announce_scope') or 'loopback')
-            share_to_subnet = bool((settings or {}).get('lan_share_to_subnet', False))
+            reserved = False
             listeners: List[_LanForwardListener] = []
-            local_proxies: List[Dict[str, Any]] = []
-            if forward_port == 0:
-                target_host, target_port = self._lan_probe_target(game_port, local_address)
-                target = (target_host, target_port)
-                # Local fallback HostForward: always an independent ephemeral port on local_vip.
-                host_forward = _LanForwardListener(
-                    local_vip,
-                    target,
-                    allowed_ips=allowed_peer_vips,
-                )
-                try:
-                    forward_port = host_forward.start()
-                except OSError as exc:
-                    raise MeshError(
-                        'host_forward_failed',
-                        f'绑定 {local_vip}:0 失败: {exc}',
-                    ) from exc
-                listeners.append(host_forward)
-                proxy_host = '127.0.0.1' if announce_scope == 'loopback' else interface_ip
-                iface_info = self._lan_valid_interface_ips().get(interface_ip) or {}
-                iface_prefix = int(iface_info.get('prefix_len', 24) or 24)
-                try:
-                    local_proxy = _LanForwardListener(
-                        proxy_host,
-                        target,
-                        allowed_ips=None,
-                        announce_scope=announce_scope,
-                        interface_ipv4=interface_ip,
-                        lan_share_to_subnet=share_to_subnet,
-                        interface_prefix_len=iface_prefix,
+            echo_registered: Optional[Tuple[int, str]] = None
+            inserted = False
+            agent_result: Optional[Dict[str, Any]] = None
+            room_id = ''
+            try:
+                with self._lan_lock:
+                    settings = self._lan_settings.get(space_id)
+                    if not isinstance(settings, dict) or not settings.get('publish_host'):
+                        raise MeshError('lan_disabled', '请先在本机开启该空间的 LAN 发布模式')
+                    self._lan_prune_rooms()
+                    pending_here = int(self._lan_publish_pending.get(space_id) or 0)
+                    pending_total = sum(
+                        int(value or 0) for value in self._lan_publish_pending.values()
                     )
-                    proxy_port = local_proxy.start()
-                    listeners.append(local_proxy)
-                except OSError as exc:
-                    for listener in listeners:
-                        listener.close()
-                    raise MeshError(
-                        'host_forward_failed',
-                        f'绑定本地代理 {proxy_host}:0 失败: {exc}',
-                    ) from exc
-                local_proxies.append({
-                    'interface_ip': proxy_host,
-                    'port': proxy_port,
-                    'state': 'listening',
-                })
-            else:
-                for proxy in (agent_result or {}).get('room', {}).get('local_proxies') or []:
-                    if isinstance(proxy, dict) and proxy.get('port'):
-                        local_proxies.append({
-                            'interface_ip': str(proxy.get('interface_ip') or '127.0.0.1'),
-                            'port': int(proxy.get('port') or 0),
-                            'state': str(proxy.get('state') or 'listening'),
-                        })
-                if not local_proxies:
+                    local_room_count = pending_here + sum(
+                        1
+                        for (sid, _rid), room in self._lan_rooms.items()
+                        if sid == space_id and room.get('local', True)
+                    )
+                    if local_room_count >= MAX_LOCAL_ROOMS_PER_SPACE:
+                        raise MeshError('room_limit', '该空间本机发布房间数已达上限')
+                    space_room_count = pending_here + sum(
+                        1
+                        for (sid, _rid), room in self._lan_rooms.items()
+                        if sid == space_id
+                    ) + sum(
+                        1
+                        for (sid, _rid) in self._lan_remote_rooms
+                        if sid == space_id
+                    )
+                    if space_room_count >= MAX_ROOMS_PER_SPACE:
+                        raise MeshError('room_limit', '该空间 LAN 房间缓存已达上限')
+                    total_rooms = (
+                        len(self._lan_rooms)
+                        + len(self._lan_remote_rooms)
+                        + pending_total
+                    )
+                    if total_rooms >= MAX_ROOMS_GLOBAL:
+                        raise MeshError('room_limit', '本机 LAN 房间总数已达上限')
+                    self._lan_publish_pending[space_id] = pending_here + 1
+                    reserved = True
+                    settings_copy = dict(settings)
+
+                self._lan_publish_rate_check(space_id)
+                host_device = self._lan_host_device()
+                try:
+                    agent_result = self._lan_try_agent(
+                        'lan.publish_manual_room',
+                        {
+                            'space_id': space_id,
+                            'game_port': game_port,
+                            'motd': motd,
+                            'local_address': local_address,
+                            'host_device': host_device,
+                            'reserved_ports': sorted(self._lan_reserved_ports()),
+                        },
+                    )
+                except MeshError as err:
+                    self._lan_last_error = err.message
+                    raise
+                room_id = secrets.token_hex(8)
+                forward_port = 0
+                expires_at = int(time.time() * 1000) + LAN_ADV_TTL_MS
+                if isinstance(agent_result, dict) and isinstance(agent_result.get('room'), dict):
+                    room_obj = agent_result['room']
+                    room_id = str(room_obj.get('room_id') or room_id)
+                    forward_port = int(room_obj.get('forward_port') or 0)
+                    expires_at = int(room_obj.get('expires_at') or expires_at)
+                if not room_id or len(room_id) != 16:
+                    room_id = secrets.token_hex(8)
+                local_vip = str(snap.get('local_vip') or '')
+                allowed_peer_vips = {
+                    str(ip) for ip in (snap.get('allowed_peer_vips') or []) if str(ip).strip()
+                }
+                interface_ip = str(settings_copy.get('interface_ipv4') or '127.0.0.1')
+                announce_scope = str(settings_copy.get('announce_scope') or 'loopback')
+                share_to_subnet = bool(settings_copy.get('lan_share_to_subnet', False))
+                local_proxies: List[Dict[str, Any]] = []
+                if forward_port == 0:
+                    target_host, target_port = self._lan_probe_target(game_port, local_address)
+                    target = (target_host, target_port)
+                    # Local fallback HostForward: always an independent ephemeral port on local_vip.
+                    host_forward = _LanForwardListener(
+                        local_vip,
+                        target,
+                        allowed_ips=allowed_peer_vips,
+                    )
+                    try:
+                        forward_port = host_forward.start()
+                    except OSError as exc:
+                        raise MeshError(
+                            'host_forward_failed',
+                            f'绑定 {local_vip}:0 失败: {exc}',
+                        ) from exc
+                    listeners.append(host_forward)
+                    proxy_host = '127.0.0.1' if announce_scope == 'loopback' else interface_ip
+                    iface_info = self._lan_valid_interface_ips().get(interface_ip) or {}
+                    iface_prefix = int(iface_info.get('prefix_len', 24) or 24)
+                    try:
+                        local_proxy = _LanForwardListener(
+                            proxy_host,
+                            target,
+                            allowed_ips=None,
+                            announce_scope=announce_scope,
+                            interface_ipv4=interface_ip,
+                            lan_share_to_subnet=share_to_subnet,
+                            interface_prefix_len=iface_prefix,
+                        )
+                        proxy_port = local_proxy.start()
+                        listeners.append(local_proxy)
+                    except OSError as exc:
+                        raise MeshError(
+                            'host_forward_failed',
+                            f'绑定本地代理 {proxy_host}:0 失败: {exc}',
+                        ) from exc
                     local_proxies.append({
-                        'interface_ip': '127.0.0.1'
-                        if announce_scope == 'loopback'
-                        else interface_ip,
-                        'port': forward_port,
+                        'interface_ip': proxy_host,
+                        'port': proxy_port,
                         'state': 'listening',
                     })
-            synthetic_tag = self._lan_synthetic_tag()
-            echo_port = int(local_proxies[0]['port']) if local_proxies else forward_port
-            self._lan_register_echo(echo_port, synthetic_tag)
-            room_internal = {
-                'space_id': space_id,
-                'host_device': host_device,
-                'room_id': room_id,
-                'source': 'manual',
-                'forward_port': int(forward_port),
-                'game_port': game_port,
-                'motd': motd,
-                'expires_at': int(expires_at),
-                'local_proxies': local_proxies,
-                'state': 'advertising',
-                'local': True,
-                'synthetic_tag': synthetic_tag,
-            }
-            with self._lan_lock:
-                self._lan_rooms[(space_id, room_id)] = room_internal
-                self._lan_listeners[(space_id, room_id)] = listeners
-                self._lan_counters['rooms_published'] += 1
-            self._lan_bump()
-            return {
-                'success': True,
-                'room': {
+                else:
+                    for proxy in (agent_result or {}).get('room', {}).get('local_proxies') or []:
+                        if isinstance(proxy, dict) and proxy.get('port'):
+                            local_proxies.append({
+                                'interface_ip': str(proxy.get('interface_ip') or '127.0.0.1'),
+                                'port': int(proxy.get('port') or 0),
+                                'state': str(proxy.get('state') or 'listening'),
+                            })
+                    if not local_proxies:
+                        local_proxies.append({
+                            'interface_ip': '127.0.0.1'
+                            if announce_scope == 'loopback'
+                            else interface_ip,
+                            'port': forward_port,
+                            'state': 'listening',
+                        })
+                synthetic_tag = self._lan_synthetic_tag()
+                echo_port = int(local_proxies[0]['port']) if local_proxies else forward_port
+                room_internal = {
+                    'space_id': space_id,
+                    'host_device': host_device,
                     'room_id': room_id,
+                    'source': 'manual',
                     'forward_port': int(forward_port),
                     'game_port': game_port,
-                    'source': 'manual',
+                    'motd': motd,
                     'expires_at': int(expires_at),
+                    'local_proxies': local_proxies,
                     'state': 'advertising',
-                },
-            }
+                    'local': True,
+                    'synthetic_tag': synthetic_tag,
+                }
+                with self._lan_lock:
+                    current_settings = self._lan_settings.get(space_id)
+                    if not isinstance(current_settings, dict) or not current_settings.get('publish_host'):
+                        raise MeshError('lan_disabled', 'LAN 发布设置已关闭')
+                    if self._lan_network_settings(current_settings) != self._lan_network_settings(settings_copy):
+                        raise MeshError('lan_disabled', 'LAN 网络设置已变更，请重试')
+                    self._lan_register_echo(echo_port, synthetic_tag)
+                    echo_registered = (echo_port, synthetic_tag)
+                    self._lan_rooms[(space_id, room_id)] = room_internal
+                    self._lan_listeners[(space_id, room_id)] = listeners
+                    self._lan_counters['rooms_published'] += 1
+                    inserted = True
+                self._lan_bump()
+                return {
+                    'success': True,
+                    'room': {
+                        'room_id': room_id,
+                        'forward_port': int(forward_port),
+                        'game_port': game_port,
+                        'source': 'manual',
+                        'expires_at': int(expires_at),
+                        'state': 'advertising',
+                    },
+                }
+            except Exception:
+                if not inserted:
+                    for listener in listeners:
+                        try:
+                            listener.close()
+                        except Exception:
+                            pass
+                    listeners.clear()
+                    if echo_registered is not None:
+                        self._lan_clear_echo_for_port(echo_registered[0])
+                        echo_registered = None
+                    if (
+                        room_id
+                        and isinstance(agent_result, dict)
+                        and isinstance(agent_result.get('room'), dict)
+                    ):
+                        try:
+                            self._lan_try_agent(
+                                'lan.withdraw_room',
+                                {'space_id': space_id, 'room_id': room_id},
+                            )
+                        except Exception:
+                            pass
+                raise
+            finally:
+                if reserved:
+                    with self._lan_lock:
+                        remaining = int(self._lan_publish_pending.get(space_id) or 0) - 1
+                        if remaining > 0:
+                            self._lan_publish_pending[space_id] = remaining
+                        else:
+                            self._lan_publish_pending.pop(space_id, None)
 
         return self._rules.run(_act)
 

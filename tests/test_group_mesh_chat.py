@@ -11,8 +11,10 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -1061,6 +1063,358 @@ class ChatPersistenceTests(unittest.TestCase):
             self.assertTrue(budget_resp['has_more'])
         finally:
             cs.MAX_SYNC_BYTES = old_sync_bytes
+
+    def test_chat_sync_request_limits_rate_limit_and_metadata_budget(self) -> None:
+        env = self._env('owner_sync_hard', '100.111.42.0/24')
+        sid = env['sid']
+        chat_store = env['chat_store']
+        peer_key = env['agent'].device_key
+        import shell.groupmesh.chat_store as cs
+
+        too_many = {
+            f"{'a' * 16}:{idx:032x}": {'contiguous_to': 0}
+            for idx in range(cs.MAX_SYNC_REQUEST_STREAMS + 1)
+        }
+        with self.assertRaises(MeshError) as ctx:
+            chat_store.handle_inbound_rpc(
+                'chat.sync',
+                sid,
+                peer_key,
+                {'channel_id': 'general', 'streams': too_many},
+            )
+        self.assertEqual(ctx.exception.code, 'bad_request')
+
+        chat_store._sync_times.clear()
+        old_rate_limit = cs.SYNC_RATE_LIMIT_PER_MINUTE
+        cs.SYNC_RATE_LIMIT_PER_MINUTE = 2
+        try:
+            for _ in range(2):
+                ok = chat_store.handle_inbound_rpc(
+                    'chat.sync',
+                    sid,
+                    peer_key,
+                    {'channel_id': 'general', 'streams': {}, 'discover_streams': False},
+                )[0]
+                self.assertTrue(ok['success'], ok)
+            with self.assertRaises(MeshError) as ctx_rate:
+                chat_store.handle_inbound_rpc(
+                    'chat.sync',
+                    sid,
+                    peer_key,
+                    {'channel_id': 'general', 'streams': {}, 'discover_streams': False},
+                )
+            self.assertEqual(ctx_rate.exception.code, 'rate_limited')
+        finally:
+            cs.SYNC_RATE_LIMIT_PER_MINUTE = old_rate_limit
+
+        long_author = 'a' * 3000
+        vectors = {
+            f'{long_author}:{idx:032x}': {'contiguous_to': 0}
+            for idx in range(cs.MAX_SYNC_REQUEST_STREAMS)
+        }
+        response = chat_store._build_sync_response(
+            sid,
+            'general',
+            vectors,
+            False,
+            50,
+        )
+        encoded = json.dumps(response, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        self.assertLessEqual(len(encoded), cs.MAX_SYNC_BYTES)
+        self.assertTrue(response.get('truncated'))
+        self.assertTrue(response['has_more'])
+        self.assertLess(len(response['stream_states']), len(vectors))
+
+    def test_dag_stale_policy_leaf_does_not_block_and_real_conflict_still_does(self) -> None:
+        env = self._env('owner_dag_leaf', '100.111.43.0/24')
+        sid = env['sid']
+        owner_store = env['store']
+        peer1 = _add_peer(self._tmp, env, 'dag_leaf_p1')
+        peer2 = _add_peer(self._tmp, env, 'dag_leaf_p2')
+        admins = [
+            {
+                'account_pub': peer1['agent'].account_pub,
+                'permissions': ['manage_channels', 'manage_network'],
+            },
+            {
+                'account_pub': peer2['agent'].account_pub,
+                'permissions': ['manage_channels', 'manage_network'],
+            },
+        ]
+        granted = owner_store.set_space_admins(sid, admins)
+        self.assertTrue(granted['success'], granted)
+        base_bundle = owner_store.export_space_bundle(sid)
+        peer1['store'].ingest_space_bundle(sid, base_bundle)
+        peer2['store'].ingest_space_bundle(sid, base_bundle)
+
+        old_branch = peer1['chat_api'].create_channel(
+            {'space_id': sid, 'name': 'old-policy-branch'}
+        )
+        self.assertTrue(old_branch['success'], old_branch)
+        old_snap = peer1['store'].load_space_snapshot(sid)
+        old_head = old_snap['roster_heads'][0]
+        old_roster = copy.deepcopy(old_snap['rosters'][old_head])
+
+        upgraded = owner_store.set_space_admins(sid, admins)
+        self.assertTrue(upgraded['success'], upgraded)
+        combined = owner_store.export_space_bundle(sid)
+        ordered_rosters = {old_head: old_roster}
+        for rid, roster in combined['rosters'].items():
+            if rid != old_head:
+                ordered_rosters[rid] = roster
+        combined['rosters'] = ordered_rosters
+        peer2['store'].ingest_space_bundle(sid, combined)
+        snap = peer2['store'].load_space_snapshot(sid)
+        self.assertFalse(snap['conflicted'])
+        self.assertEqual(len(snap['roster_heads']), 1)
+        self.assertIn(old_head, snap['rosters'])
+        self.assertNotIn(old_head, snap['roster_heads'])
+
+        created = peer2['chat_api'].create_channel(
+            {'space_id': sid, 'name': 'after-policy-upgrade'}
+        )
+        self.assertTrue(created['success'], created)
+        lan = peer2['space_api'].update_space_meta(
+            {'space_id': sid, 'lan_discovery_enabled': True}
+        )
+        self.assertTrue(lan['success'], lan)
+
+        conflict_env = self._env('owner_dag_conflict', '100.111.44.0/24')
+        conflict_sid = conflict_env['sid']
+        conflict_owner = conflict_env['store']
+        conflict_peer = _add_peer(self._tmp, conflict_env, 'dag_conflict_peer')
+        conflict_peer['store'].ingest_space_bundle(
+            conflict_sid, conflict_owner.export_space_bundle(conflict_sid)
+        )
+        conflict_admins = [{
+            'account_pub': conflict_peer['agent'].account_pub,
+            'permissions': ['manage_channels', 'manage_network'],
+        }]
+        self.assertTrue(
+            conflict_owner.set_space_admins(conflict_sid, conflict_admins)['success']
+        )
+        conflict_bundle = conflict_owner.export_space_bundle(conflict_sid)
+        conflict_peer['store'].ingest_space_bundle(conflict_sid, conflict_bundle)
+        self.assertTrue(
+            conflict_env['chat_api'].create_channel(
+                {'space_id': conflict_sid, 'name': 'owner-side'}
+            )['success']
+        )
+        self.assertTrue(
+            conflict_peer['chat_api'].create_channel(
+                {'space_id': conflict_sid, 'name': 'peer-side'}
+            )['success']
+        )
+        conflict_owner.ingest_space_bundle(
+            conflict_sid, conflict_peer['store'].export_space_bundle(conflict_sid)
+        )
+        conflicted_snap = conflict_owner.load_space_snapshot(conflict_sid)
+        self.assertTrue(conflicted_snap['conflicted'])
+        refused_channel = conflict_env['chat_api'].create_channel(
+            {'space_id': conflict_sid, 'name': 'must-fail'}
+        )
+        self.assertEqual(refused_channel['code'], 'space_conflicted')
+        refused_lan = conflict_env['space_api'].update_space_meta(
+            {'space_id': conflict_sid, 'lan_discovery_enabled': True}
+        )
+        self.assertEqual(refused_lan['code'], 'space_conflicted')
+
+    def test_attachment_metadata_filters_invalid_authors_and_prefers_local_size_match(self) -> None:
+        env = self._env('owner_meta_decoy', '100.111.45.0/24')
+        sid = env['sid']
+        owner_chat = env['chat_store']
+        owner_store = env['store']
+        real_peer = _add_peer(self._tmp, env, 'meta_real_peer')
+        decoy_peer = _add_peer(self._tmp, env, 'meta_decoy_peer')
+        created = env['chat_api'].create_channel({
+            'space_id': sid,
+            'name': 'aa-decoy',
+            'channel_id': 'aa-decoy',
+        })
+        self.assertTrue(created['success'], created)
+
+        real_data = b'\x89PNG\r\n\x1a\n' + b'real-data'
+        real_sha = hashlib.sha256(real_data).hexdigest()
+        pinned_dir = owner_store.space_dir(sid) / 'chat-blobs' / 'pinned'
+        pinned_dir.mkdir(parents=True, exist_ok=True)
+        (pinned_dir / real_sha).write_bytes(real_data)
+
+        decoy_msg = _signed_message(
+            decoy_peer['agent'],
+            sid,
+            channel_id='aa-decoy',
+            stream_id='b1' * 16,
+            seq=1,
+            body='',
+            nonce='d1' * 16,
+            attachments=[{
+                'kind': 'image',
+                'name': 'evil.png',
+                'mime': 'image/png',
+                'size': 999999,
+                'sha256': real_sha,
+            }],
+        )
+        pushed_decoy = owner_chat.handle_inbound_rpc(
+            'chat.push',
+            sid,
+            decoy_peer['agent'].device_key,
+            {'message': decoy_msg},
+        )[0]
+        self.assertTrue(pushed_decoy['success'], pushed_decoy)
+        real_msg = _signed_message(
+            real_peer['agent'],
+            sid,
+            channel_id='general',
+            stream_id='b2' * 16,
+            seq=1,
+            body='',
+            nonce='d2' * 16,
+            attachments=[{
+                'kind': 'image',
+                'name': 'real.png',
+                'mime': 'image/png',
+                'size': len(real_data),
+                'sha256': real_sha,
+            }],
+        )
+        pushed_real = owner_chat.handle_inbound_rpc(
+            'chat.push',
+            sid,
+            real_peer['agent'].device_key,
+            {'message': real_msg},
+        )[0]
+        self.assertTrue(pushed_real['success'], pushed_real)
+        meta = owner_chat.attachment_meta_for_sha(sid, real_sha)
+        self.assertIsNotNone(meta)
+        assert meta is not None
+        self.assertEqual(meta['name'], 'real.png')
+        self.assertEqual(meta['size'], len(real_data))
+
+        outsider = FakeAgent('meta_outsider')
+        outsider_data = b'\x89PNG\r\n\x1a\n' + b'outsider'
+        outsider_sha = hashlib.sha256(outsider_data).hexdigest()
+        outsider_msg = _signed_message(
+            outsider,
+            sid,
+            channel_id='general',
+            stream_id='b3' * 16,
+            seq=1,
+            body='',
+            nonce='d3' * 16,
+            attachments=[{
+                'kind': 'image',
+                'name': 'outsider.png',
+                'mime': 'image/png',
+                'size': len(outsider_data),
+                'sha256': outsider_sha,
+            }],
+        )
+        record = {
+            'arrival_seq': 9999,
+            'received_at': int(time.time()),
+            'source': 'push',
+            'message': outsider_msg,
+        }
+        with owner_chat.messages_path(sid, 'general').open('ab') as handle:
+            handle.write(
+                (json.dumps(record, ensure_ascii=False, separators=(',', ':')) + '\n').encode('utf-8')
+            )
+        self.assertIsNone(owner_chat.attachment_meta_for_sha(sid, outsider_sha))
+
+    def test_upload_cleanup_uses_latest_activity_and_serializes_quota_reservation(self) -> None:
+        env = self._env('owner_upload_ttl', '100.111.46.0/24')
+        sid = env['sid']
+        blobs = env['blobs']
+        data = b'slow-upload'
+        sha = hashlib.sha256(data).hexdigest()
+        began = blobs.begin_upload(
+            sid,
+            name='slow.bin',
+            mime='application/octet-stream',
+            total_size=len(data),
+            expected_sha256=sha,
+        )
+        upload_id = began['upload_id']
+        part = blobs.part_path(sid, upload_id)
+        part.write_bytes(b's')
+        old_ts = int(time.time()) - 1200
+        meta = blobs._load_upload_meta(sid, upload_id)
+        assert isinstance(meta, dict)
+        meta['created_at'] = old_ts
+        meta['updated_at'] = int(time.time())
+        blobs.meta_path(sid, upload_id).write_text(
+            json.dumps(meta, ensure_ascii=False), encoding='utf-8'
+        )
+        os.utime(part, None)
+        self.assertEqual(blobs.cleanup_orphans(sid), 0)
+        self.assertTrue(blobs.meta_path(sid, upload_id).is_file())
+        meta['updated_at'] = old_ts
+        blobs.meta_path(sid, upload_id).write_text(
+            json.dumps(meta, ensure_ascii=False), encoding='utf-8'
+        )
+        os.utime(part, (old_ts, old_ts))
+        self.assertGreaterEqual(blobs.cleanup_orphans(sid), 1)
+        self.assertFalse(blobs.meta_path(sid, upload_id).exists())
+
+        ready_began = blobs.begin_upload(
+            sid,
+            name='ready.bin',
+            mime='application/octet-stream',
+            total_size=len(data),
+            expected_sha256=sha,
+        )
+        ready_id = ready_began['upload_id']
+        appended = blobs.append_chunk(
+            sid,
+            upload_id=ready_id,
+            offset=0,
+            data_b64=base64.b64encode(data).decode('ascii'),
+        )
+        self.assertTrue(appended['success'], appended)
+        finished = blobs.finish_upload(sid, ready_id)
+        self.assertTrue(finished['success'], finished)
+        ready_meta = blobs._load_upload_meta(sid, ready_id)
+        assert isinstance(ready_meta, dict)
+        ready_meta['created_at'] = old_ts
+        ready_meta['finished_at'] = int(time.time())
+        ready_meta['updated_at'] = int(time.time())
+        blobs.meta_path(sid, ready_id).write_text(
+            json.dumps(ready_meta, ensure_ascii=False), encoding='utf-8'
+        )
+        os.utime(blobs.ready_path(sid, ready_id), None)
+        self.assertEqual(blobs.cleanup_orphans(sid), 0)
+        self.assertTrue(blobs.meta_path(sid, ready_id).is_file())
+        ready_meta['finished_at'] = old_ts
+        ready_meta['updated_at'] = old_ts
+        blobs.meta_path(sid, ready_id).write_text(
+            json.dumps(ready_meta, ensure_ascii=False), encoding='utf-8'
+        )
+        os.utime(blobs.ready_path(sid, ready_id), (old_ts, old_ts))
+        self.assertGreaterEqual(blobs.cleanup_orphans(sid), 1)
+        self.assertFalse(blobs.meta_path(sid, ready_id).exists())
+
+        barrier = threading.Barrier(12)
+
+        def begin_one(idx: int) -> Dict[str, Any]:
+            barrier.wait(timeout=5.0)
+            try:
+                return blobs.begin_upload(
+                    sid,
+                    name=f'parallel-{idx}.bin',
+                    mime='application/octet-stream',
+                    total_size=1,
+                    expected_sha256=hashlib.sha256(b'x').hexdigest(),
+                )
+            except MeshError as err:
+                return {'success': False, **err.to_dict()}
+
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            results = list(pool.map(begin_one, range(12)))
+        success_ids = [item['upload_id'] for item in results if item.get('success')]
+        self.assertEqual(len(success_ids), 8, results)
+        for uid in success_ids:
+            blobs.abort_upload(sid, uid)
 
     def test_attachment_upload_state_machine_pinned_save_and_protected_paths(self) -> None:
         env = self._env('owner5', '100.111.50.0/24')
@@ -2286,6 +2640,39 @@ class ProfileRolesReactionsTests(unittest.TestCase):
             for item in status['roles']
         ))
 
+    def test_space_admin_role_management_uses_policy_admins(self) -> None:
+        env = self._env('rolesadmin', '100.121.25.0/24')
+        sid = env['sid']
+        owner_store = env['store']
+        admin_peer = _add_peer(self._tmp, env, 'rolesadminpeer')
+        member_peer = _add_peer(self._tmp, env, 'rolesmemberpeer')
+        granted = owner_store.set_space_admins(
+            sid,
+            [{
+                'account_pub': admin_peer['agent'].account_pub,
+                'permissions': ['manage_channels'],
+            }],
+        )
+        self.assertTrue(granted['success'], granted)
+        bundle = owner_store.export_space_bundle(sid)
+        admin_peer['store'].ingest_space_bundle(sid, bundle)
+        member_peer['store'].ingest_space_bundle(sid, bundle)
+
+        admin_created = admin_peer['space_api'].upsert_space_role(
+            {'space_id': sid, 'name': '管理员标签'}
+        )
+        self.assertTrue(admin_created['success'], admin_created)
+        admin_deleted = admin_peer['space_api'].delete_space_role(
+            {'space_id': sid, 'role_id': admin_created['role']['role_id']}
+        )
+        self.assertTrue(admin_deleted['success'], admin_deleted)
+
+        member_denied = member_peer['space_api'].upsert_space_role(
+            {'space_id': sid, 'name': '普通成员标签'}
+        )
+        self.assertFalse(member_denied['success'])
+        self.assertEqual(member_denied['code'], 'policy_permission_denied')
+
     def test_reactions_toggle_limits_channel_map_and_api_validation(self) -> None:
         env = self._env('reactowner', '100.121.30.0/24')
         sid = env['sid']
@@ -2689,6 +3076,30 @@ class StickerPackTests(unittest.TestCase):
         })
         self.assertFalse(missing['success'])
         self.assertEqual(missing['code'], 'not_found')
+
+    def test_send_sticker_failure_aborts_staging_upload(self) -> None:
+        env = self._env('sticker_send_fail', '100.112.14.0/24')
+        api = env['stickers_api']
+        blobs = env['blobs']
+        sid = env['sid']
+        folder = self._tmp / 'send-fail-src'
+        folder.mkdir()
+        data = b'GIF89a' + b'sticker-failure-cleanup'
+        (folder / 'fail.gif').write_bytes(data)
+        imported = api.import_sticker_folder({'folder_path': str(folder), 'name': '失败清理'})
+        self.assertTrue(imported['success'], imported)
+        sha = hashlib.sha256(data).hexdigest()
+        before = set(blobs.staging_root(sid).glob('*.meta.json'))
+        failed = api.send_sticker({
+            'space_id': sid,
+            'channel_id': 'missing-channel',
+            'sha256': sha,
+            'client_nonce': 'ef' * 16,
+        })
+        self.assertFalse(failed['success'])
+        after = set(blobs.staging_root(sid).glob('*.meta.json'))
+        self.assertEqual(after, before)
+        self.assertEqual(list(blobs.ready_root(sid).glob('*')), [])
 
     def test_remove_sticker_and_protect_favorites_pack(self) -> None:
         env = self._env('sticker_remove', '100.112.13.0/24')

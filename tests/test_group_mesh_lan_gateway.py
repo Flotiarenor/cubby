@@ -13,8 +13,10 @@ import shutil
 import socket
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from unittest import mock
@@ -545,6 +547,135 @@ class LanGatewayApiTests(unittest.TestCase):
             4,
         )
         self.assertGreaterEqual(status['counters']['rooms_withdrawn'], 1)
+
+    def test_local_switches_and_scope_changes_revoke_old_rooms(self) -> None:
+        sid = 'a' * 32
+        self.assertTrue(self._enable_space(sid)['success'])
+        game_sock = _listening_tcp_socket()
+        self.sockets.append(game_sock)
+        game_port = int(game_sock.getsockname()[1])
+        first = self.api.publish_manual_lan_room(
+            {'space_id': sid, 'game_port': game_port, 'motd': 'first'}
+        )
+        self.assertTrue(first['success'], first)
+        first_key = (sid, first['room']['room_id'])
+        with self.api._lan._lan_lock:
+            first_listeners = list(self.api._lan._lan_listeners.get(first_key, []))
+        self.assertTrue(first_listeners)
+
+        publish_off = self.api.set_local_lan_discovery({
+            'space_id': sid,
+            'receive_enabled': True,
+            'publish_host': False,
+            'announce_scope': 'loopback',
+        })
+        self.assertTrue(publish_off['success'], publish_off)
+        self.assertTrue(publish_off['effective'])
+        self.assertTrue(publish_off['receive_effective'])
+        self.assertFalse(publish_off['publish_effective'])
+        with self.api._lan._lan_lock:
+            self.assertNotIn(first_key, self.api._lan._lan_rooms)
+            self.assertNotIn(first_key, self.api._lan._lan_listeners)
+        self.assertTrue(all(listener._stop.is_set() for listener in first_listeners))
+
+        self.assertTrue(self._enable_space(sid, publish_host=True)['success'])
+        second = self.api.publish_manual_lan_room(
+            {'space_id': sid, 'game_port': game_port, 'motd': 'second'}
+        )
+        self.assertTrue(second['success'], second)
+        second_key = (sid, second['room']['room_id'])
+
+        class _DummyListener:
+            def __init__(self) -> None:
+                self.closed = False
+
+            def close(self) -> None:
+                self.closed = True
+
+        remote_key = (sid, 'f' * 16)
+        remote_listener = _DummyListener()
+        with self.api._lan._lan_lock:
+            self.api._lan._lan_rooms[remote_key] = {
+                'space_id': sid,
+                'room_id': 'f' * 16,
+                'local': False,
+                'local_proxies': [],
+            }
+            self.api._lan._lan_remote_rooms[remote_key] = {
+                'space_id': sid,
+                'room_id': 'f' * 16,
+            }
+            self.api._lan._lan_listeners[remote_key] = [remote_listener]
+        receive_off = self.api.set_local_lan_discovery({
+            'space_id': sid,
+            'receive_enabled': False,
+            'publish_host': True,
+            'announce_scope': 'loopback',
+        })
+        self.assertTrue(receive_off['success'], receive_off)
+        self.assertTrue(receive_off['publish_effective'])
+        self.assertFalse(receive_off['receive_effective'])
+        with self.api._lan._lan_lock:
+            self.assertIn(second_key, self.api._lan._lan_rooms)
+            self.assertNotIn(remote_key, self.api._lan._lan_rooms)
+            self.assertNotIn(remote_key, self.api._lan._lan_remote_rooms)
+        self.assertTrue(remote_listener.closed)
+
+        with self.api._lan._lan_lock:
+            second_listeners = list(self.api._lan._lan_listeners.get(second_key, []))
+        lan_scope = self.api.set_local_lan_discovery({
+            'space_id': sid,
+            'receive_enabled': True,
+            'publish_host': True,
+            'announce_scope': 'lan',
+            'interface_ipv4': '192.168.31.10',
+        })
+        self.assertTrue(lan_scope['success'], lan_scope)
+        with self.api._lan._lan_lock:
+            self.assertNotIn(second_key, self.api._lan._lan_rooms)
+            self.assertNotIn(second_key, self.api._lan._lan_listeners)
+        self.assertTrue(all(listener._stop.is_set() for listener in second_listeners))
+
+        self.assertTrue(self._enable_space(sid, publish_host=True)['success'])
+        third = self.api.publish_manual_lan_room(
+            {'space_id': sid, 'game_port': game_port, 'motd': 'third'}
+        )
+        self.assertTrue(third['success'], third)
+        third_key = (sid, third['room']['room_id'])
+        with self.api._lan._lan_lock:
+            third_listeners = list(self.api._lan._lan_listeners.get(third_key, []))
+        self.spaces[sid]['tun_effective'] = False
+        self.api._lan._lan_on_snapshot_changed()
+        with self.api._lan._lan_lock:
+            self.assertNotIn(third_key, self.api._lan._lan_rooms)
+            self.assertNotIn(third_key, self.api._lan._lan_listeners)
+        self.assertTrue(all(listener._stop.is_set() for listener in third_listeners))
+
+    def test_concurrent_manual_publish_respects_local_room_quota(self) -> None:
+        sid = 'a' * 32
+        self.assertTrue(self._enable_space(sid)['success'])
+        game_socks = [_listening_tcp_socket() for _ in range(8)]
+        self.sockets.extend(game_socks)
+        ports = [int(sock.getsockname()[1]) for sock in game_socks]
+        barrier = threading.Barrier(len(ports))
+
+        def publish_one(port: int) -> Dict[str, Any]:
+            barrier.wait(timeout=5.0)
+            return self.api.publish_manual_lan_room(
+                {'space_id': sid, 'game_port': port, 'motd': f'parallel-{port}'}
+            )
+
+        with ThreadPoolExecutor(max_workers=len(ports)) as pool:
+            results = list(pool.map(publish_one, ports))
+        successes = [item['room'] for item in results if item.get('success')]
+        self.assertEqual(len(successes), 4, results)
+        with self.api._lan._lan_lock:
+            local_count = sum(
+                1
+                for (space_id, _room_id), room in self.api._lan._lan_rooms.items()
+                if space_id == sid and room.get('local', True)
+            )
+        self.assertEqual(local_count, 4)
 
 
 if __name__ == '__main__':

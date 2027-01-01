@@ -35,12 +35,17 @@ const MAX_PEERS_PER_ROOM: usize = 32;
 const MAX_CONNS_PER_ROOM: usize = 64;
 const ADV_INTERVAL: Duration = Duration::from_millis(1000);
 const SYNTH_INTERVAL: Duration = Duration::from_millis(1500);
+const MAX_MOTD_CHARS: usize = 48;
+const SEQ_MARK_TTL_MS: u64 = 10 * 60 * 1000;
+const MAX_SEQ_MARKS: usize = 4096;
 
 #[derive(Debug, Clone)]
 struct SpaceSnapshot {
     space_id: String,
     local_vip: Option<Ipv4Addr>,
     lan_discovery_enabled: bool,
+    conflicted: bool,
+    tun_effective: bool,
     allowed_peer_vips: Vec<Ipv4Addr>,
     host_devices: HashMap<String, Ipv4Addr>,
 }
@@ -165,7 +170,7 @@ struct GatewayState {
     spaces: HashMap<String, SpaceSnapshot>,
     settings: HashMap<String, LocalSettings>,
     rooms: HashMap<(String, String), RoomRecord>,
-    last_seq: HashMap<(String, String, String), u64>,
+    last_seq: HashMap<(String, String, String), SeqMark>,
     echo_entries: HashSet<(u16, String)>,
     receive_buckets: HashMap<Ipv4Addr, PacketBucket>,
     active_publish_space: Option<String>,
@@ -174,13 +179,24 @@ struct GatewayState {
     counters: GatewayCounters,
     udp_sockets: HashMap<String, Arc<UdpSocket>>,
     udp_tasks: HashMap<String, JoinHandle<()>>,
-    sniff_tasks: HashMap<String, JoinHandle<()>>,
+    sniff_tasks: HashMap<String, SnifferEntry>,
 }
 
 #[derive(Default)]
 struct ConnCounts {
     per_peer: HashMap<IpAddr, usize>,
     total: usize,
+}
+
+struct SnifferEntry {
+    interface_ipv4: Ipv4Addr,
+    task: JoinHandle<()>,
+}
+
+#[derive(Clone, Copy)]
+struct SeqMark {
+    seq: u64,
+    seen_at_ms: u64,
 }
 
 #[derive(Default)]
@@ -287,6 +303,31 @@ fn valid_room_id(value: &str) -> bool {
     value.len() == 16 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+fn advertisement_owns_existing_room(
+    existing_local: bool,
+    existing_host_device: &str,
+    incoming_host_device: &str,
+) -> bool {
+    !existing_local && existing_host_device == incoming_host_device
+}
+
+fn sanitize_motd(raw: &str) -> String {
+    let cleaned = raw
+        .trim()
+        .replace("[MOTD]", " ")
+        .replace("[/MOTD]", " ")
+        .replace("[AD]", " ")
+        .replace("[/AD]", " ");
+    let collapsed = cleaned
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    collapsed.chars().take(MAX_MOTD_CHARS).collect()
+}
+
 fn validate_game_port(port: u16, extra_reserved: &[u16]) -> Result<(), (&'static str, String)> {
     if !(1024..=65535).contains(&port) {
         return Err(code_error("port_invalid", "游戏端口必须在 1024..=65535"));
@@ -358,46 +399,49 @@ fn stop_all_proxies(
     room.proxies.clear();
 }
 
-fn remove_room(
-    state: &mut GatewayState,
-    key: &(String, String),
-    drop_udp_listener_if_idle: bool,
-) -> Option<RoomRecord> {
+fn remove_room(state: &mut GatewayState, key: &(String, String)) -> Option<RoomRecord> {
     let mut room = state.rooms.remove(key)?;
     room.stop_tasks();
     stop_all_proxies(&mut state.echo_entries, &mut state.counters, &mut room);
-    state
-        .last_seq
-        .retain(|(sid, _dev, rid), _| !(sid == &key.0 && rid == &key.1));
-    if drop_udp_listener_if_idle {
-        let still_remote = state
-            .rooms
-            .values()
-            .any(|r| !r.local && r.space_id == key.0);
-        if !still_remote && !state.rooms.values().any(|r| r.local && r.space_id == key.0) {
-            if let Some(task) = state.udp_tasks.remove(&key.0) {
-                task.abort();
-            }
-            state.udp_sockets.remove(&key.0);
-        }
-    }
     Some(room)
+}
+
+fn prune_seq_marks(state: &mut GatewayState, now: u64) {
+    state.last_seq.retain(|(sid, _device, room_id), mark| {
+        state.rooms.contains_key(&(sid.clone(), room_id.clone()))
+            || now.saturating_sub(mark.seen_at_ms) <= SEQ_MARK_TTL_MS
+    });
+    if state.last_seq.len() <= MAX_SEQ_MARKS {
+        return;
+    }
+    let mut evictable: Vec<((String, String, String), u64)> = state
+        .last_seq
+        .iter()
+        .filter(|((sid, _device, room_id), _)| {
+            !state.rooms.contains_key(&(sid.clone(), room_id.clone()))
+        })
+        .map(|(key, mark)| (key.clone(), mark.seen_at_ms))
+        .collect();
+    evictable.sort_by_key(|(_, seen)| *seen);
+    for (key, _) in evictable {
+        if state.last_seq.len() <= MAX_SEQ_MARKS {
+            break;
+        }
+        state.last_seq.remove(&key);
+    }
 }
 
 fn prune_expired(state: &mut GatewayState, now: u64) {
     let expired: Vec<(String, String)> = state
         .rooms
         .iter()
-        .filter(|(_, room)| !room.local && now > room.expires_at_ms)
+        .filter(|(_, room)| now > room.expires_at_ms)
         .map(|(key, _)| key.clone())
         .collect();
     for key in expired {
-        let _ = remove_room(state, &key, false);
+        let _ = remove_room(state, &key);
     }
-    // Keep last_seq entries aligned with active rooms using matching (space_id, room_id).
-    state
-        .last_seq
-        .retain(|(sid, _dev, rid), _| state.rooms.contains_key(&(sid.clone(), rid.clone())));
+    prune_seq_marks(state, now);
 }
 
 fn evict_for_quota(state: &mut GatewayState, space_id: &str, incoming_global: bool) {
@@ -414,7 +458,7 @@ fn evict_for_quota(state: &mut GatewayState, space_id: &str, incoming_global: bo
             .min_by_key(|(_, room)| room.expires_at_ms)
             .map(|(key, _)| key.clone())
         {
-            let _ = remove_room(state, &key, false);
+            let _ = remove_room(state, &key);
             state.counters.rooms_evicted += 1;
         }
     }
@@ -427,7 +471,7 @@ fn evict_for_quota(state: &mut GatewayState, space_id: &str, incoming_global: bo
             .min_by_key(|(_, room)| room.expires_at_ms)
             .map(|(key, _)| key.clone())
         {
-            let _ = remove_room(state, &key, false);
+            let _ = remove_room(state, &key);
             state.counters.rooms_evicted += 1;
         }
     }
@@ -449,16 +493,37 @@ fn evict_for_quota(state: &mut GatewayState, space_id: &str, incoming_global: bo
     }
 }
 
-fn effective_space(state: &GatewayState, space_id: &str) -> bool {
+fn space_policy_ready(state: &GatewayState, space_id: &str) -> bool {
     let Some(snapshot) = state.spaces.get(space_id) else {
         return false;
     };
+    snapshot.lan_discovery_enabled
+        && !snapshot.conflicted
+        && snapshot.tun_effective
+        && snapshot.local_vip.is_some()
+}
+
+fn receive_allowed(state: &GatewayState, space_id: &str) -> bool {
+    space_policy_ready(state, space_id)
+        && state
+            .settings
+            .get(space_id)
+            .is_some_and(|settings| settings.receive_enabled)
+}
+
+fn publish_allowed(state: &GatewayState, space_id: &str) -> bool {
+    space_policy_ready(state, space_id)
+        && state
+            .settings
+            .get(space_id)
+            .is_some_and(|settings| settings.publish_host)
+}
+
+fn effective_space(state: &GatewayState, space_id: &str) -> bool {
     let Some(settings) = state.settings.get(space_id) else {
         return false;
     };
-    snapshot.lan_discovery_enabled
-        && (settings.receive_enabled || settings.publish_host)
-        && snapshot.local_vip.is_some()
+    space_policy_ready(state, space_id) && (settings.receive_enabled || settings.publish_host)
 }
 
 fn ipv4_in_same_subnet(a: Ipv4Addr, b: Ipv4Addr, prefix_len: u8) -> bool {
@@ -546,9 +611,22 @@ async fn ensure_udp_listener(
     local_vip: Ipv4Addr,
 ) -> Option<Arc<UdpSocket>> {
     {
-        let state = shared.lock().await;
-        if let Some(existing) = state.udp_sockets.get(space_id) {
-            return Some(Arc::clone(existing));
+        let mut state = shared.lock().await;
+        if !effective_space(&state, space_id) {
+            return None;
+        }
+        let alive = state
+            .udp_tasks
+            .get(space_id)
+            .is_some_and(|task| !task.is_finished());
+        if alive {
+            if let Some(existing) = state.udp_sockets.get(space_id) {
+                return Some(Arc::clone(existing));
+            }
+        }
+        state.udp_sockets.remove(space_id);
+        if let Some(task) = state.udp_tasks.remove(space_id) {
+            task.abort();
         }
     }
     let socket = match bind_vip_udp(local_vip, LAN_UDP_PORT).await {
@@ -560,8 +638,17 @@ async fn ensure_udp_listener(
         }
     };
     let mut state = shared.lock().await;
-    if let Some(existing) = state.udp_sockets.get(space_id) {
-        return Some(Arc::clone(existing));
+    if !effective_space(&state, space_id) {
+        return None;
+    }
+    let alive = state
+        .udp_tasks
+        .get(space_id)
+        .is_some_and(|task| !task.is_finished());
+    if alive {
+        if let Some(existing) = state.udp_sockets.get(space_id) {
+            return Some(Arc::clone(existing));
+        }
     }
     state
         .udp_sockets
@@ -636,31 +723,25 @@ async fn handle_adv_packet(
     let Some(snapshot) = state.spaces.get(expected_space_id).cloned() else {
         return;
     };
-    if !effective_space(&state, expected_space_id) {
+    if !receive_allowed(&state, expected_space_id) {
         return;
     }
-    let source_ok = if !snapshot.host_devices.is_empty() {
-        snapshot.host_devices.get(&adv.host_device) == Some(&src_ip)
-    } else {
-        snapshot.allowed_peer_vips.contains(&src_ip)
-    };
+    let source_ok = snapshot.host_devices.get(&adv.host_device) == Some(&src_ip);
     if !source_ok {
         state.counters.malformed += 1;
         return;
     }
-    if adv.revoked {
-        let key = (expected_space_id.to_owned(), adv.room_id.clone());
-        let _ = remove_room(&mut state, &key, true);
-        return;
-    }
-    if let Err((code, message)) = validate_game_port(adv.forward_port, &[]) {
-        state.last_error = Some(format!("{code}: {message}"));
-        state.counters.malformed += 1;
-        return;
-    }
-    if adv.motd.len() > 128 {
-        state.counters.malformed += 1;
-        return;
+    prune_expired(&mut state, now);
+    let key = (expected_space_id.to_owned(), adv.room_id.clone());
+    if let Some(existing) = state.rooms.get(&key) {
+        if !advertisement_owns_existing_room(
+            existing.local,
+            &existing.host_device,
+            &adv.host_device,
+        ) {
+            state.counters.malformed += 1;
+            return;
+        }
     }
     let bucket = state
         .receive_buckets
@@ -670,34 +751,54 @@ async fn handle_adv_packet(
         state.counters.rate_dropped += 1;
         return;
     }
-    prune_expired(&mut state, now);
-    let key = (expected_space_id.to_owned(), adv.room_id.clone());
+    let clean_motd = sanitize_motd(&adv.motd);
+    if !adv.revoked && adv.motd.len() > 128 {
+        state.counters.malformed += 1;
+        return;
+    }
+    if !adv.revoked {
+        if let Err((code, message)) = validate_game_port(adv.forward_port, &[]) {
+            state.last_error = Some(format!("{code}: {message}"));
+            state.counters.malformed += 1;
+            return;
+        }
+    }
     let seq_key = (
         expected_space_id.to_owned(),
         adv.host_device.clone(),
         adv.room_id.clone(),
     );
     if let Some(last) = state.last_seq.get(&seq_key) {
-        if adv.seq <= *last {
+        if adv.seq <= last.seq {
             state.counters.duplicate_seq += 1;
             return;
         }
     }
-    state.last_seq.insert(seq_key, adv.seq);
-    let is_new = !state.rooms.contains_key(&key);
-    if is_new {
-        evict_for_quota(&mut state, expected_space_id, true);
-    }
-    if let Some(room) = state.rooms.get_mut(&key) {
-        room.motd = adv.motd;
-        room.forward_port = adv.forward_port;
-        room.expires_at_ms = now + adv.ttl_ms;
-        room.seq = adv.seq;
-        room.host_device = adv.host_device;
-        room.host_vip = Some(src_ip);
-        room.state = "advertised".to_owned();
+    state.last_seq.insert(
+        seq_key,
+        SeqMark {
+            seq: adv.seq,
+            seen_at_ms: now,
+        },
+    );
+    prune_seq_marks(&mut state, now);
+    if adv.revoked {
+        if state.rooms.contains_key(&key) {
+            let _ = remove_room(&mut state, &key);
+        }
         return;
     }
+    if let Some(room) = state.rooms.get_mut(&key) {
+        if room.forward_port == adv.forward_port && room.host_vip == Some(src_ip) {
+            room.motd = clean_motd;
+            room.expires_at_ms = now + adv.ttl_ms;
+            room.seq = adv.seq;
+            room.state = "advertised".to_owned();
+            return;
+        }
+    }
+    let _ = remove_room(&mut state, &key);
+    evict_for_quota(&mut state, expected_space_id, true);
     let mut room = RoomRecord {
         space_id: expected_space_id.to_owned(),
         host_device: adv.host_device.clone(),
@@ -705,7 +806,7 @@ async fn handle_adv_packet(
         source: "auto".to_owned(),
         forward_port: adv.forward_port,
         game_port: adv.forward_port,
-        motd: adv.motd.clone(),
+        motd: clean_motd,
         expires_at_ms: now + adv.ttl_ms,
         state: "advertised".to_owned(),
         local: false,
@@ -824,6 +925,16 @@ async fn attach_local_proxy(
             });
         }
     });
+    let adv_shutdown = shutdown_tx.subscribe();
+    let adv_task = spawn_synthetic_announcer(
+        shared,
+        settings.announce_scope.clone(),
+        interface_ip,
+        sanitize_motd(&room.motd),
+        port,
+        synthetic_tag.clone(),
+        adv_shutdown,
+    );
     state.counters.proxies_opened += 1;
     state.echo_entries.insert((port, synthetic_tag.clone()));
     room.proxies.push(ProxyEntry {
@@ -832,7 +943,7 @@ async fn attach_local_proxy(
         state: "listening".to_owned(),
         shutdown: Some(shutdown_tx.clone()),
         accept_task: Some(accept_task),
-        adv_task: None,
+        adv_task: Some(adv_task),
         synthetic_tag: synthetic_tag.clone(),
     });
     Ok(())
@@ -863,7 +974,7 @@ fn spawn_synthetic_announcer(
                 return;
             }
         };
-        let payload = format!("[MOTD]{motd} {tag}[/MOTD][AD]{port}[/AD]");
+        let payload = format!("[MOTD]{} {tag}[/MOTD][AD]{port}[/AD]", sanitize_motd(&motd));
         let dest = if scope == "lan" {
             SocketAddr::from((MINECRAFT_MULTICAST, MINECRAFT_MULTICAST_PORT))
         } else {
@@ -927,26 +1038,24 @@ fn spawn_mc_sniffer(
             if validate_game_port(game_port, &[]).is_err() {
                 continue;
             }
-            if !effective_space(&state, &space_id) {
+            if !publish_allowed(&state, &space_id) {
                 continue;
             }
             let Some(settings) = state.settings.get(&space_id).cloned() else {
                 continue;
             };
-            if !settings.publish_host {
-                continue;
-            }
             let Some(local_vip) = state.spaces.get(&space_id).and_then(|s| s.local_vip) else {
                 continue;
             };
+            let clean_motd = sanitize_motd(&motd);
             // Refresh existing auto-sniffed local room on this port if already present.
             if let Some(existing) = state.rooms.values_mut().find(|r| {
                 r.local && r.space_id == space_id && r.source == "auto" && r.game_port == game_port
             }) {
-                existing.motd = if motd.is_empty() {
+                existing.motd = if clean_motd.is_empty() {
                     existing.motd.clone()
                 } else {
-                    motd
+                    clean_motd
                 };
                 existing.expires_at_ms = now_ms() + ADV_TTL_MS;
                 continue;
@@ -1059,10 +1168,10 @@ fn spawn_mc_sniffer(
                 source: "auto".to_owned(),
                 forward_port,
                 game_port,
-                motd: if motd.is_empty() {
+                motd: if clean_motd.is_empty() {
                     "Minecraft LAN".to_owned()
                 } else {
-                    motd
+                    clean_motd
                 },
                 expires_at_ms: now_ms() + ADV_TTL_MS,
                 state: "advertising".to_owned(),
@@ -1088,70 +1197,221 @@ fn spawn_host_advertiser(
 ) -> Option<JoinHandle<()>> {
     let shared_clone = Arc::clone(shared);
     Some(tokio::spawn(async move {
-        let local_vip = {
-            let state = shared_clone.lock().await;
-            state
-                .spaces
-                .get(&space_id)
-                .and_then(|snapshot| snapshot.local_vip)
-        };
-        let Some(local_vip) = local_vip else {
-            return;
-        };
-        let Some(socket) = ensure_udp_listener(&shared_clone, &space_id, local_vip).await else {
-            return;
-        };
         loop {
+            let local_vip = {
+                let state = shared_clone.lock().await;
+                if !publish_allowed(&state, &space_id) {
+                    return;
+                }
+                let key = (space_id.clone(), room_id.clone());
+                let Some(room) = state.rooms.get(&key) else {
+                    return;
+                };
+                if !room.local {
+                    return;
+                }
+                state
+                    .spaces
+                    .get(&space_id)
+                    .and_then(|snapshot| snapshot.local_vip)
+            };
+            let Some(local_vip) = local_vip else {
+                tokio::time::sleep(ADV_INTERVAL).await;
+                continue;
+            };
+            let Some(socket) = ensure_udp_listener(&shared_clone, &space_id, local_vip).await
+            else {
+                tokio::time::sleep(ADV_INTERVAL).await;
+                continue;
+            };
             let packet = {
                 let mut state = shared_clone.lock().await;
+                if !publish_allowed(&state, &space_id) {
+                    return;
+                }
                 let key = (space_id.clone(), room_id.clone());
                 let peers: Vec<Ipv4Addr> = state
                     .spaces
                     .get(&space_id)
                     .map(|snapshot| snapshot.allowed_peer_vips.clone())
                     .unwrap_or_default();
-                if peers.is_empty() {
-                    return;
-                }
                 let Some(room) = state.rooms.get_mut(&key) else {
                     return;
                 };
                 if !room.local {
                     return;
                 }
-                room.seq = room.seq.wrapping_add(1);
                 room.expires_at_ms = now_ms() + ADV_TTL_MS;
-                let adv = AdvPacket {
-                    v: 1,
-                    kind: "lan_adv".to_owned(),
-                    space_id: space_id.clone(),
-                    room_id: room.room_id.clone(),
-                    host_device: room.host_device.clone(),
-                    seq: room.seq,
-                    game: "minecraft".to_owned(),
-                    motd: room.motd.clone(),
-                    forward_port: room.forward_port,
-                    ttl_ms: ADV_TTL_MS,
-                    revoked: false,
-                };
-                let Ok(bytes) = serde_json::to_vec(&adv) else {
-                    continue;
-                };
-                if bytes.len() > ADV_MAX_BYTES {
-                    state.last_error = Some("lan advertisement exceeds 512 bytes".to_owned());
-                    continue;
+                if peers.is_empty() {
+                    None
+                } else {
+                    room.seq = room.seq.wrapping_add(1);
+                    let adv = AdvPacket {
+                        v: 1,
+                        kind: "lan_adv".to_owned(),
+                        space_id: space_id.clone(),
+                        room_id: room.room_id.clone(),
+                        host_device: room.host_device.clone(),
+                        seq: room.seq,
+                        game: "minecraft".to_owned(),
+                        motd: room.motd.clone(),
+                        forward_port: room.forward_port,
+                        ttl_ms: ADV_TTL_MS,
+                        revoked: false,
+                    };
+                    let Ok(bytes) = serde_json::to_vec(&adv) else {
+                        continue;
+                    };
+                    if bytes.len() > ADV_MAX_BYTES {
+                        state.last_error = Some("lan advertisement exceeds 512 bytes".to_owned());
+                        continue;
+                    }
+                    state.counters.adv_sent += peers.len() as u64;
+                    Some((bytes, peers))
                 }
-                state.counters.adv_sent += peers.len() as u64;
-                (bytes, peers)
             };
-            for peer in packet.1 {
-                let _ = socket
-                    .send_to(&packet.0, SocketAddr::from((peer, LAN_UDP_PORT)))
-                    .await;
+            if let Some((bytes, peers)) = packet {
+                for peer in peers {
+                    let _ = socket
+                        .send_to(&bytes, SocketAddr::from((peer, LAN_UDP_PORT)))
+                        .await;
+                }
             }
             tokio::time::sleep(ADV_INTERVAL).await;
         }
     }))
+}
+
+async fn reconcile_space(shared: &Arc<Mutex<GatewayState>>, space_id: &str) {
+    let mut old_udp: Option<JoinHandle<()>> = None;
+    let mut old_sniff: Option<JoinHandle<()>> = None;
+    let mut ensure_vip: Option<Ipv4Addr> = None;
+    let mut want_sniff: Option<Ipv4Addr> = None;
+    {
+        let mut state = shared.lock().await;
+        let snapshot = state.spaces.get(space_id).cloned();
+        let settings = state.settings.get(space_id).cloned();
+        let policy_ready = snapshot.as_ref().is_some_and(|snap| {
+            snap.lan_discovery_enabled
+                && !snap.conflicted
+                && snap.tun_effective
+                && snap.local_vip.is_some()
+        });
+        let receive = policy_ready && settings.as_ref().is_some_and(|item| item.receive_enabled);
+        let publish = policy_ready && settings.as_ref().is_some_and(|item| item.publish_host);
+        if state.active_publish_space.as_deref() == Some(space_id) && !publish {
+            state.active_publish_space = None;
+        }
+        let disallowed: Vec<(String, String)> = state
+            .rooms
+            .iter()
+            .filter(|(_, room)| {
+                room.space_id == space_id && ((room.local && !publish) || (!room.local && !receive))
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in disallowed {
+            let _ = remove_room(&mut state, &key);
+        }
+        if receive || publish {
+            let alive = state
+                .udp_tasks
+                .get(space_id)
+                .is_some_and(|task| !task.is_finished());
+            if !alive {
+                if let Some(task) = state.udp_tasks.remove(space_id) {
+                    task.abort();
+                    old_udp = Some(task);
+                }
+                state.udp_sockets.remove(space_id);
+                ensure_vip = snapshot.as_ref().and_then(|snap| snap.local_vip);
+            }
+        } else {
+            if let Some(task) = state.udp_tasks.remove(space_id) {
+                task.abort();
+                old_udp = Some(task);
+            }
+            state.udp_sockets.remove(space_id);
+        }
+        if publish {
+            let interface = settings
+                .as_ref()
+                .and_then(|item| item.interface_ipv4)
+                .unwrap_or(Ipv4Addr::UNSPECIFIED);
+            let need_sniffer = state
+                .sniff_tasks
+                .get(space_id)
+                .is_none_or(|entry| entry.interface_ipv4 != interface || entry.task.is_finished());
+            if need_sniffer {
+                if let Some(entry) = state.sniff_tasks.remove(space_id) {
+                    entry.task.abort();
+                    old_sniff = Some(entry.task);
+                }
+                want_sniff = Some(interface);
+            }
+            for room in state.rooms.values_mut() {
+                if room.space_id == space_id && room.local {
+                    let needs_advertiser =
+                        room.adv_task.as_ref().is_none_or(|task| task.is_finished());
+                    if needs_advertiser {
+                        room.adv_task = spawn_host_advertiser(
+                            shared,
+                            space_id.to_owned(),
+                            room.room_id.clone(),
+                        );
+                    }
+                }
+            }
+        } else if let Some(entry) = state.sniff_tasks.remove(space_id) {
+            entry.task.abort();
+            old_sniff = Some(entry.task);
+        }
+    }
+    if let Some(task) = old_sniff {
+        let _ = task.await;
+    }
+    if let Some(task) = old_udp {
+        let _ = task.await;
+    }
+    if let Some(interface) = want_sniff {
+        let still_desired = {
+            let state = shared.lock().await;
+            publish_allowed(&state, space_id)
+                && state
+                    .settings
+                    .get(space_id)
+                    .and_then(|item| item.interface_ipv4)
+                    .unwrap_or(Ipv4Addr::UNSPECIFIED)
+                    == interface
+        };
+        if still_desired {
+            let task = spawn_mc_sniffer(Arc::clone(shared), space_id.to_owned(), interface);
+            let mut state = shared.lock().await;
+            let still_desired = publish_allowed(&state, space_id)
+                && state
+                    .settings
+                    .get(space_id)
+                    .and_then(|item| item.interface_ipv4)
+                    .unwrap_or(Ipv4Addr::UNSPECIFIED)
+                    == interface;
+            if still_desired {
+                if let Some(old) = state.sniff_tasks.insert(
+                    space_id.to_owned(),
+                    SnifferEntry {
+                        interface_ipv4: interface,
+                        task,
+                    },
+                ) {
+                    old.task.abort();
+                }
+            } else {
+                task.abort();
+            }
+        }
+    }
+    if let Some(vip) = ensure_vip {
+        let _ = ensure_udp_listener(shared, space_id, vip).await;
+    }
 }
 
 impl LanGateway {
@@ -1204,6 +1464,14 @@ impl LanGateway {
                 .get("lan_discovery_enabled")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let conflicted = item
+                .get("conflicted")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let tun_effective = item
+                .get("tun_effective")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
             let mut allowed_peer_vips = Vec::new();
             if let Some(vips) = item.get("allowed_peer_vips").and_then(Value::as_array) {
                 for vip in vips {
@@ -1231,77 +1499,60 @@ impl LanGateway {
                 space_id,
                 local_vip,
                 lan_discovery_enabled,
+                conflicted,
+                tun_effective,
                 allowed_peer_vips,
                 host_devices,
             });
         }
         let mut state = self.state.lock().await;
-        let previous: HashSet<String> = state.spaces.keys().cloned().collect();
         let previous_snapshots = state.spaces.clone();
+        let previous_ids: HashSet<String> = previous_snapshots.keys().cloned().collect();
         state.spaces.clear();
         for snapshot in parsed {
             state.spaces.insert(snapshot.space_id.clone(), snapshot);
         }
-        let removed_spaces: Vec<String> = previous
-            .into_iter()
-            .filter(|sid| {
-                state
-                    .spaces
-                    .get(sid)
-                    .is_none_or(|snapshot| !snapshot.lan_discovery_enabled)
-            })
-            .collect();
-        for sid in removed_spaces {
-            if let Some(task) = state.udp_tasks.remove(&sid) {
-                task.abort();
-            }
-            state.udp_sockets.remove(&sid);
-            if let Some(task) = state.sniff_tasks.remove(&sid) {
-                task.abort();
-            }
-            let keys: Vec<(String, String)> = state
-                .rooms
-                .keys()
-                .filter(|key| key.0 == sid)
-                .cloned()
-                .collect();
-            for key in keys {
-                let _ = remove_room(&mut state, &key, true);
-            }
-        }
+        let current_ids: HashSet<String> = state.spaces.keys().cloned().collect();
+        let mut all_space_ids: Vec<String> = previous_ids.union(&current_ids).cloned().collect();
+        all_space_ids.sort();
         let mut changed_spaces: HashSet<String> = HashSet::new();
-        let mut vip_rotated: Vec<(String, Option<Ipv4Addr>)> = Vec::new();
-        for (sid, snapshot) in &state.spaces {
-            let changed = match previous_snapshots.get(sid) {
-                Some(previous) => previous.allowed_peer_vips != snapshot.allowed_peer_vips,
-                None => true,
+        let mut aborted_tasks: Vec<JoinHandle<()>> = Vec::new();
+        for sid in &all_space_ids {
+            let previous = previous_snapshots.get(sid);
+            let current = state.spaces.get(sid);
+            let removed = current.is_none();
+            let vip_changed =
+                previous.and_then(|item| item.local_vip) != current.and_then(|item| item.local_vip);
+            let peers_changed = match (previous, current) {
+                (Some(before), Some(after)) => {
+                    before.allowed_peer_vips != after.allowed_peer_vips
+                        || before.host_devices != after.host_devices
+                }
+                _ => false,
             };
-            if changed {
+            if peers_changed {
                 changed_spaces.insert(sid.clone());
             }
-            let prev_vip = previous_snapshots.get(sid).and_then(|p| p.local_vip);
-            if prev_vip != snapshot.local_vip {
-                vip_rotated.push((sid.clone(), snapshot.local_vip));
-            }
-        }
-        let mut rebind_vips: Vec<(String, Ipv4Addr)> = Vec::new();
-        for (sid, new_vip) in vip_rotated {
-            if let Some(task) = state.udp_tasks.remove(&sid) {
-                task.abort();
-            }
-            state.udp_sockets.remove(&sid);
-            let keys: Vec<(String, String)> = state
-                .rooms
-                .keys()
-                .filter(|key| key.0 == sid)
-                .cloned()
-                .collect();
-            for key in keys {
-                let _ = remove_room(&mut state, &key, false);
-            }
-            if effective_space(&state, &sid) {
-                if let Some(vip) = new_vip {
-                    rebind_vips.push((sid, vip));
+            if removed || vip_changed {
+                let keys: Vec<(String, String)> = state
+                    .rooms
+                    .keys()
+                    .filter(|key| key.0 == *sid)
+                    .cloned()
+                    .collect();
+                for key in keys {
+                    let _ = remove_room(&mut state, &key);
+                }
+                if let Some(task) = state.udp_tasks.remove(sid) {
+                    task.abort();
+                    aborted_tasks.push(task);
+                }
+                state.udp_sockets.remove(sid);
+                if removed {
+                    if let Some(entry) = state.sniff_tasks.remove(sid) {
+                        entry.task.abort();
+                        aborted_tasks.push(entry.task);
+                    }
                 }
             }
         }
@@ -1310,23 +1561,18 @@ impl LanGateway {
                 let _ = room.conn_kick.send(());
             }
         }
-        // Reconcile existing local rooms against removed peers (immediate disconnect).
-        let snapshot_map = state.spaces.clone();
-        for room in state.rooms.values_mut() {
-            if room.local {
-                if let Some(snapshot) = snapshot_map.get(&room.space_id) {
-                    room.state = if snapshot.lan_discovery_enabled {
-                        "advertising".to_owned()
-                    } else {
-                        "restricted".to_owned()
-                    };
-                }
+        if let Some(active) = state.active_publish_space.clone() {
+            if !publish_allowed(&state, &active) {
+                state.active_publish_space = None;
             }
         }
         let space_count = state.spaces.len();
         drop(state);
-        for (sid, vip) in rebind_vips {
-            let _ = ensure_udp_listener(&self.state, &sid, vip).await;
+        for task in aborted_tasks {
+            let _ = task.await;
+        }
+        for sid in all_space_ids {
+            reconcile_space(&self.state, &sid).await;
         }
         Ok(json!({
             "success": true,
@@ -1407,6 +1653,7 @@ impl LanGateway {
         if !interfaces.is_empty() {
             state.interfaces = interfaces.clone();
         }
+        let previous_settings = state.settings.get(&space_id).cloned();
         if publish_host {
             if let Some(current) = state.active_publish_space.as_deref() {
                 if current != space_id.as_str() {
@@ -1416,9 +1663,6 @@ impl LanGateway {
                     ));
                 }
             }
-            state.active_publish_space = Some(space_id.clone());
-        } else if state.active_publish_space.as_deref() == Some(space_id.as_str()) {
-            state.active_publish_space = None;
         }
         let interface_prefix_len = lookup_interface_prefix_len(&state.interfaces, interface_ipv4);
         let settings = LocalSettings {
@@ -1431,63 +1675,31 @@ impl LanGateway {
             lan_share_to_subnet,
             host_device,
         };
+        let binding_changed = previous_settings.as_ref().is_some_and(|old| {
+            old.announce_scope != settings.announce_scope
+                || old.interface_ipv4 != settings.interface_ipv4
+                || old.lan_share_to_subnet != settings.lan_share_to_subnet
+                || old.interface_prefix_len != settings.interface_prefix_len
+        });
         state.settings.insert(space_id.clone(), settings.clone());
-        let snapshot = state.spaces.get(&space_id).cloned();
-        let effective = effective_space(&state, &space_id);
-        let mut bind_vip_after: Option<Ipv4Addr> = None;
-        if effective {
-            if let Some(local_vip) = snapshot.as_ref().and_then(|snap| snap.local_vip) {
-                if !state.udp_sockets.contains_key(&space_id) {
-                    bind_vip_after = Some(local_vip);
-                }
-                if publish_host && !state.sniff_tasks.contains_key(&space_id) {
-                    let sniff_iface = interface_ipv4.unwrap_or(Ipv4Addr::UNSPECIFIED);
-                    let task =
-                        spawn_mc_sniffer(Arc::clone(&self.state), space_id.clone(), sniff_iface);
-                    state.sniff_tasks.insert(space_id.clone(), task);
-                } else if !publish_host {
-                    if let Some(task) = state.sniff_tasks.remove(&space_id) {
-                        task.abort();
-                    }
-                }
-                // Publish local rooms if publishing is active.
-                let keys: Vec<(String, String)> = state
-                    .rooms
-                    .iter()
-                    .filter(|(_, room)| room.local && room.space_id == space_id)
-                    .map(|(key, _)| key.clone())
-                    .collect();
-                for key in keys {
-                    if let Some(room) = state.rooms.get_mut(&key) {
-                        if room.adv_task.is_none() {
-                            room.adv_task = spawn_host_advertiser(
-                                &self.state,
-                                space_id.clone(),
-                                room.room_id.clone(),
-                            );
-                        }
-                    }
-                }
-            }
-        } else {
-            if let Some(task) = state.udp_tasks.remove(&space_id) {
-                task.abort();
-            }
-            state.udp_sockets.remove(&space_id);
-            if let Some(task) = state.sniff_tasks.remove(&space_id) {
-                task.abort();
-            }
-            // Stop advertising and close local proxies when policy/opt-in is off.
+        if publish_host {
+            state.active_publish_space = Some(space_id.clone());
+        } else if state.active_publish_space.as_deref() == Some(space_id.as_str()) {
+            state.active_publish_space = None;
+        }
+        if binding_changed {
             let keys: Vec<(String, String)> = state
                 .rooms
-                .iter()
-                .filter(|(_, room)| room.space_id == space_id)
-                .map(|(key, _)| key.clone())
+                .keys()
+                .filter(|key| key.0 == space_id)
+                .cloned()
                 .collect();
             for key in keys {
-                let _ = remove_room(&mut state, &key, false);
+                let _ = remove_room(&mut state, &key);
             }
         }
+        let snapshot = state.spaces.get(&space_id).cloned();
+        let effective = effective_space(&state, &space_id);
         let state_text = if effective {
             "active"
         } else if snapshot.is_some() {
@@ -1496,9 +1708,7 @@ impl LanGateway {
             "inactive"
         };
         drop(state);
-        if let Some(local_vip) = bind_vip_after {
-            let _ = ensure_udp_listener(&self.state, &space_id, local_vip).await;
-        }
+        reconcile_space(&self.state, &space_id).await;
         Ok(json!({
             "success": true,
             "local": settings_to_json(&settings),
@@ -1534,15 +1744,18 @@ impl LanGateway {
             }
         }
         validate_game_port(game_port, &extra_reserved)?;
-        let motd = body
+        let raw_motd = body
             .get("motd")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|value| !value.is_empty())
-            .unwrap_or("Cubby LAN Room")
-            .chars()
-            .take(64)
-            .collect::<String>();
+            .unwrap_or("Cubby LAN Room");
+        let clean_motd = sanitize_motd(raw_motd);
+        let motd = if clean_motd.is_empty() {
+            "Cubby LAN Room".to_owned()
+        } else {
+            clean_motd
+        };
         let local_address = body
             .get("local_address")
             .and_then(Value::as_str)
@@ -1556,6 +1769,108 @@ impl LanGateway {
             .filter(|value| !value.is_empty())
             .unwrap_or("local")
             .to_owned();
+        let (initial_vip, target_ip) = {
+            let state = self.state.lock().await;
+            let Some(snapshot) = state.spaces.get(&space_id).cloned() else {
+                return Err(code_error(
+                    "tun_unavailable",
+                    "space is not active on cubby0",
+                ));
+            };
+            if snapshot.conflicted {
+                return Err(code_error("space_conflicted", "space roster is conflicted"));
+            }
+            if !snapshot.lan_discovery_enabled {
+                return Err(code_error(
+                    "lan_disabled",
+                    "space LAN discovery is disabled in the effective roster",
+                ));
+            }
+            if !snapshot.tun_effective {
+                return Err(code_error(
+                    "tun_unavailable",
+                    "space virtual LAN is not effective",
+                ));
+            }
+            let Some(local_vip) = snapshot.local_vip else {
+                return Err(code_error(
+                    "tun_unavailable",
+                    "space has no local virtual IP",
+                ));
+            };
+            if !state
+                .settings
+                .get(&space_id)
+                .is_some_and(|settings| settings.publish_host)
+                || !publish_allowed(&state, &space_id)
+            {
+                return Err(code_error(
+                    "lan_disabled",
+                    "local LAN publishing is not enabled for this space",
+                ));
+            }
+            if state
+                .active_publish_space
+                .as_deref()
+                .is_some_and(|sid| sid != space_id.as_str())
+            {
+                return Err(code_error(
+                    "publish_space_conflict",
+                    "another space is already publishing a local LAN room",
+                ));
+            }
+            let target_ip: Ipv4Addr = if let Some(raw_addr) = local_address.as_deref() {
+                let parsed = raw_addr.parse::<Ipv4Addr>().map_err(|_| {
+                    bad_request("local_address must be a local IPv4 address without port")
+                })?;
+                if !parsed.is_loopback() {
+                    let allowed_local = state
+                        .interfaces
+                        .iter()
+                        .any(|entry| entry.get("ipv4").and_then(Value::as_str) == Some(raw_addr));
+                    if !allowed_local {
+                        return Err(bad_request(
+                            "local_address must be loopback or a known local interface IPv4",
+                        ));
+                    }
+                }
+                parsed
+            } else {
+                Ipv4Addr::LOCALHOST
+            };
+            (local_vip, target_ip)
+        };
+        let probe_target = format!("{target_ip}:{game_port}");
+        if tokio::time::timeout(
+            Duration::from_millis(800),
+            TcpStream::connect(&probe_target),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .is_none()
+        {
+            return Err(code_error(
+                "host_forward_failed",
+                format!("无法连接本机游戏端点 {probe_target}"),
+            ));
+        }
+        let listener = bind_vip_tcp(initial_vip).await.map_err(|error| {
+            code_error(
+                "host_forward_failed",
+                format!("绑定 {initial_vip}:0 失败: {error}"),
+            )
+        })?;
+        let forward_port = listener
+            .local_addr()
+            .map_err(|error| {
+                code_error("host_forward_failed", format!("读取转发端口失败: {error}"))
+            })?
+            .port();
+        let room_random = random_bytes::<8>().map_err(|error| {
+            code_error("host_forward_failed", format!("生成 room_id 失败: {error}"))
+        })?;
+        let room_id = hex_encode(&room_random);
         let mut state = self.state.lock().await;
         let Some(snapshot) = state.spaces.get(&space_id).cloned() else {
             return Err(code_error(
@@ -1563,29 +1878,25 @@ impl LanGateway {
                 "space is not active on cubby0",
             ));
         };
+        if snapshot.conflicted {
+            return Err(code_error("space_conflicted", "space roster is conflicted"));
+        }
         if !snapshot.lan_discovery_enabled {
             return Err(code_error(
                 "lan_disabled",
                 "space LAN discovery is disabled in the effective roster",
             ));
         }
-        let Some(local_vip) = snapshot.local_vip else {
+        if !snapshot.tun_effective || snapshot.local_vip != Some(initial_vip) {
             return Err(code_error(
                 "tun_unavailable",
-                "space has no local virtual IP",
+                "space virtual LAN is not effective",
             ));
-        };
-        let settings = state.settings.get(&space_id).cloned();
-        if !settings.as_ref().is_some_and(|s| s.publish_host) {
+        }
+        if !publish_allowed(&state, &space_id) {
             return Err(code_error(
                 "lan_disabled",
                 "local LAN publishing is not enabled for this space",
-            ));
-        }
-        if !effective_space(&state, &space_id) {
-            return Err(code_error(
-                "lan_disabled",
-                "local LAN discovery is not effective for this space",
             ));
         }
         if state
@@ -1598,7 +1909,6 @@ impl LanGateway {
                 "another space is already publishing a local LAN room",
             ));
         }
-        state.active_publish_space = Some(space_id.clone());
         let local_room_count = state
             .rooms
             .values()
@@ -1621,56 +1931,6 @@ impl LanGateway {
         if state.rooms.len() >= MAX_ROOMS_GLOBAL {
             return Err(code_error("room_limit", "global room limit reached"));
         }
-        let target_ip: Ipv4Addr = if let Some(raw_addr) = local_address.as_deref() {
-            let parsed = raw_addr.parse::<Ipv4Addr>().map_err(|_| {
-                bad_request("local_address must be a local IPv4 address without port")
-            })?;
-            if !parsed.is_loopback() {
-                let allowed_local = state
-                    .interfaces
-                    .iter()
-                    .any(|entry| entry.get("ipv4").and_then(Value::as_str) == Some(raw_addr));
-                if !allowed_local {
-                    return Err(bad_request(
-                        "local_address must be loopback or a known local interface IPv4",
-                    ));
-                }
-            }
-            parsed
-        } else {
-            Ipv4Addr::LOCALHOST
-        };
-        let probe_target = format!("{target_ip}:{game_port}");
-        if tokio::time::timeout(
-            Duration::from_millis(800),
-            TcpStream::connect(&probe_target),
-        )
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .is_none()
-        {
-            return Err(code_error(
-                "host_forward_failed",
-                format!("无法连接本机游戏端点 {probe_target}"),
-            ));
-        }
-        let listener = bind_vip_tcp(local_vip).await.map_err(|error| {
-            code_error(
-                "host_forward_failed",
-                format!("绑定 {local_vip}:0 失败: {error}"),
-            )
-        })?;
-        let forward_port = listener
-            .local_addr()
-            .map_err(|error| {
-                code_error("host_forward_failed", format!("读取转发端口失败: {error}"))
-            })?
-            .port();
-        let room_random = random_bytes::<8>().map_err(|error| {
-            code_error("host_forward_failed", format!("生成 room_id 失败: {error}"))
-        })?;
-        let room_id = hex_encode(&room_random);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let conn_kick = broadcast::channel(4).0;
         let accept_conn_kick = conn_kick.clone();
@@ -1751,7 +2011,7 @@ impl LanGateway {
             state: "advertising".to_owned(),
             local: true,
             local_address: Some(probe_target),
-            host_vip: Some(local_vip),
+            host_vip: Some(initial_vip),
             seq: 0,
             accept_shutdown: Some(shutdown_tx),
             accept_task: Some(accept_task),
@@ -1760,35 +2020,17 @@ impl LanGateway {
             conn_kick,
         };
         let key = (space_id.clone(), room_id.clone());
-        let eff_settings = settings.unwrap();
-        attach_local_proxy(&self.state, &mut state, &mut room, now_ms())
-            .await
-            .map_err(|error| code_error("host_forward_failed", error))?;
-        // Set up synthetic announcement task for the local proxy.
-        if let Some(proxy) = room.proxies.last_mut() {
-            let scope = eff_settings.announce_scope.clone();
-            let interface_ip = eff_settings.interface_ipv4.unwrap_or(Ipv4Addr::LOCALHOST);
-            let proxy_port = proxy.port;
-            let tag = proxy.synthetic_tag.clone();
-            let shutdown_rx = proxy
-                .shutdown
-                .as_ref()
-                .map(|tx| tx.subscribe())
-                .unwrap_or_else(|| watch::channel(false).1);
-            proxy.adv_task = Some(spawn_synthetic_announcer(
-                &self.state,
-                scope,
-                interface_ip,
-                motd.clone(),
-                proxy_port,
-                tag,
-                shutdown_rx,
-            ));
+        if let Err(error) = attach_local_proxy(&self.state, &mut state, &mut room, now_ms()).await {
+            room.stop_tasks();
+            return Err(code_error("host_forward_failed", error));
         }
         let adv_task = spawn_host_advertiser(&self.state, space_id.clone(), room_id.clone());
         room.adv_task = adv_task;
         let room_json = room_to_json(&room);
         state.rooms.insert(key, room);
+        state.active_publish_space = Some(space_id.clone());
+        drop(state);
+        reconcile_space(&self.state, &space_id).await;
         Ok(json!({
             "success": true,
             "room": room_json,
@@ -1826,16 +2068,7 @@ impl LanGateway {
             return Ok(json!({ "success": true, "withdrawn": false }));
         }
         let existing_udp = state.udp_sockets.get(&space_id).cloned();
-        let _ = remove_room(&mut state, &key, true);
-        if state.active_publish_space.as_deref() == Some(space_id.as_str()) {
-            let still_publishing = state
-                .rooms
-                .values()
-                .any(|room| room.local && room.space_id == space_id);
-            if !still_publishing {
-                state.active_publish_space = None;
-            }
-        }
+        let _ = remove_room(&mut state, &key);
         if let Some((true, host_device, forward_port, motd, Some(vip), seq)) = removed {
             // Best-effort immediate revocation datagram reusing the space UDP socket when available.
             let peers: Vec<Ipv4Addr> = state
@@ -1944,5 +2177,134 @@ impl LanGateway {
             },
             "last_error": state.last_error,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot(space_id: &str) -> SpaceSnapshot {
+        SpaceSnapshot {
+            space_id: space_id.to_owned(),
+            local_vip: Some(Ipv4Addr::new(100, 64, 1, 2)),
+            lan_discovery_enabled: true,
+            conflicted: false,
+            tun_effective: true,
+            allowed_peer_vips: vec![Ipv4Addr::new(100, 64, 1, 3)],
+            host_devices: HashMap::from([("peer-device".to_owned(), Ipv4Addr::new(100, 64, 1, 3))]),
+        }
+    }
+
+    fn settings(space_id: &str, receive_enabled: bool, publish_host: bool) -> LocalSettings {
+        LocalSettings {
+            space_id: space_id.to_owned(),
+            receive_enabled,
+            publish_host,
+            interface_ipv4: Some(Ipv4Addr::new(192, 168, 1, 20)),
+            interface_prefix_len: 24,
+            announce_scope: "loopback".to_owned(),
+            lan_share_to_subnet: false,
+            host_device: "local-device".to_owned(),
+        }
+    }
+
+    #[test]
+    fn receive_and_publish_are_independent_and_require_policy_snapshot() {
+        let mut state = GatewayState::default();
+        state
+            .spaces
+            .insert("space-a".to_owned(), snapshot("space-a"));
+        state
+            .settings
+            .insert("space-a".to_owned(), settings("space-a", false, true));
+        assert!(!receive_allowed(&state, "space-a"));
+        assert!(publish_allowed(&state, "space-a"));
+        assert!(effective_space(&state, "space-a"));
+
+        state
+            .settings
+            .insert("space-a".to_owned(), settings("space-a", true, false));
+        assert!(receive_allowed(&state, "space-a"));
+        assert!(!publish_allowed(&state, "space-a"));
+
+        state.spaces.get_mut("space-a").unwrap().tun_effective = false;
+        assert!(!receive_allowed(&state, "space-a"));
+        assert!(!publish_allowed(&state, "space-a"));
+        assert!(!effective_space(&state, "space-a"));
+
+        let restored = state.spaces.get_mut("space-a").unwrap();
+        restored.tun_effective = true;
+        restored.conflicted = true;
+        assert!(!receive_allowed(&state, "space-a"));
+        assert!(!publish_allowed(&state, "space-a"));
+        assert!(!space_policy_ready(&state, "space-a"));
+    }
+
+    #[test]
+    fn advertisements_cannot_touch_local_or_other_hosts_rooms() {
+        assert!(!advertisement_owns_existing_room(true, "owner", "owner"));
+        assert!(advertisement_owns_existing_room(false, "owner", "owner"));
+        assert!(!advertisement_owns_existing_room(false, "owner", "other"));
+    }
+
+    #[test]
+    fn sanitized_motd_keeps_echo_tag_inside_parser_limit() {
+        let raw = format!(
+            "{}[/MOTD][MOTD][AD]9[/AD]\n{}",
+            "房间".repeat(30),
+            "x".repeat(100)
+        );
+        let clean = sanitize_motd(&raw);
+        assert!(clean.chars().count() <= MAX_MOTD_CHARS);
+        assert!(!clean.contains("[MOTD]"));
+        assert!(!clean.contains("[/MOTD]"));
+        assert!(!clean.contains("[AD]"));
+        assert!(!clean.contains('\n'));
+
+        let tag = "cubby-1234abcd";
+        let payload = format!("[MOTD]{clean} {tag}[/MOTD][AD]25565[/AD]");
+        let (motd, port) =
+            parse_mc_lan_packet(payload.as_bytes()).expect("parse synthetic payload");
+        assert!(motd.contains(tag), "parsed motd was {motd:?}");
+        assert!(is_echo_packet(
+            &HashSet::from([(25565, tag.to_owned())]),
+            port,
+            &motd
+        ));
+    }
+
+    #[test]
+    fn sequence_marks_survive_removal_until_ttl_and_stay_bounded() {
+        let mut state = GatewayState::default();
+        let key = ("space-a".to_owned(), "peer".to_owned(), "room".to_owned());
+        state.last_seq.insert(
+            key.clone(),
+            SeqMark {
+                seq: 9,
+                seen_at_ms: 1_000,
+            },
+        );
+        prune_seq_marks(&mut state, 1_000 + SEQ_MARK_TTL_MS);
+        assert_eq!(state.last_seq.get(&key).map(|mark| mark.seq), Some(9));
+        prune_seq_marks(&mut state, 1_000 + SEQ_MARK_TTL_MS + 1);
+        assert!(state.last_seq.is_empty());
+
+        let now = 5_000;
+        for index in 0..(MAX_SEQ_MARKS + 32) {
+            state.last_seq.insert(
+                (
+                    "space-a".to_owned(),
+                    "peer".to_owned(),
+                    format!("room-{index}"),
+                ),
+                SeqMark {
+                    seq: 1,
+                    seen_at_ms: now + index as u64,
+                },
+            );
+        }
+        prune_seq_marks(&mut state, now + MAX_SEQ_MARKS as u64 + 32);
+        assert!(state.last_seq.len() <= MAX_SEQ_MARKS);
     }
 }
