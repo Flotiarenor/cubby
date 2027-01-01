@@ -51,6 +51,7 @@ struct LocalSettings {
     receive_enabled: bool,
     publish_host: bool,
     interface_ipv4: Option<Ipv4Addr>,
+    interface_prefix_len: u8,
     announce_scope: String,
     lan_share_to_subnet: bool,
     host_device: String,
@@ -164,13 +165,14 @@ struct GatewayState {
     spaces: HashMap<String, SpaceSnapshot>,
     settings: HashMap<String, LocalSettings>,
     rooms: HashMap<(String, String), RoomRecord>,
-    last_seq: HashMap<(String, String), u64>,
+    last_seq: HashMap<(String, String, String), u64>,
     echo_entries: HashSet<(u16, String)>,
-    receive_buckets: HashMap<String, PacketBucket>,
+    receive_buckets: HashMap<Ipv4Addr, PacketBucket>,
     active_publish_space: Option<String>,
     interfaces: Vec<Value>,
     last_error: Option<String>,
     counters: GatewayCounters,
+    udp_sockets: HashMap<String, Arc<UdpSocket>>,
     udp_tasks: HashMap<String, JoinHandle<()>>,
     sniff_tasks: HashMap<String, JoinHandle<()>>,
 }
@@ -364,7 +366,9 @@ fn remove_room(
     let mut room = state.rooms.remove(key)?;
     room.stop_tasks();
     stop_all_proxies(&mut state.echo_entries, &mut state.counters, &mut room);
-    state.last_seq.remove(key);
+    state
+        .last_seq
+        .retain(|(sid, _dev, rid), _| !(sid == &key.0 && rid == &key.1));
     if drop_udp_listener_if_idle {
         let still_remote = state
             .rooms
@@ -374,6 +378,7 @@ fn remove_room(
             if let Some(task) = state.udp_tasks.remove(&key.0) {
                 task.abort();
             }
+            state.udp_sockets.remove(&key.0);
         }
     }
     Some(room)
@@ -389,16 +394,10 @@ fn prune_expired(state: &mut GatewayState, now: u64) {
     for key in expired {
         let _ = remove_room(state, &key, false);
     }
-    // Keep the last-expiry timestamp map clean for expired remote rooms.
-    let stale_seq: Vec<(String, String)> = state
+    // Keep last_seq entries aligned with active rooms using matching (space_id, room_id).
+    state
         .last_seq
-        .keys()
-        .filter(|key| !state.rooms.contains_key(*key))
-        .cloned()
-        .collect();
-    for key in stale_seq {
-        state.last_seq.remove(&key);
-    }
+        .retain(|(sid, _dev, rid), _| state.rooms.contains_key(&(sid.clone(), rid.clone())));
 }
 
 fn evict_for_quota(state: &mut GatewayState, space_id: &str, incoming_global: bool) {
@@ -462,6 +461,53 @@ fn effective_space(state: &GatewayState, space_id: &str) -> bool {
         && snapshot.local_vip.is_some()
 }
 
+fn ipv4_in_same_subnet(a: Ipv4Addr, b: Ipv4Addr, prefix_len: u8) -> bool {
+    let mask = if prefix_len == 0 {
+        0u32
+    } else if prefix_len >= 32 {
+        u32::MAX
+    } else {
+        !0u32 << (32 - prefix_len)
+    };
+    (u32::from(a) & mask) == (u32::from(b) & mask)
+}
+
+fn lookup_interface_prefix_len(interfaces: &[Value], ip: Option<Ipv4Addr>) -> u8 {
+    let Some(target) = ip else {
+        return 24;
+    };
+    let target_str = target.to_string();
+    for entry in interfaces {
+        if entry.get("ipv4").and_then(Value::as_str) == Some(target_str.as_str()) {
+            if let Some(len) = entry.get("prefix_len").and_then(Value::as_u64) {
+                return len.min(32) as u8;
+            }
+        }
+    }
+    24
+}
+
+fn parse_mc_lan_packet(data: &[u8]) -> Option<(String, u16)> {
+    let text = std::str::from_utf8(data).ok()?;
+    let motd_start = text.find("[MOTD]")? + 6;
+    let motd_end = text[motd_start..].find("[/MOTD]")? + motd_start;
+    let ad_start = text.find("[AD]")? + 4;
+    let ad_end = text[ad_start..].find("[/AD]")? + ad_start;
+    let port: u16 = text[ad_start..ad_end].trim().parse().ok()?;
+    let motd = text[motd_start..motd_end]
+        .trim()
+        .chars()
+        .take(64)
+        .collect::<String>();
+    Some((motd, port))
+}
+
+fn is_echo_packet(echo_entries: &HashSet<(u16, String)>, port: u16, motd: &str) -> bool {
+    echo_entries
+        .iter()
+        .any(|(p, tag)| *p == port && !tag.is_empty() && motd.contains(tag.as_str()))
+}
+
 fn interface_matches_subnet(settings: &LocalSettings, peer_ip: IpAddr) -> bool {
     let IpAddr::V4(peer) = peer_ip else {
         return false;
@@ -479,7 +525,7 @@ fn interface_matches_subnet(settings: &LocalSettings, peer_ip: IpAddr) -> bool {
         return true;
     }
     if settings.lan_share_to_subnet {
-        return interface.octets()[..3] == peer.octets()[..3];
+        return ipv4_in_same_subnet(interface, peer, settings.interface_prefix_len);
     }
     false
 }
@@ -494,19 +540,47 @@ fn host_forward_peer_allowed(state: &GatewayState, space_id: &str, peer_ip: IpAd
     snapshot.allowed_peer_vips.contains(&ip)
 }
 
-async fn start_udp_listener(
-    shared: Arc<Mutex<GatewayState>>,
-    space_id: String,
+async fn ensure_udp_listener(
+    shared: &Arc<Mutex<GatewayState>>,
+    space_id: &str,
     local_vip: Ipv4Addr,
-) {
+) -> Option<Arc<UdpSocket>> {
+    {
+        let state = shared.lock().await;
+        if let Some(existing) = state.udp_sockets.get(space_id) {
+            return Some(Arc::clone(existing));
+        }
+    }
     let socket = match bind_vip_udp(local_vip, LAN_UDP_PORT).await {
-        Ok(socket) => socket,
+        Ok(socket) => Arc::new(socket),
         Err(error) => {
             let mut state = shared.lock().await;
             state.last_error = Some(format!("bind {local_vip}:{LAN_UDP_PORT} failed: {error}"));
-            return;
+            return None;
         }
     };
+    let mut state = shared.lock().await;
+    if let Some(existing) = state.udp_sockets.get(space_id) {
+        return Some(Arc::clone(existing));
+    }
+    state
+        .udp_sockets
+        .insert(space_id.to_owned(), Arc::clone(&socket));
+    let shared_clone = Arc::clone(shared);
+    let sid = space_id.to_owned();
+    let recv_sock = Arc::clone(&socket);
+    let task = tokio::spawn(async move {
+        start_udp_listener(shared_clone, sid, recv_sock).await;
+    });
+    state.udp_tasks.insert(space_id.to_owned(), task);
+    Some(socket)
+}
+
+async fn start_udp_listener(
+    shared: Arc<Mutex<GatewayState>>,
+    space_id: String,
+    socket: Arc<UdpSocket>,
+) {
     let mut buffer = vec![0u8; 2048];
     loop {
         let Ok((len, src)) = socket.recv_from(&mut buffer).await else {
@@ -565,8 +639,8 @@ async fn handle_adv_packet(
     if !effective_space(&state, expected_space_id) {
         return;
     }
-    let source_ok = if let Some(vip) = snapshot.host_devices.get(&adv.host_device) {
-        *vip == src_ip
+    let source_ok = if !snapshot.host_devices.is_empty() {
+        snapshot.host_devices.get(&adv.host_device) == Some(&src_ip)
     } else {
         snapshot.allowed_peer_vips.contains(&src_ip)
     };
@@ -590,7 +664,7 @@ async fn handle_adv_packet(
     }
     let bucket = state
         .receive_buckets
-        .entry(adv.host_device.clone())
+        .entry(src_ip)
         .or_insert_with(|| PacketBucket::new(4.0, 4.0, now));
     if !bucket.allow(now) {
         state.counters.rate_dropped += 1;
@@ -598,7 +672,11 @@ async fn handle_adv_packet(
     }
     prune_expired(&mut state, now);
     let key = (expected_space_id.to_owned(), adv.room_id.clone());
-    let seq_key = (adv.host_device.clone(), adv.room_id.clone());
+    let seq_key = (
+        expected_space_id.to_owned(),
+        adv.host_device.clone(),
+        adv.room_id.clone(),
+    );
     if let Some(last) = state.last_seq.get(&seq_key) {
         if adv.seq <= *last {
             state.counters.duplicate_seq += 1;
@@ -805,6 +883,204 @@ fn spawn_synthetic_announcer(
     })
 }
 
+fn spawn_mc_sniffer(
+    shared: Arc<Mutex<GatewayState>>,
+    space_id: String,
+    interface_ip: Ipv4Addr,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let socket = match UdpSocket::bind(SocketAddr::from((
+            Ipv4Addr::UNSPECIFIED,
+            MINECRAFT_MULTICAST_PORT,
+        )))
+        .await
+        {
+            Ok(sock) => sock,
+            Err(error) => {
+                let mut state = shared.lock().await;
+                state.last_error = Some(format!(
+                    "multicast sniffer bind 0.0.0.0:{MINECRAFT_MULTICAST_PORT} failed: {error}"
+                ));
+                return;
+            }
+        };
+        if let Err(error) = socket.join_multicast_v4(MINECRAFT_MULTICAST, interface_ip) {
+            let mut state = shared.lock().await;
+            state.last_error = Some(format!(
+                "join multicast {MINECRAFT_MULTICAST} on {interface_ip} failed: {error}"
+            ));
+            return;
+        }
+        let mut buffer = vec![0u8; 1024];
+        loop {
+            let Ok((len, _src)) = socket.recv_from(&mut buffer).await else {
+                break;
+            };
+            let Some((motd, game_port)) = parse_mc_lan_packet(&buffer[..len]) else {
+                continue;
+            };
+            let mut state = shared.lock().await;
+            if is_echo_packet(&state.echo_entries, game_port, &motd) {
+                state.counters.echo_dropped += 1;
+                continue;
+            }
+            if validate_game_port(game_port, &[]).is_err() {
+                continue;
+            }
+            if !effective_space(&state, &space_id) {
+                continue;
+            }
+            let Some(settings) = state.settings.get(&space_id).cloned() else {
+                continue;
+            };
+            if !settings.publish_host {
+                continue;
+            }
+            let Some(local_vip) = state.spaces.get(&space_id).and_then(|s| s.local_vip) else {
+                continue;
+            };
+            // Refresh existing auto-sniffed local room on this port if already present.
+            if let Some(existing) = state.rooms.values_mut().find(|r| {
+                r.local && r.space_id == space_id && r.source == "auto" && r.game_port == game_port
+            }) {
+                existing.motd = if motd.is_empty() {
+                    existing.motd.clone()
+                } else {
+                    motd
+                };
+                existing.expires_at_ms = now_ms() + ADV_TTL_MS;
+                continue;
+            }
+            let local_room_count = state
+                .rooms
+                .values()
+                .filter(|r| r.local && r.space_id == space_id)
+                .count();
+            if local_room_count >= MAX_LOCAL_ROOMS_PER_SPACE
+                || state.rooms.len() >= MAX_ROOMS_GLOBAL
+            {
+                continue;
+            }
+            drop(state);
+            let probe_target = format!("127.0.0.1:{game_port}");
+            if tokio::time::timeout(
+                Duration::from_millis(500),
+                TcpStream::connect(&probe_target),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .is_none()
+            {
+                continue;
+            }
+            let Ok(listener) = bind_vip_tcp(local_vip).await else {
+                continue;
+            };
+            let Ok(local_addr) = listener.local_addr() else {
+                continue;
+            };
+            let forward_port = local_addr.port();
+            let Ok(room_random) = random_bytes::<8>() else {
+                continue;
+            };
+            let room_id = hex_encode(&room_random);
+            let (shutdown_tx, shutdown_rx) = watch::channel(false);
+            let conn_kick = broadcast::channel(4).0;
+            let accept_conn_kick = conn_kick.clone();
+            let shared_accept = Arc::clone(&shared);
+            let space_for_task = space_id.clone();
+            let target_for_task = probe_target.clone();
+            let accept_task = tokio::spawn(async move {
+                let mut shutdown = shutdown_rx;
+                let totals = Arc::new(Mutex::new(ConnCounts::default()));
+                loop {
+                    let accepted = tokio::select! {
+                        accepted = listener.accept() => accepted,
+                        changed = shutdown.changed() => {
+                            if changed.is_err() || *shutdown.borrow() {
+                                break;
+                            }
+                            continue;
+                        }
+                    };
+                    let Ok((mut inbound, peer)) = accepted else {
+                        break;
+                    };
+                    let allowed = {
+                        let state = shared_accept.lock().await;
+                        host_forward_peer_allowed(&state, &space_for_task, peer.ip())
+                    };
+                    if !allowed {
+                        let mut state = shared_accept.lock().await;
+                        state.counters.connections_rejected += 1;
+                        continue;
+                    }
+                    let permit = {
+                        let mut guard = totals.lock().await;
+                        let current = guard.per_peer.get(&peer.ip()).copied().unwrap_or(0);
+                        if current >= MAX_PEERS_PER_ROOM || guard.total >= MAX_CONNS_PER_ROOM {
+                            false
+                        } else {
+                            *guard.per_peer.entry(peer.ip()).or_insert(0) += 1;
+                            guard.total += 1;
+                            true
+                        }
+                    };
+                    if !permit {
+                        let mut state = shared_accept.lock().await;
+                        state.counters.connections_rejected += 1;
+                        continue;
+                    }
+                    let totals = Arc::clone(&totals);
+                    let target = target_for_task.clone();
+                    let mut kick_rx = accept_conn_kick.subscribe();
+                    let peer_ip = peer.ip();
+                    tokio::spawn(async move {
+                        if let Ok(mut upstream) = TcpStream::connect(&target).await {
+                            let _ = tokio::select! {
+                                result = copy_bidirectional(&mut inbound, &mut upstream) => result,
+                                _ = kick_rx.recv() => Ok((0, 0)),
+                            };
+                        }
+                        let mut guard = totals.lock().await;
+                        if let Some(entry) = guard.per_peer.get_mut(&peer_ip) {
+                            *entry = entry.saturating_sub(1);
+                        }
+                        guard.total = guard.total.saturating_sub(1);
+                    });
+                }
+            });
+            let mut state = shared.lock().await;
+            let room = RoomRecord {
+                space_id: space_id.clone(),
+                host_device: settings.host_device.clone(),
+                room_id: room_id.clone(),
+                source: "auto".to_owned(),
+                forward_port,
+                game_port,
+                motd: if motd.is_empty() {
+                    "Minecraft LAN".to_owned()
+                } else {
+                    motd
+                },
+                expires_at_ms: now_ms() + ADV_TTL_MS,
+                state: "advertising".to_owned(),
+                local: true,
+                local_address: Some(probe_target),
+                host_vip: Some(local_vip),
+                seq: 0,
+                accept_shutdown: Some(shutdown_tx),
+                accept_task: Some(accept_task),
+                adv_task: spawn_host_advertiser(&shared, space_id.clone(), room_id.clone()),
+                proxies: Vec::new(),
+                conn_kick,
+            };
+            state.rooms.insert((space_id.clone(), room_id), room);
+        }
+    })
+}
+
 fn spawn_host_advertiser(
     shared: &Arc<Mutex<GatewayState>>,
     space_id: String,
@@ -822,13 +1098,8 @@ fn spawn_host_advertiser(
         let Some(local_vip) = local_vip else {
             return;
         };
-        let socket = match bind_vip_udp(local_vip, LAN_UDP_PORT).await {
-            Ok(socket) => socket,
-            Err(error) => {
-                let mut state = shared_clone.lock().await;
-                state.last_error = Some(format!("bind {local_vip}:{LAN_UDP_PORT} failed: {error}"));
-                return;
-            }
+        let Some(socket) = ensure_udp_listener(&shared_clone, &space_id, local_vip).await else {
+            return;
         };
         loop {
             let packet = {
@@ -984,6 +1255,7 @@ impl LanGateway {
             if let Some(task) = state.udp_tasks.remove(&sid) {
                 task.abort();
             }
+            state.udp_sockets.remove(&sid);
             if let Some(task) = state.sniff_tasks.remove(&sid) {
                 task.abort();
             }
@@ -998,6 +1270,7 @@ impl LanGateway {
             }
         }
         let mut changed_spaces: HashSet<String> = HashSet::new();
+        let mut vip_rotated: Vec<(String, Option<Ipv4Addr>)> = Vec::new();
         for (sid, snapshot) in &state.spaces {
             let changed = match previous_snapshots.get(sid) {
                 Some(previous) => previous.allowed_peer_vips != snapshot.allowed_peer_vips,
@@ -1005,6 +1278,31 @@ impl LanGateway {
             };
             if changed {
                 changed_spaces.insert(sid.clone());
+            }
+            let prev_vip = previous_snapshots.get(sid).and_then(|p| p.local_vip);
+            if prev_vip != snapshot.local_vip {
+                vip_rotated.push((sid.clone(), snapshot.local_vip));
+            }
+        }
+        let mut rebind_vips: Vec<(String, Ipv4Addr)> = Vec::new();
+        for (sid, new_vip) in vip_rotated {
+            if let Some(task) = state.udp_tasks.remove(&sid) {
+                task.abort();
+            }
+            state.udp_sockets.remove(&sid);
+            let keys: Vec<(String, String)> = state
+                .rooms
+                .keys()
+                .filter(|key| key.0 == sid)
+                .cloned()
+                .collect();
+            for key in keys {
+                let _ = remove_room(&mut state, &key, false);
+            }
+            if effective_space(&state, &sid) {
+                if let Some(vip) = new_vip {
+                    rebind_vips.push((sid, vip));
+                }
             }
         }
         for room in state.rooms.values() {
@@ -1025,9 +1323,14 @@ impl LanGateway {
                 }
             }
         }
+        let space_count = state.spaces.len();
+        drop(state);
+        for (sid, vip) in rebind_vips {
+            let _ = ensure_udp_listener(&self.state, &sid, vip).await;
+        }
         Ok(json!({
             "success": true,
-            "spaces": state.spaces.len(),
+            "spaces": space_count,
         }))
     }
 
@@ -1117,11 +1420,13 @@ impl LanGateway {
         } else if state.active_publish_space.as_deref() == Some(space_id.as_str()) {
             state.active_publish_space = None;
         }
+        let interface_prefix_len = lookup_interface_prefix_len(&state.interfaces, interface_ipv4);
         let settings = LocalSettings {
             space_id: space_id.clone(),
             receive_enabled,
             publish_host,
             interface_ipv4,
+            interface_prefix_len,
             announce_scope: announce_scope.clone(),
             lan_share_to_subnet,
             host_device,
@@ -1129,15 +1434,21 @@ impl LanGateway {
         state.settings.insert(space_id.clone(), settings.clone());
         let snapshot = state.spaces.get(&space_id).cloned();
         let effective = effective_space(&state, &space_id);
+        let mut bind_vip_after: Option<Ipv4Addr> = None;
         if effective {
             if let Some(local_vip) = snapshot.as_ref().and_then(|snap| snap.local_vip) {
-                if !state.udp_tasks.contains_key(&space_id) {
-                    let shared = Arc::clone(&self.state);
-                    let sid = space_id.clone();
-                    let task = tokio::spawn(async move {
-                        start_udp_listener(shared, sid, local_vip).await;
-                    });
-                    state.udp_tasks.insert(space_id.clone(), task);
+                if !state.udp_sockets.contains_key(&space_id) {
+                    bind_vip_after = Some(local_vip);
+                }
+                if publish_host && !state.sniff_tasks.contains_key(&space_id) {
+                    let sniff_iface = interface_ipv4.unwrap_or(Ipv4Addr::UNSPECIFIED);
+                    let task =
+                        spawn_mc_sniffer(Arc::clone(&self.state), space_id.clone(), sniff_iface);
+                    state.sniff_tasks.insert(space_id.clone(), task);
+                } else if !publish_host {
+                    if let Some(task) = state.sniff_tasks.remove(&space_id) {
+                        task.abort();
+                    }
                 }
                 // Publish local rooms if publishing is active.
                 let keys: Vec<(String, String)> = state
@@ -1162,6 +1473,10 @@ impl LanGateway {
             if let Some(task) = state.udp_tasks.remove(&space_id) {
                 task.abort();
             }
+            state.udp_sockets.remove(&space_id);
+            if let Some(task) = state.sniff_tasks.remove(&space_id) {
+                task.abort();
+            }
             // Stop advertising and close local proxies when policy/opt-in is off.
             let keys: Vec<(String, String)> = state
                 .rooms
@@ -1180,6 +1495,10 @@ impl LanGateway {
         } else {
             "inactive"
         };
+        drop(state);
+        if let Some(local_vip) = bind_vip_after {
+            let _ = ensure_udp_listener(&self.state, &space_id, local_vip).await;
+        }
         Ok(json!({
             "success": true,
             "local": settings_to_json(&settings),
@@ -1302,9 +1621,26 @@ impl LanGateway {
         if state.rooms.len() >= MAX_ROOMS_GLOBAL {
             return Err(code_error("room_limit", "global room limit reached"));
         }
-        let probe_target = local_address
-            .clone()
-            .unwrap_or_else(|| format!("127.0.0.1:{game_port}"));
+        let target_ip: Ipv4Addr = if let Some(raw_addr) = local_address.as_deref() {
+            let parsed = raw_addr.parse::<Ipv4Addr>().map_err(|_| {
+                bad_request("local_address must be a local IPv4 address without port")
+            })?;
+            if !parsed.is_loopback() {
+                let allowed_local = state
+                    .interfaces
+                    .iter()
+                    .any(|entry| entry.get("ipv4").and_then(Value::as_str) == Some(raw_addr));
+                if !allowed_local {
+                    return Err(bad_request(
+                        "local_address must be loopback or a known local interface IPv4",
+                    ));
+                }
+            }
+            parsed
+        } else {
+            Ipv4Addr::LOCALHOST
+        };
+        let probe_target = format!("{target_ip}:{game_port}");
         if tokio::time::timeout(
             Duration::from_millis(800),
             TcpStream::connect(&probe_target),
@@ -1489,6 +1825,7 @@ impl LanGateway {
         if removed.is_none() {
             return Ok(json!({ "success": true, "withdrawn": false }));
         }
+        let existing_udp = state.udp_sockets.get(&space_id).cloned();
         let _ = remove_room(&mut state, &key, true);
         if state.active_publish_space.as_deref() == Some(space_id.as_str()) {
             let still_publishing = state
@@ -1500,7 +1837,7 @@ impl LanGateway {
             }
         }
         if let Some((true, host_device, forward_port, motd, Some(vip), seq)) = removed {
-            // Best-effort immediate revocation datagram on the space VIP.
+            // Best-effort immediate revocation datagram reusing the space UDP socket when available.
             let peers: Vec<Ipv4Addr> = state
                 .spaces
                 .get(&space_id)
@@ -1521,7 +1858,13 @@ impl LanGateway {
             };
             if let Ok(bytes) = serde_json::to_vec(&revoke) {
                 tokio::spawn(async move {
-                    if let Ok(socket) = bind_vip_udp(vip, LAN_UDP_PORT).await {
+                    if let Some(socket) = existing_udp {
+                        for peer in peers {
+                            let _ = socket
+                                .send_to(&bytes, SocketAddr::from((peer, LAN_UDP_PORT)))
+                                .await;
+                        }
+                    } else if let Ok(socket) = bind_vip_udp(vip, 0).await {
                         for peer in peers {
                             let _ = socket
                                 .send_to(&bytes, SocketAddr::from((peer, LAN_UDP_PORT)))

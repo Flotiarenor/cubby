@@ -74,6 +74,12 @@ def get_state() -> Dict[str, Any]:
     window = _first_window()
     if window is None:
         return {'success': False, 'error': NO_WINDOW_ERROR, 'desktop': False}
+    hwnd = _windows_hwnd(window)
+    if hwnd:
+        with _state_lock:
+            fs = hwnd in _saved_fullscreen_state
+            _last_fullscreen = fs
+        return {'success': True, 'fullscreen': fs, 'desktop': True}
     value = getattr(window, 'fullscreen', None)
     # 取不到属性（旧版 pywebview / 后端未实现）时退回本应用记录的值：
     # 报告"暂时读不到"比报告一个猜出来的状态更有用。
@@ -86,15 +92,245 @@ def get_state() -> Dict[str, Any]:
     return {'success': True, 'fullscreen': known, 'desktop': True, 'estimated': True}
 
 
+if sys.platform == 'win32':
+    from ctypes import wintypes as _wintypes
+
+    class _WinRect(ctypes.Structure):
+        _fields_ = [
+            ('left', _wintypes.LONG),
+            ('top', _wintypes.LONG),
+            ('right', _wintypes.LONG),
+            ('bottom', _wintypes.LONG),
+        ]
+
+    class _WinPoint(ctypes.Structure):
+        _fields_ = [('x', _wintypes.LONG), ('y', _wintypes.LONG)]
+
+    class _WinPlacement(ctypes.Structure):
+        _fields_ = [
+            ('length', _wintypes.UINT),
+            ('flags', _wintypes.UINT),
+            ('showCmd', _wintypes.UINT),
+            ('ptMinPosition', _WinPoint),
+            ('ptMaxPosition', _WinPoint),
+            ('rcNormalPosition', _WinRect),
+        ]
+
+    class _WinMonitorInfo(ctypes.Structure):
+        _fields_ = [
+            ('cbSize', _wintypes.DWORD),
+            ('rcMonitor', _WinRect),
+            ('rcWork', _WinRect),
+            ('dwFlags', _wintypes.DWORD),
+        ]
+
+    class _WinMargins(ctypes.Structure):
+        _fields_ = [
+            ('cxLeftWidth', ctypes.c_int),
+            ('cxRightWidth', ctypes.c_int),
+            ('cyTopHeight', ctypes.c_int),
+            ('cyBottomHeight', ctypes.c_int),
+        ]
+
+
+def _win32_set_fullscreen(window: Any, hwnd: int, enabled: bool) -> bool:
+    """Windows 原生全屏切换：不破坏无标题栏可缩放样式，退出时精确还原全屏前尺寸与状态。"""
+    if sys.platform != 'win32':
+        return False
+    ok = [False]
+
+    def _apply() -> None:
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        dwmapi = ctypes.windll.dwmapi
+        is_64 = ctypes.sizeof(ctypes.c_void_p) == 8
+
+        get_wnd_long = user32.GetWindowLongPtrW if is_64 else user32.GetWindowLongW
+        get_wnd_long.argtypes = [wintypes.HWND, ctypes.c_int]
+        get_wnd_long.restype = ctypes.c_ssize_t
+
+        # 统一使用 c_void_p，避免与 install_windows_frameless_chrome 的 GWLP_WNDPROC argtypes 互相覆盖
+        set_wnd_long = user32.SetWindowLongPtrW if is_64 else user32.SetWindowLongW
+        set_wnd_long.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
+        set_wnd_long.restype = ctypes.c_void_p
+
+        get_placement = user32.GetWindowPlacement
+        get_placement.argtypes = [wintypes.HWND, ctypes.POINTER(_WinPlacement)]
+        get_placement.restype = wintypes.BOOL
+
+        set_placement = user32.SetWindowPlacement
+        set_placement.argtypes = [wintypes.HWND, ctypes.POINTER(_WinPlacement)]
+        set_placement.restype = wintypes.BOOL
+
+        monitor_from_window = user32.MonitorFromWindow
+        monitor_from_window.argtypes = [wintypes.HWND, wintypes.DWORD]
+        monitor_from_window.restype = wintypes.HMONITOR
+
+        get_monitor_info = user32.GetMonitorInfoW
+        get_monitor_info.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_WinMonitorInfo)]
+        get_monitor_info.restype = wintypes.BOOL
+
+        show_window = user32.ShowWindow
+        show_window.argtypes = [wintypes.HWND, ctypes.c_int]
+        show_window.restype = wintypes.BOOL
+
+        set_window_pos = user32.SetWindowPos
+        set_window_pos.argtypes = [
+            wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+            ctypes.c_int, ctypes.c_int, wintypes.UINT,
+        ]
+        set_window_pos.restype = wintypes.BOOL
+
+        extend_frame = dwmapi.DwmExtendFrameIntoClientArea
+        extend_frame.argtypes = [wintypes.HWND, ctypes.POINTER(_WinMargins)]
+        extend_frame.restype = ctypes.c_long
+
+        if enabled:
+            with _state_lock:
+                saved = _saved_fullscreen_state.get(hwnd)
+            if saved is None:
+                was_max = _win32_is_zoomed(hwnd)
+                orig_style = int(get_wnd_long(hwnd, _GWL_STYLE))
+                wp = _WinPlacement()
+                wp.length = ctypes.sizeof(_WinPlacement)
+                has_wp = bool(get_placement(hwnd, ctypes.byref(wp)))
+                if has_wp:
+                    rc = wp.rcNormalPosition
+                    normal_rect = (int(rc.left), int(rc.top), int(rc.right - rc.left), int(rc.bottom - rc.top))
+                    wp_snapshot = {
+                        'flags': int(wp.flags),
+                        'show_cmd': int(wp.showCmd),
+                        'min_pos': (int(wp.ptMinPosition.x), int(wp.ptMinPosition.y)),
+                        'max_pos': (int(wp.ptMaxPosition.x), int(wp.ptMaxPosition.y)),
+                        'normal_rect': (int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)),
+                    }
+                else:
+                    normal_rect = (100, 100, 1280, 800)
+                    wp_snapshot = None
+                with _state_lock:
+                    _saved_fullscreen_state[hwnd] = {
+                        'was_maximized': was_max,
+                        'rect': normal_rect,
+                        'style': orig_style,
+                        'wp': wp_snapshot,
+                    }
+                if was_max:
+                    show_window(hwnd, _SW_RESTORE)
+                # 必须移除 WS_OVERLAPPEDWINDOW（含 WS_CAPTION / WS_THICKFRAME）：
+                # 1) Windows Shell 才会把窗口识别为真全屏并自动将任务栏压在视频下方；
+                # 2) 消除右侧/底部的 7-8px 不可见缩放边框缝隙，画面四边严丝合缝贴紧显示器。
+                set_wnd_long(hwnd, _GWL_STYLE, ctypes.c_void_p((orig_style & ~_WS_OVERLAPPEDWINDOW) & 0xFFFFFFFF))
+            else:
+                cur_style = int(get_wnd_long(hwnd, _GWL_STYLE))
+                if cur_style & _WS_OVERLAPPEDWINDOW:
+                    set_wnd_long(hwnd, _GWL_STYLE, ctypes.c_void_p((cur_style & ~_WS_OVERLAPPEDWINDOW) & 0xFFFFFFFF))
+            zero_margins = _WinMargins(0, 0, 0, 0)
+            extend_frame(hwnd, ctypes.byref(zero_margins))
+            hmon = monitor_from_window(hwnd, _MONITOR_DEFAULTTONEAREST)
+            mi = _WinMonitorInfo()
+            mi.cbSize = ctypes.sizeof(_WinMonitorInfo)
+            if hmon and get_monitor_info(hmon, ctypes.byref(mi)):
+                rm = mi.rcMonitor
+                set_window_pos(
+                    hwnd,
+                    _HWND_TOP,
+                    int(rm.left),
+                    int(rm.top),
+                    int(rm.right - rm.left),
+                    int(rm.bottom - rm.top),
+                    _SWP_NOOWNERZORDER | _SWP_FRAMECHANGED,
+                )
+            ok[0] = True
+            return
+
+        with _state_lock:
+            saved = _saved_fullscreen_state.pop(hwnd, None)
+        if saved is not None:
+            orig_style = saved.get('style')
+            if isinstance(orig_style, int) and orig_style:
+                set_wnd_long(hwnd, _GWL_STYLE, ctypes.c_void_p(orig_style & 0xFFFFFFFF))
+            wp_data = saved.get('wp')
+            if isinstance(wp_data, dict):
+                wp = _WinPlacement()
+                wp.length = ctypes.sizeof(_WinPlacement)
+                wp.flags = int(wp_data['flags'])
+                wp.showCmd = int(wp_data['show_cmd'])
+                wp.ptMinPosition = _WinPoint(int(wp_data['min_pos'][0]), int(wp_data['min_pos'][1]))
+                wp.ptMaxPosition = _WinPoint(int(wp_data['max_pos'][0]), int(wp_data['max_pos'][1]))
+                nl, nt, nr, nb = wp_data['normal_rect']
+                wp.rcNormalPosition = _WinRect(int(nl), int(nt), int(nr), int(nb))
+                set_placement(hwnd, ctypes.byref(wp))
+                set_window_pos(
+                    hwnd,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    _SWP_NOMOVE | _SWP_NOSIZE | _SWP_NOZORDER | _SWP_NOOWNERZORDER | _SWP_FRAMECHANGED,
+                )
+            else:
+                left, top, width, height = saved['rect']
+                set_window_pos(
+                    hwnd,
+                    0,
+                    left,
+                    top,
+                    max(320, width),
+                    max(240, height),
+                    _SWP_NOZORDER | _SWP_NOACTIVATE | _SWP_FRAMECHANGED,
+                )
+                if saved.get('was_maximized'):
+                    show_window(hwnd, _SW_MAXIMIZE)
+            margins = _WinMargins(0, 0, 1, 0)
+            extend_frame(hwnd, ctypes.byref(margins))
+        ok[0] = True
+
+    try:
+        _invoke_on_ui(window, _apply, async_=False)
+    except Exception as e:
+        log.error(f'[WindowState] Windows 原生全屏切换失败: {e}')
+        return False
+    return ok[0]
+
+
+def _push_window_state(window: Any, *, maximized: bool, fullscreen: bool) -> None:
+    run_js = getattr(window, 'run_js', None)
+    if not callable(run_js):
+        return
+    max_js = 'true' if maximized else 'false'
+    fs_js = 'true' if fullscreen else 'false'
+    script = (
+        "window.dispatchEvent(new CustomEvent('cubby:window-state',"
+        f" {{ detail: {{ maximized: {max_js}, fullscreen: {fs_js} }} }}));"
+    )
+    try:
+        run_js(script)
+    except Exception:
+        pass
+
+
 def set_fullscreen(enabled) -> Dict[str, Any]:
     """把窗口切到指定全屏态。取值必须是布尔值：非布尔值直接拒绝，不猜测意图。"""
-    global _last_fullscreen
+    global _last_fullscreen, _last_maximized
 
     if not isinstance(enabled, bool):
         return {'success': False, 'error': f'取值必须是布尔值，实际是 {type(enabled).__name__}'}
     window = _first_window()
     if window is None:
         return {'success': False, 'error': NO_WINDOW_ERROR, 'desktop': False}
+    hwnd = _windows_hwnd(window)
+    if hwnd:
+        if not _win32_set_fullscreen(window, hwnd, enabled):
+            return {'success': False, 'error': '切换全屏失败'}
+        zoomed = _win32_is_zoomed(hwnd)
+        with _state_lock:
+            _last_fullscreen = enabled
+            _last_maximized = zoomed
+        _push_window_state(window, maximized=zoomed, fullscreen=enabled)
+        log.info(f'[WindowState] 窗口全屏已{"开启" if enabled else "关闭"}')
+        return {'success': True, 'fullscreen': enabled, 'desktop': True}
     try:
         if _needs_toggle(window, enabled):
             # pywebview 的 toggle_fullscreen() 是**无条件翻转**：重复调用会把状态
@@ -119,17 +355,25 @@ def toggle_fullscreen() -> Dict[str, Any]:
 
 _last_maximized = False
 _installed_wndprocs: Dict[int, Tuple[Any, int]] = {}
+_saved_fullscreen_state: Dict[int, Dict[str, Any]] = {}
 
 _GWLP_WNDPROC = -4
+_GWL_STYLE = -16
+_WS_OVERLAPPEDWINDOW = 0x00CF0000
 _WM_NCDESTROY = 0x0082
 _WM_NCCALCSIZE = 0x0083
 _WM_NCLBUTTONDOWN = 0x00A1
 _VK_LBUTTON = 0x01
+_HWND_TOP = 0
+_MONITOR_DEFAULTTONEAREST = 2
+_SW_MAXIMIZE = 3
+_SW_RESTORE = 9
 _SWP_NOSIZE = 0x0001
 _SWP_NOMOVE = 0x0002
 _SWP_NOZORDER = 0x0004
 _SWP_NOACTIVATE = 0x0010
 _SWP_FRAMECHANGED = 0x0020
+_SWP_NOOWNERZORDER = 0x0200
 _SM_CYFRAME = 33
 _SM_CXPADDEDBORDER = 92
 _ABM_GETSTATE = 0x00000004
@@ -229,24 +473,8 @@ def install_windows_frameless_chrome(window: Any) -> bool:
         try:
             from ctypes import wintypes
 
-            class _RECT(ctypes.Structure):
-                _fields_ = [
-                    ('left', wintypes.LONG),
-                    ('top', wintypes.LONG),
-                    ('right', wintypes.LONG),
-                    ('bottom', wintypes.LONG),
-                ]
-
             class _NCCALCSIZE_PARAMS(ctypes.Structure):
-                _fields_ = [('rgrc', _RECT * 3), ('lppos', ctypes.c_void_p)]
-
-            class _MARGINS(ctypes.Structure):
-                _fields_ = [
-                    ('cxLeftWidth', ctypes.c_int),
-                    ('cxRightWidth', ctypes.c_int),
-                    ('cyTopHeight', ctypes.c_int),
-                    ('cyBottomHeight', ctypes.c_int),
-                ]
+                _fields_ = [('rgrc', _WinRect * 3), ('lppos', ctypes.c_void_p)]
 
             class _APPBARDATA(ctypes.Structure):
                 _fields_ = [
@@ -254,7 +482,7 @@ def install_windows_frameless_chrome(window: Any) -> bool:
                     ('hWnd', wintypes.HWND),
                     ('uCallbackMessage', wintypes.UINT),
                     ('uEdge', wintypes.UINT),
-                    ('rc', _RECT),
+                    ('rc', _WinRect),
                     ('lParam', ctypes.c_ssize_t),
                 ]
 
@@ -287,7 +515,7 @@ def install_windows_frameless_chrome(window: Any) -> bool:
             set_window_pos.restype = wintypes.BOOL
 
             extend_frame = dwmapi.DwmExtendFrameIntoClientArea
-            extend_frame.argtypes = [wintypes.HWND, ctypes.POINTER(_MARGINS)]
+            extend_frame.argtypes = [wintypes.HWND, ctypes.POINTER(_WinMargins)]
             extend_frame.restype = ctypes.c_long
 
             sh_appbar = shell32.SHAppBarMessage
@@ -309,7 +537,7 @@ def install_windows_frameless_chrome(window: Any) -> bool:
                     return int(get_metrics_dpi(_SM_CYFRAME, dpi)) + int(get_metrics_dpi(_SM_CXPADDEDBORDER, dpi))
                 return int(user32.GetSystemMetrics(_SM_CYFRAME)) + int(user32.GetSystemMetrics(_SM_CXPADDEDBORDER))
 
-            def _inset_for_autohide_taskbar(rect: _RECT) -> None:
+            def _inset_for_autohide_taskbar(rect: _WinRect) -> None:
                 abd = _APPBARDATA()
                 abd.cbSize = ctypes.sizeof(_APPBARDATA)
                 state = int(sh_appbar(_ABM_GETSTATE, ctypes.byref(abd)))
@@ -336,7 +564,11 @@ def install_windows_frameless_chrome(window: Any) -> bool:
                     params = ctypes.cast(lp, ctypes.POINTER(_NCCALCSIZE_PARAMS)).contents
                     orig_top = int(params.rgrc[0].top)
                     call_wnd_proc(orig, h, msg, wp, lp)
-                    if is_zoomed(h):
+                    with _state_lock:
+                        in_fs = h in _saved_fullscreen_state
+                    if in_fs:
+                        params.rgrc[0].top = orig_top
+                    elif is_zoomed(h):
                         params.rgrc[0].top = orig_top + _frame_y(h)
                         _inset_for_autohide_taskbar(params.rgrc[0])
                     else:
@@ -346,6 +578,7 @@ def install_windows_frameless_chrome(window: Any) -> bool:
                     set_wnd_long(h, _GWLP_WNDPROC, orig)
                     with _state_lock:
                         _installed_wndprocs.pop(h, None)
+                        _saved_fullscreen_state.pop(h, None)
                 return int(call_wnd_proc(orig, h, msg, wp, lp))
 
             cb_ptr = ctypes.cast(_wndproc, ctypes.c_void_p).value
@@ -358,7 +591,7 @@ def install_windows_frameless_chrome(window: Any) -> bool:
             with _state_lock:
                 _installed_wndprocs[hwnd] = (_wndproc, int(prev))
 
-            margins = _MARGINS(0, 0, 1, 0)
+            margins = _WinMargins(0, 0, 1, 0)
             extend_frame(hwnd, ctypes.byref(margins))
             set_window_pos(
                 hwnd,
@@ -379,33 +612,32 @@ def install_windows_frameless_chrome(window: Any) -> bool:
 
 
 def bind_windows_state_events(window: Any) -> None:
-    """监听窗口最大化/还原/缩放事件并推送给前端，确保顶栏图标与顶边缩放热区始终同步。"""
+    """监听窗口最大化/还原/最小化/缩放事件并推送给前端，确保顶栏图标、缩放热区与全屏态始终同步。"""
     if window is None or not hasattr(window, 'events'):
         return
-    last_pushed: list[bool | None] = [None]
+    last_pushed: list[Tuple[bool, bool] | None] = [None]
 
-    def _sync_to_frontend() -> None:
-        global _last_maximized
+    def _sync_to_frontend(*, force_exit_fs: bool = False) -> None:
+        global _last_maximized, _last_fullscreen
         hwnd = _windows_hwnd(window)
         if not hwnd:
             return
+        if force_exit_fs:
+            with _state_lock:
+                was_fs = hwnd in _saved_fullscreen_state
+                _saved_fullscreen_state.pop(hwnd, None)
+                if was_fs:
+                    _last_fullscreen = False
         zoomed = _win32_is_zoomed(hwnd)
         with _state_lock:
+            fs = hwnd in _saved_fullscreen_state
             _last_maximized = zoomed
-        if last_pushed[0] is zoomed:
+            _last_fullscreen = fs
+        pair = (zoomed, fs)
+        if last_pushed[0] == pair:
             return
-        last_pushed[0] = zoomed
-        js_bool = 'true' if zoomed else 'false'
-        script = (
-            "window.dispatchEvent(new CustomEvent('cubby:window-state',"
-            f" {{ detail: {{ maximized: {js_bool} }} }}));"
-        )
-        run_js = getattr(window, 'run_js', None)
-        if callable(run_js):
-            try:
-                run_js(script)
-            except Exception:
-                pass
+        last_pushed[0] = pair
+        _push_window_state(window, maximized=zoomed, fullscreen=fs)
 
     for ev_name in ('maximized', 'restored', 'resized'):
         ev = getattr(window.events, ev_name, None)
@@ -414,6 +646,12 @@ def bind_windows_state_events(window: Any) -> None:
                 ev += lambda *_a, **_k: _sync_to_frontend()
             except Exception:
                 pass
+    min_ev = getattr(window.events, 'minimized', None)
+    if min_ev is not None:
+        try:
+            min_ev += lambda *_a, **_k: _sync_to_frontend(force_exit_fs=True)
+        except Exception:
+            pass
 
 
 def get_window_state() -> Dict[str, Any]:
@@ -478,7 +716,51 @@ def _post_nc_lbuttondown(hit_test: int) -> Dict[str, Any]:
 
 
 def start_window_drag() -> Dict[str, Any]:
-    """触发 Windows 原生标题栏拖动（支持 Aero Snap 与拖动取消最大化）。"""
+    """触发 Windows 原生标题栏拖动（支持 Aero Snap、全屏拖出还原与拖动取消最大化）。"""
+    global _last_fullscreen, _last_maximized
+    window = _first_window()
+    if window is None:
+        return {'success': False, 'error': NO_WINDOW_ERROR, 'desktop': False}
+    hwnd = _windows_hwnd(window)
+    if hwnd:
+        with _state_lock:
+            saved = _saved_fullscreen_state.pop(hwnd, None)
+        if saved is not None:
+            # 从 OS 全屏拖动顶栏时：先恢复窗口样式与普通尺寸并对齐到光标下方，再交给系统拖动
+            def _restore_under_cursor() -> None:
+                from ctypes import wintypes
+
+                user32 = ctypes.windll.user32
+                dwmapi = ctypes.windll.dwmapi
+                is_64 = ctypes.sizeof(ctypes.c_void_p) == 8
+                set_wnd_long = user32.SetWindowLongPtrW if is_64 else user32.SetWindowLongW
+                set_wnd_long.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
+                set_wnd_long.restype = ctypes.c_void_p
+                orig_style = saved.get('style')
+                if isinstance(orig_style, int) and orig_style:
+                    set_wnd_long(hwnd, _GWL_STYLE, ctypes.c_void_p(orig_style & 0xFFFFFFFF))
+                pt = wintypes.POINT()
+                user32.GetCursorPos(ctypes.byref(pt))
+                _, _, width, height = saved['rect']
+                w = max(960, int(width))
+                h = max(620, int(height))
+                new_x = int(pt.x) - w // 2
+                new_y = max(0, int(pt.y) - 16)
+                user32.SetWindowPos(
+                    hwnd, 0, new_x, new_y, w, h,
+                    _SWP_NOZORDER | _SWP_NOACTIVATE | _SWP_FRAMECHANGED,
+                )
+                margins = _WinMargins(0, 0, 1, 0)
+                extend_frame = dwmapi.DwmExtendFrameIntoClientArea
+                extend_frame.argtypes = [wintypes.HWND, ctypes.POINTER(_WinMargins)]
+                extend_frame.restype = ctypes.c_long
+                extend_frame(hwnd, ctypes.byref(margins))
+
+            _invoke_on_ui(window, _restore_under_cursor, async_=False)
+            with _state_lock:
+                _last_fullscreen = False
+                _last_maximized = False
+            _push_window_state(window, maximized=False, fullscreen=False)
     return _post_nc_lbuttondown(_HT_MAP['caption'])
 
 
@@ -505,14 +787,20 @@ def minimize_window() -> Dict[str, Any]:
 
 
 def toggle_maximize_window() -> Dict[str, Any]:
-    """在最大化与还原之间切换桌面窗口。"""
-    global _last_maximized
+    """在最大化与还原之间切换桌面窗口；若处于全屏态则先退出全屏。"""
+    global _last_maximized, _last_fullscreen
     window = _first_window()
     if window is None:
         return {'success': False, 'error': NO_WINDOW_ERROR, 'desktop': False}
     try:
         hwnd = _windows_hwnd(window)
         if hwnd:
+            with _state_lock:
+                in_fs = hwnd in _saved_fullscreen_state
+            if in_fs:
+                set_fullscreen(False)
+                zoomed = _win32_is_zoomed(hwnd)
+                return {'success': True, 'maximized': zoomed, 'desktop': True}
             currently_maximized = _win32_is_zoomed(hwnd)
         else:
             with _state_lock:

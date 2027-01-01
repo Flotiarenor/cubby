@@ -2,8 +2,8 @@
 
 ## 定位与形态
 
-- 职责：通过用户态伴生进程 `cubby-mesh-agent` 建立后量子个人账号与多设备配对证书，以成对签名的 `SpacePolicy` 与轻量 Git DAG `SpaceRoster` 管理多个独立虚拟空间，按空间隔离提供 256 KiB 二进制流式文件共享、按需物化与增量镜像，并经无秘密 `TunnelPlan` 驱动 `cubby-netd` 维护多子网 `cubby0` 虚拟局域网。
-- 形态：独立页插件，路由 `frontend.route` 为 `/group-mesh`；`manifest.json` 声明 `frontend.chrome`（`rail: true`、`brand`、可折叠 `nav`、`toolbar`、`status: true`、`freshness`），空间图标轨（Sidebar 2）、频道侧栏（Sidebar 3）、顶栏动作与底部多行动作状态栏均由壳 `PluginChrome.vue` 渲染。内容页带 `?content=1` 加载，仅承载顶部常驻横幅、首屏引导、三频道面板（`overview`、`files`、`diagnostics`）、右侧可折叠按人聚合成员抽屉与八个内容弹窗。同时通过 `get_extensions()` 注册 `network-location` 提供方（`/plugins/group-mesh/frontend/network-location.html`）。
+- 职责：通过用户态伴生进程 `cubby-mesh-agent` 建立个人账号与多设备配对证书，以成对签名的 `SpacePolicy`（v2）与轻量 Git DAG `SpaceRoster`（v2）管理多个独立虚拟空间，按空间隔离提供 256 KiB 二进制流式文件共享、按需物化与增量镜像、多文字频道与签名消息/附件/表情包、用户态 Minecraft 局域网联机网关，并经无秘密 `TunnelPlan`（v4）驱动 `cubby-netd` 维护多子网 `cubby0` 虚拟局域网。
+- 形态：独立页插件，路由 `frontend.route` 为 `/group-mesh`；`manifest.json` 声明 `frontend.chrome`（`rail: true`、`brand`、可折叠 `nav` 含 `dynamic: true` 动态文字频道分组、`toolbar`、`status: true`、`freshness`），空间图标轨（Sidebar 2）、频道侧栏（Sidebar 3）、顶栏动作与底部多行动作状态栏均由壳 `PluginChrome.vue` 渲染。内容页带 `?content=1` 加载，承载顶部常驻横幅、首屏引导、四类内容面板（`overview`、`files`、`chat`、`diagnostics`）、右侧可折叠按人聚合成员抽屉、成员资料浮卡与内容弹窗。同时通过 `get_extensions()` 注册 `network-location` 提供方（`/plugins/group-mesh/frontend/network-location.html`）。
 - `manifest.json` 关键字段：`name` = `group-mesh`；`backend.entry` = `backend/main.py`；`backend.class` = `GroupMeshPlugin`；`frontend.entry` = `frontend/index.html`；`frontend.route` = `/group-mesh`；`keepAlive` = `true`；`permissions` = `filesystem:read`、`filesystem:write`、`network:listen`、`network:connect`；`dependencies` = `[]`；`icon` = `icon:network`；`minShellVersion` = `1.2.0`。
 
 ## 文件地图
@@ -14,14 +14,18 @@
 | `plugins/group-mesh/backend/main.py` | 唯一组件装配入口、API 登记表与壳钩子 | `GroupMeshPlugin`、`settings_schema`、`register_api`、`get_data_root`、`get_file_roots`、`get_protected_paths`、`get_extensions`、`is_content_placeholder`、`ensure_file`、`freshness_spec`、`cache_dir`、`downloads_dir`、`on_settings_changed`、`on_load`、`on_unload` |
 | `plugins/group-mesh/backend/const.py` | 共享常量、设置项 schema 与入参/错误包装器 | `DEFAULT_PORT`、`MeshRules`、`RULES`、`opts`、`run`、`require_space_id`、`SETTINGS_SCHEMA` |
 | `plugins/group-mesh/backend/account_api.py` | 账号初始化、多设备一次性配对确认与恢复包接口 | `AccountApi`、`create_account`、`get_account`、`export_recovery_code`、`export_recovery_kit`、`import_recovery_code`、`import_recovery_kit`、`create_pair_code`、`cancel_pair_code`、`pair_device`、`list_pair_requests`、`confirm_pair_request`、`reject_pair_request`、`list_devices` |
-| `plugins/group-mesh/backend/space_api.py` | 多空间生命周期、两档邀请码、审批、分叉解决、在线服务与 `wait_changed` | `SpaceApi`、`get_status`、`list_spaces`、`create_space`、`join_space`、`get_invite`、`approve_join_request`、`reject_join_request`、`resend_join_request`、`request_device_add`、`set_space_admins`、`remove_device`、`rotate_space_subnet`、`update_space_meta`、`leave_space`、`disband_space`、`get_space_conflicts`、`resolve_space_conflict`、`get_space_history`、`publish_service`、`withdraw_service`、`wait_changed` |
-| `plugins/group-mesh/backend/tun_api.py` | 空间虚拟局域网开关、状态快照与 Windows 服务安装卸载 | `TunApi`、`set_space_tun`、`get_tun_status`、`install_tun_service`、`uninstall_tun_service` |
+| `plugins/group-mesh/backend/space_api.py` | 多空间生命周期、两档邀请码、审批、分叉解决、成员资料与身份组、在线服务与 `wait_changed` | `SpaceApi`、`get_status`、`list_spaces`、`create_space`、`join_space`、`get_invite`、`approve_join_request`、`reject_join_request`、`resend_join_request`、`request_device_add`、`set_space_admins`、`remove_device`、`rotate_space_subnet`、`update_space_meta`、`leave_space`、`disband_space`、`get_space_conflicts`、`resolve_space_conflict`、`get_space_history`、`publish_service`、`withdraw_service`、`update_profile`、`get_avatar`、`list_space_roles`、`upsert_space_role`、`delete_space_role`、`set_member_roles`、`wait_changed` |
+| `plugins/group-mesh/backend/tun_api.py` | 空间虚拟局域网开关、状态快照、Windows 服务安装卸载与 LAN 网关接口薄封装（本地引擎位于 `shell/groupmesh/lan_gateway.py`） | `TunApi`、`set_space_tun`、`get_tun_status`、`install_tun_service`、`uninstall_tun_service`、`list_lan_interfaces`、`set_local_lan_discovery`、`publish_manual_lan_room`、`withdraw_lan_room`、`get_lan_gateway_status` |
 | `plugins/group-mesh/backend/files_api.py` | 按空间隔离的共享文件夹、远端浏览、流式传输、物化、镜像与统一刷新 | `FilesApi`、`add_share`、`remove_share`、`refresh_share_roots`、`list_peers`、`list_remote`、`download_remote`、`upload_remote`、`upload_status`、`cancel_upload`、`materialize_remote`、`mirror_share`、`remote_cache`、`clear_remote_cache`、`freshness_spec` |
-| `plugins/group-mesh/frontend/index.html` | 三频道内容页、常驻横幅、首屏引导、右侧成员抽屉与八个弹窗 | `#app`、`#gm-banners`、`#error-banner`、`#legacy-banner`、`#pair-requests-banner`、`#conflict-banner`、`#pending-join-banner`、`#join-wait-banner`、`#onboarding-stage`、`#workspace-stage`、`#gm-content`、`#gm-panels`、`#panel-overview`、`#panel-files`、`#panel-diagnostics`、`#member-drawer`、`#space-hub-modal`、`#invite-modal`、`#announcement-modal`、`#service-modal`、`#pair-modal`、`#recovery-modal`、`#upload-modal`、`#mirror-modal` |
+| `plugins/group-mesh/backend/chat_api.py` | 多文字频道、签名消息、未读状态、表情回应与聊天附件分块上传/拉取/导出（存储位于 `shell/groupmesh/chat_store.py` 与 `chat_blobs.py`） | `ChatApi`、`list_channels`、`create_channel`、`update_channel`、`list_messages`、`send_message`、`mark_channel_read`、`toggle_reaction`、`chat_begin_attachment_upload`、`chat_append_attachment_chunk`、`chat_finish_attachment_upload`、`chat_abort_attachment_upload`、`fetch_chat_attachment`、`get_chat_attachment_status`、`get_chat_attachment_thumb`、`save_chat_attachment` |
+| `plugins/group-mesh/backend/stickers_api.py` | 表情包分组、本地目录导入、聊天收藏与发送接口（存储位于 `shell/groupmesh/stickers.py`） | `StickersApi`、`list_sticker_packs`、`import_sticker_folder`、`add_sticker_from_chat`、`remove_sticker`、`delete_sticker_pack`、`send_sticker` |
+| `plugins/group-mesh/frontend/index.html` | 四类内容面板、常驻横幅、首屏引导、右侧成员抽屉、资料浮卡与内容弹窗 | `#app`、`#gm-banners`、`#onboarding-stage`、`#workspace-stage`、`#gm-content`、`#gm-panels`、`#panel-overview`、`#panel-files`、`#panel-chat`、`#panel-diagnostics`、`#member-drawer`、`#gm-profile-popover`、`#space-hub-modal`、`#invite-modal`、`#announcement-modal`、`#service-modal`、`#pair-modal`、`#recovery-modal`、`#upload-modal`、`#mirror-modal`、`#channel-modal`、`#profile-modal`、`#role-modal` |
 | `plugins/group-mesh/frontend/network-location.html` | 网络位置提供方嵌入页：空间 → 设备 → 共享项 → 本地目录四步选择，全部文件接口按空间传 `space_id` | `#nl-spaces`、`#nl-peers`、`#nl-shares`、`#nl-dest-input`、`#nl-dest`、`#nl-pick`、`#nl-run`、`#nl-cancel`、`#nl-note`、`cubby:network-location`、`FolderPicker.openDirBrowser`、`list_spaces`、`list_peers`、`list_remote`、`mirror_share` |
-| `plugins/group-mesh/frontend/group-mesh.css` | 插件自有样式与 `--gm-*` 变量 | `--gm-radius`、`--gm-radius-sm`、`--gm-accent-soft`、`--gm-success-soft`、`--gm-warn-soft`、`--gm-danger-soft`、`--gm-drawer-width`、`--gm-peers-width`、`.gm-main`、`.gm-banners`、`.gm-banner`、`.gm-onboarding`、`.gm-workspace`、`.gm-panel`、`.gm-card`、`.gm-tun-strip`、`.gm-announcement`、`.gm-service-grid`、`.gm-remote`、`.gm-member-drawer`、`.gm-person-card` |
+| `plugins/group-mesh/frontend/group-mesh.css` | 插件自有样式与 `--gm-*` 变量 | `--gm-radius`、`--gm-radius-sm`、`--gm-accent-soft`、`--gm-success-soft`、`--gm-warn-soft`、`--gm-danger-soft`、`--gm-drawer-width`、`--gm-peers-width`、`.gm-main`、`.gm-banners`、`.gm-banner`、`.gm-onboarding`、`.gm-workspace`、`.gm-panel`、`.gm-card`、`.gm-tun-strip`、`.gm-announcement`、`.gm-service-grid`、`.gm-remote`、`.gm-member-drawer`、`.gm-person-card`、`.gm-chat-surface`、`.gm-vplayer` |
 | `plugins/group-mesh/frontend/js/files.js` | 文件共享频道分片：本机共享管理、成员共享浏览、上传下载进度、物化与镜像 | `window.GroupMeshFiles`、`setSpaceContext`、`renderLocalShares`、`refreshLocalShareUsage`、`refreshSpaceFiles`、`renderCacheSummary`、`renderPeers`、`selectRemoteShare`、`loadRemoteDirectory`、`renderEntries`、`downloadFile`、`materializeSelected`、`pollUploadTask`、`stopUploadPoll` |
-| `plugins/group-mesh/frontend/js/app.js` | 主控制器：三侧栏 `cubby:chrome` 同步、引导与三频道渲染、`wait_changed` 长轮询与动作委托 | `state`、`pushChrome`、`setPanel`、`renderBanners`、`renderOnboarding`、`renderOverviewPanel`、`renderDiagnosticsPanel`、`renderGovernanceCard`、`loadSpaceHistory`、`renderMemberDrawer`、`refresh`、`startWatchLoop`、`stopWatchLoop`、`freshnessChanged`、`handleHostAction`、`handleDelegatedClick`、`bindLifecycle`、`init` |
+| `plugins/group-mesh/frontend/js/chat.js` | 聊天频道分片：动态频道消息流、回复引用、表情与表情包选择器、三档媒体/附件渲染、复用灯箱与自定义视频播放器 | `window.GroupMeshChat`、`setSpaceContext`、`openChannel`、`renderMessage`、`renderMessageBody`、`sendCurrent`、`fetchAttachment`、`saveAttachment`、`openLightbox` |
+| `plugins/group-mesh/frontend/js/lan.js` | 局域网联机网关分片：网卡选择、`loopback`/`lan` 范围切换、手动发布/撤回房间与诊断展示 | `window.GroupMeshLan`、`setSpaceContext`、`loadGatewayStatus`、`publishManualRoom`、`withdrawRoom` |
+| `plugins/group-mesh/frontend/js/app.js` | 主控制器：三侧栏 `cubby:chrome` 同步、引导与面板渲染、`wait_changed` 长轮询、成员资料/身份组弹窗与动作委托 | `state`、`pushChrome`、`setPanel`、`renderBanners`、`renderOnboarding`、`renderOverviewPanel`、`renderDiagnosticsPanel`、`renderGovernanceCard`、`loadSpaceHistory`、`renderMemberDrawer`、`refresh`、`startWatchLoop`、`stopWatchLoop`、`freshnessChanged`、`handleHostAction`、`handleDelegatedClick`、`bindLifecycle`、`init` |
 
 落盘产物（位于 `<全局数据根>/group-mesh/` 下）：
 
@@ -68,7 +72,7 @@
 | --- | --- | --- | --- |
 | `get_data_root` | 无 | `Path` | 插件数据根目录 |
 | `get_file_roots` | 无 | `List[Path]` | 允许 `/file` 访问插件数据根及自定义 `download_dir` |
-| `get_protected_paths` | 无 | `List[Path]` | 保护 `account/` 与遗留 `identity/` 目录不被文件路由读取 |
+| `get_protected_paths` | 无 | `List[Path]` | 保护 `account/`、遗留 `identity/` 及各空间的 `auto-invites.json`、`policies/`、`rosters/`、`chat-blobs/staging/` 不被文件路由读取 |
 | `get_extensions` | 无 | `List[dict]` | 注册 `network-location` 目录选择器扩展 |
 | `is_content_placeholder` | `path` | `bool` | 识别 `spaces/<space_id>/.cache/remote/` 下的按需占位文件 |
 | `ensure_file` | `path` | `None` | 首次读取物化占位文件时拉取真实二进制内容 |
@@ -99,7 +103,7 @@ DOM 结构树（`plugins/group-mesh/frontend/index.html`）：
 动态渲染的类名与属性清单：
 
 - `.gm-badge-owner`、`.gm-badge-admin`、`.gm-badge-accent`、`.gm-badge-ok`、`.gm-badge-warn`、`.gm-badge-danger`、`.gm-badge-muted`
-- `.gm-vip-pill`、`.gm-dot`、`.gm-dot-online`、`.gm-share-btn.is-active`、`.gm-announcement-empty`
+- `.gm-vip-pill`、`.gm-dot`、`.gm-share-btn.is-active`、`.gm-announcement-empty`
 - 事件委托属性：`data-copy-text`、`data-confirm-pair`、`data-reject-pair`、`data-resolve-head`、`data-expected-heads`、`data-approve-join`、`data-reject-join`、`data-toggle-space-tun`、`data-install-tun`、`data-withdraw-service`、`data-remove-device`、`data-remove-share`、`data-peer-device`、`data-peer-share`、`data-nav-dir`、`data-download-path`、`data-cancel-upload`
 
 ## 与壳的契约

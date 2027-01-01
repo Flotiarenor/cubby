@@ -1634,6 +1634,15 @@ class ChatBlobStore:
         for guarded in self._protected_targets():
             if _paths_overlap(real, guarded):
                 raise MeshError('policy_permission_denied', '目标路径属于受保护的程序数据目录')
+        checker = getattr(self._coord, 'is_protected_path', None)
+        if callable(checker):
+            try:
+                if bool(checker(real)) or bool(checker(target)):
+                    raise MeshError('policy_permission_denied', '目标路径属于受保护的程序数据目录')
+            except MeshError:
+                raise
+            except Exception as exc:
+                raise MeshError('policy_permission_denied', '目标路径属于受保护的程序数据目录') from exc
         try:
             from shell.backend.protected_paths import is_protected
         except Exception:

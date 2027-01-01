@@ -1664,8 +1664,8 @@ html[data-shell-glass="on"] #app .gm-lan-room {
 #app .gm-chat-feed {
   display: flex;
   flex-direction: column;
-  justify-content: flex-end;
-  min-height: 100%;
+  flex: 0 0 auto;
+  margin-top: auto;
   gap: 1px;
 }
 
@@ -2999,9 +2999,6 @@ html[data-shell-glass="on"] #app .gm-lan-room {
   justify-content: center;
   background: #000000;
 }
-  justify-content: center;
-  background: #000000;
-}
 
 #app .gm-vplayer.is-playing.is-controls-hidden {
   cursor: none;
@@ -3028,7 +3025,21 @@ html[data-shell-glass="on"] #app .gm-lan-room {
 #app .gm-vplayer:fullscreen .gm-vp-controls,
 #app .gm-vplayer:-webkit-full-screen .gm-vp-controls,
 #app .gm-vplayer.is-fullscreen .gm-vp-controls {
-  padding: 8px 20px 12px;
+  padding: 14px 24px 12px;
+  background: linear-gradient(180deg, transparent 0%, rgba(6, 8, 13, 0.55) 28%, rgba(6, 8, 13, 0.90) 100%);
+  border-top: none;
+}
+
+#app .gm-vplayer:fullscreen .gm-vp-seek-track,
+#app .gm-vplayer:-webkit-full-screen .gm-vp-seek-track,
+#app .gm-vplayer.is-fullscreen .gm-vp-seek-track {
+  height: 4px;
+}
+
+#app .gm-vplayer:fullscreen .gm-vp-seek:hover .gm-vp-seek-track,
+#app .gm-vplayer:-webkit-full-screen .gm-vp-seek:hover .gm-vp-seek-track,
+#app .gm-vplayer.is-fullscreen .gm-vp-seek:hover .gm-vp-seek-track {
+  height: 7px;
 }
 
 #app .gm-vp-top-actions {

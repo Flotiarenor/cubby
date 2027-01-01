@@ -270,12 +270,22 @@ Object.assign(MediaPlayerApp.prototype, {
         try {
             parent.document.documentElement.setAttribute('data-video-fullscreen', 'true');
         } catch (e) { }
+        if (this._winStateHandler) {
+            try { parent.removeEventListener('cubby:window-state', this._winStateHandler); } catch (e) { }
+        }
+        this._winStateHandler = (ev) => {
+            if (ev && ev.detail && ev.detail.fullscreen === false && this.isFullscreen) {
+                this._exitFullscreen();
+            }
+        };
+        try { parent.addEventListener('cubby:window-state', this._winStateHandler); } catch (e) { }
         try {
             if (stage.requestFullscreen) stage.requestFullscreen().catch(() => { });
         } catch (e) { }
         try {
             const api = parent.pywebview && parent.pywebview.api;
-            if (api && api.system_toggle_fullscreen) api.system_toggle_fullscreen();
+            if (api && api.system_set_window_fullscreen) api.system_set_window_fullscreen(true);
+            else if (api && api.system_toggle_fullscreen) api.system_toggle_fullscreen();
         } catch (e) { }
 
         this._bindFsMove();
@@ -283,7 +293,12 @@ Object.assign(MediaPlayerApp.prototype, {
     },
 
     _exitFullscreen() {
+        const wasFs = this.isFullscreen;
         this.isFullscreen = false;
+        if (this._winStateHandler) {
+            try { parent.removeEventListener('cubby:window-state', this._winStateHandler); } catch (e) { }
+            this._winStateHandler = null;
+        }
         const stage = document.getElementById('mp-stage');
         stage.classList.remove('fs-on', 'controls-hidden');
         this._showControls();
@@ -297,10 +312,13 @@ Object.assign(MediaPlayerApp.prototype, {
                 document.exitFullscreen().catch(() => { });
             }
         } catch (e) { }
-        try {
-            const api = parent.pywebview && parent.pywebview.api;
-            if (api && api.system_toggle_fullscreen) api.system_toggle_fullscreen();
-        } catch (e) { }
+        if (wasFs) {
+            try {
+                const api = parent.pywebview && parent.pywebview.api;
+                if (api && api.system_set_window_fullscreen) api.system_set_window_fullscreen(false);
+                else if (api && api.system_toggle_fullscreen) api.system_toggle_fullscreen();
+            } catch (e) { }
+        }
     },
 
     _bindFsMove() {

@@ -156,7 +156,12 @@
     state.error = '';
     state.gateway = res;
     if (res.local_settings && typeof res.local_settings === 'object') {
-      localSettingsToState(res.local_settings);
+      var perSpace = state.spaceId && res.local_settings[state.spaceId];
+      if (perSpace && typeof perSpace === 'object') {
+        localSettingsToState(perSpace);
+      } else if (typeof res.local_settings.receive_enabled === 'boolean') {
+        localSettingsToState(res.local_settings);
+      }
     }
   }
 

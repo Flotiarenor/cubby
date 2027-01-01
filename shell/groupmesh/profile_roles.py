@@ -174,6 +174,34 @@ class ProfileRoleStore:
             raise MeshError('bad_request', '无法确定 group-mesh 数据根目录')
         self.root = resolved.resolve()
 
+    def require_space_member(self, account_pub: str, space_id: str) -> Dict[str, Any]:
+        if not account_pub:
+            raise MeshError('account_not_initialized', '请先初始化账号')
+        if self.space_store is None:
+            raise MeshError('space_not_found', f'空间存储不可用: {space_id}')
+        snap = self.space_store.load_space_snapshot(space_id)
+        eff = snap.get('effective_roster')
+        if not isinstance(eff, dict):
+            raise MeshError('space_not_found', f'空间不存在或尚未同步: {space_id}')
+        members = eff.get('members') or []
+        if not any(
+            isinstance(m, dict) and str(m.get('account_pub') or '') == account_pub
+            for m in members
+        ):
+            raise MeshError('policy_permission_denied', '仅空间成员可执行此操作')
+        return eff
+
+    def require_space_admin(self, account_pub: str, space_id: str) -> None:
+        eff = self.require_space_member(account_pub, space_id)
+        if account_pub == str(eff.get('owner_account') or ''):
+            return
+        admins = eff.get('admins') or []
+        if not any(
+            isinstance(a, dict) and str(a.get('account_pub') or '') == account_pub
+            for a in admins
+        ):
+            raise MeshError('policy_permission_denied', '仅群主或管理员可管理空间身份组与标签')
+
     # ── profiles & small avatars ───────────────────────────────────────────
 
     @property

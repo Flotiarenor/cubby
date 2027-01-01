@@ -187,6 +187,7 @@ class _LanForwardListener:
         announce_scope: str = 'loopback',
         interface_ipv4: str = '',
         lan_share_to_subnet: bool = False,
+        interface_prefix_len: int = 24,
     ) -> None:
         self._bind_host = bind_host
         self._target = target
@@ -194,6 +195,7 @@ class _LanForwardListener:
         self._announce_scope = announce_scope
         self._interface_ipv4 = interface_ipv4
         self._lan_share_to_subnet = lan_share_to_subnet
+        self._interface_prefix_len = max(0, min(32, int(interface_prefix_len)))
         self._sock: Optional[socket.socket] = None
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -242,9 +244,12 @@ class _LanForwardListener:
             return True
         if self._lan_share_to_subnet and self._interface_ipv4:
             try:
-                iface = ipaddress.IPv4Address(self._interface_ipv4)
+                net = ipaddress.IPv4Network(
+                    f'{self._interface_ipv4}/{self._interface_prefix_len}',
+                    strict=False,
+                )
                 peer = ipaddress.IPv4Address(peer_ip)
-                return iface.packed[:3] == peer.packed[:3]
+                return peer in net
             except ValueError:
                 return False
         return False
@@ -1068,6 +1073,8 @@ class LanGateway:
                     ) from exc
                 listeners.append(host_forward)
                 proxy_host = '127.0.0.1' if announce_scope == 'loopback' else interface_ip
+                iface_info = self._lan_valid_interface_ips().get(interface_ip) or {}
+                iface_prefix = int(iface_info.get('prefix_len', 24) or 24)
                 try:
                     local_proxy = _LanForwardListener(
                         proxy_host,
@@ -1076,6 +1083,7 @@ class LanGateway:
                         announce_scope=announce_scope,
                         interface_ipv4=interface_ip,
                         lan_share_to_subnet=share_to_subnet,
+                        interface_prefix_len=iface_prefix,
                     )
                     proxy_port = local_proxy.start()
                     listeners.append(local_proxy)

@@ -61,6 +61,7 @@ class MeshCoordinator:
         agent_binary: Optional[Path] = None,
         netd_ipc_path: Optional[str] = None,
         service_runner: Optional[Callable[[Path, List[str]], int]] = None,
+        is_protected: Optional[Callable[[Any], bool]] = None,
     ) -> None:
         self.root = Path(data_root).resolve()
         self.global_data_root = Path(global_data_root).resolve()
@@ -68,6 +69,7 @@ class MeshCoordinator:
         self._settings_saver = settings_saver
         self._service_runner = service_runner or default_windows_service_runner
         self._netd_ipc_path = netd_ipc_path
+        self.is_protected_path = is_protected
 
         self.notifier = ChangeNotifier()
         self.agent = AgentBridge(
@@ -156,16 +158,21 @@ class MeshCoordinator:
             local_vip = ''
             if local_dkey and local_dkey in dev_map:
                 local_vip = str(dev_map[local_dkey][1].get('vip') or '')
-            allowed_peer_vips = sorted({
-                str(dev.get('vip') or '')
-                for dkey, (_acct, dev) in dev_map.items()
-                if dkey != local_dkey and str(dev.get('vip') or '')
-            })
+            allowed_peers = sorted(
+                (
+                    {'device_key': str(dkey), 'vip': str(dev.get('vip') or '')}
+                    for dkey, (_acct, dev) in dev_map.items()
+                    if dkey != local_dkey and str(dev.get('vip') or '')
+                ),
+                key=lambda item: (item['device_key'], item['vip']),
+            )
+            allowed_peer_vips = sorted({item['vip'] for item in allowed_peers})
             snapshots.append({
                 'space_id': sid,
                 'local_vip': local_vip,
                 'lan_discovery_enabled': bool(eff.get('lan_discovery_enabled')),
                 'allowed_peer_vips': allowed_peer_vips,
+                'allowed_peers': allowed_peers,
             })
         return snapshots
 

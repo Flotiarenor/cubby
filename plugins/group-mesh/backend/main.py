@@ -39,6 +39,7 @@ class GroupMeshPlugin(PluginBase):
             global_data_root,
             setting_getter=self.setting,
             settings_saver=self.save_settings,
+            is_protected=self.is_protected_path,
         )
         self.accounts = _account_api.AccountApi(self.coord, rules)
         self.spaces = _space_api.SpaceApi(self.coord, rules)

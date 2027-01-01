@@ -170,6 +170,7 @@ class SpaceApi:
 
         def _act() -> Dict[str, Any]:
             sid = self._sid(o)
+            self._profiles.require_space_member(str(self._local_account().get('account_pub') or ''), sid)
             return {'success': True, 'space_id': sid, 'roles': self._profiles.list_space_roles(sid)}
 
         return self._rules.run(_act)
@@ -179,6 +180,7 @@ class SpaceApi:
 
         def _act() -> Dict[str, Any]:
             sid = self._sid(o)
+            self._profiles.require_space_admin(str(self._local_account().get('account_pub') or ''), sid)
             role = self._profiles.upsert_space_role(
                 sid, o.get('role_id'), o.get('name'), o.get('color'), o.get('icon'), o.get('position')
             )
@@ -192,6 +194,7 @@ class SpaceApi:
 
         def _act() -> Dict[str, Any]:
             sid = self._sid(o)
+            self._profiles.require_space_admin(str(self._local_account().get('account_pub') or ''), sid)
             res = self._profiles.delete_space_role(sid, o.get('role_id'))
             self._notify_changed()
             res['space_id'] = sid
@@ -205,6 +208,7 @@ class SpaceApi:
 
         def _act() -> Dict[str, Any]:
             sid = self._sid(o)
+            self._profiles.require_space_admin(str(self._local_account().get('account_pub') or ''), sid)
             res = self._profiles.set_member_roles(sid, o.get('account_pub'), o.get('role_ids'))
             self._notify_changed()
             res['space_id'] = sid

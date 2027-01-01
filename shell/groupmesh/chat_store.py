@@ -1121,7 +1121,7 @@ class ChatStore:
                 except (TypeError, ValueError):
                     continue
         join_req = read_json_or(self.store.space_dir(space_id) / 'join-request.json', None)
-        if isinstance(join_req, dict):
+        if isinstance(join_req, dict) and str(join_req.get('device_key') or '') == device_key:
             for item in join_req.get('endpoints') or []:
                 if isinstance(item, (list, tuple)) and len(item) == 2:
                     try:

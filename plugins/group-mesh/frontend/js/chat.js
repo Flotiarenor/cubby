@@ -1293,9 +1293,139 @@
     );
   }
 
+  var chatPinToBottom = true;
+  var activeScrollAnchor = null;
+  var suppressScrollTrack = false;
+  var feedResizeObserver = null;
+
+  function withSuppressedScrollTrack(fn) {
+    suppressScrollTrack = true;
+    try {
+      fn();
+    } finally {
+      if (typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(function () { suppressScrollTrack = false; });
+      } else {
+        suppressScrollTrack = false;
+      }
+    }
+  }
+
+  function findMessageNode(box, msgId) {
+    if (!box || !msgId) { return null; }
+    var nodes = box.querySelectorAll('.gm-chat-msg[data-msg-id]');
+    for (var i = 0; i < nodes.length; i += 1) {
+      if (nodes[i].getAttribute('data-msg-id') === msgId) { return nodes[i]; }
+    }
+    return null;
+  }
+
+  function captureScrollAnchor(box) {
+    if (!box) { return null; }
+    var boxRect = box.getBoundingClientRect();
+    var nodes = box.querySelectorAll('.gm-chat-msg[data-msg-id]');
+    for (var i = 0; i < nodes.length; i += 1) {
+      var rect = nodes[i].getBoundingClientRect();
+      if (rect.bottom >= boxRect.top + 4) {
+        return {
+          msgId: nodes[i].getAttribute('data-msg-id') || '',
+          offsetTop: rect.top - boxRect.top
+        };
+      }
+    }
+    return null;
+  }
+
+  function applyScrollAnchor(box, anchor) {
+    if (!box || !anchor || !anchor.msgId) { return false; }
+    var node = findMessageNode(box, anchor.msgId);
+    if (!node) { return false; }
+    var boxRect = box.getBoundingClientRect();
+    var nodeRect = node.getBoundingClientRect();
+    var delta = (nodeRect.top - boxRect.top) - anchor.offsetTop;
+    if (Math.abs(delta) >= 1) {
+      withSuppressedScrollTrack(function () {
+        box.scrollTop = Math.max(0, box.scrollTop + delta);
+      });
+    }
+    return true;
+  }
+
+  function observeChatFeedResize(box) {
+    if (feedResizeObserver) {
+      try { feedResizeObserver.disconnect(); } catch (_e) { /* 忽略 */ }
+      feedResizeObserver = null;
+    }
+    if (!box || typeof window.ResizeObserver !== 'function') { return; }
+    var feed = box.querySelector('.gm-chat-feed');
+    if (!feed) { return; }
+    feedResizeObserver = new window.ResizeObserver(function () {
+      if (chatPinToBottom) {
+        withSuppressedScrollTrack(function () {
+          box.scrollTop = box.scrollHeight;
+        });
+      } else if (activeScrollAnchor) {
+        applyScrollAnchor(box, activeScrollAnchor);
+      }
+    });
+    feedResizeObserver.observe(feed);
+  }
+
+  function patchMessageReactionsInDom(msgId) {
+    var box = el('chat-messages');
+    var msg = findMessageById(msgId);
+    if (!box || !msg) { return false; }
+    var article = findMessageNode(box, msgId);
+    if (!article) { return false; }
+    var content = article.querySelector('.gm-chat-msg-content');
+    if (!content) { return false; }
+    var me = myAccountPub();
+    var normalized = normalizeReactions(
+      msg.reactions || (msg.local && msg.local.reactions),
+      me
+    );
+    var html = renderReactionsBar(msgId, normalized);
+    var existing = content.querySelector('.gm-chat-reactions');
+    if (!html) {
+      if (existing && existing.parentNode) { existing.parentNode.removeChild(existing); }
+      return true;
+    }
+    var tmp = document.createElement('div');
+    tmp.innerHTML = html;
+    var nextNode = tmp.firstElementChild;
+    if (!nextNode) { return true; }
+    if (existing && existing.parentNode) {
+      existing.parentNode.replaceChild(nextNode, existing);
+    } else {
+      content.appendChild(nextNode);
+    }
+    return true;
+  }
+
+  function messagesOnlyReactionsChanged(prevList, nextList) {
+    if (!Array.isArray(prevList) || !Array.isArray(nextList)) { return false; }
+    if (prevList.length !== nextList.length) { return false; }
+    for (var i = 0; i < prevList.length; i += 1) {
+      var a = prevList[i];
+      var b = nextList[i];
+      if (!a || !b) { return false; }
+      if (a.msg_id !== b.msg_id || a.body !== b.body || a.reply_to !== b.reply_to) {
+        return false;
+      }
+      var aAtt = Array.isArray(a.attachments) ? a.attachments.length : 0;
+      var bAtt = Array.isArray(b.attachments) ? b.attachments.length : 0;
+      if (aAtt !== bAtt) { return false; }
+    }
+    return true;
+  }
+
   function renderMessages() {
     var box = el('chat-messages');
     if (!box) { return; }
+    var hadRenderedFeed = Boolean(box.querySelector('.gm-chat-feed'));
+    var prevScrollTop = box.scrollTop;
+    var anchor = (!chatPinToBottom && hadRenderedFeed) ? captureScrollAnchor(box) : null;
+    if (anchor) { activeScrollAnchor = anchor; }
     if (!state.messages.length) {
       var emptyText = state.channelsUnsupported
         ? '当前版本尚未接入文字频道功能。'
@@ -1371,6 +1501,18 @@
     box.innerHTML = parts.join('');
     initVideoPlayers(box);
     scheduleMediaTasks();
+    observeChatFeedResize(box);
+    if (chatPinToBottom) {
+      withSuppressedScrollTrack(function () {
+        box.scrollTop = box.scrollHeight;
+      });
+    } else if (hadRenderedFeed) {
+      if (!applyScrollAnchor(box, anchor)) {
+        withSuppressedScrollTrack(function () {
+          box.scrollTop = Math.min(prevScrollTop, Math.max(0, box.scrollHeight - box.clientHeight));
+        });
+      }
+    }
   }
 
   function initVideoPlayers(root) {
@@ -1507,6 +1649,10 @@
       }
 
       var localFsActive = false;
+      var windowStateListener = null;
+      var savedPlayerOffset = null;
+      var fsExitResizeHandler = null;
+      var fsExitSettleTimer = null;
 
       function setHostVideoFullscreen(enabled) {
         try {
@@ -1526,6 +1672,62 @@
         } catch (_e) { /* 忽略非桌面环境 */ }
       }
 
+      function detachWindowStateListener() {
+        if (!windowStateListener) { return; }
+        try {
+          if (window.parent && window.parent !== window) {
+            window.parent.removeEventListener('cubby:window-state', windowStateListener);
+          }
+        } catch (_e) { /* 忽略跨域 */ }
+        windowStateListener = null;
+      }
+
+      function clearFsExitRestoreHooks() {
+        if (fsExitResizeHandler) {
+          window.removeEventListener('resize', fsExitResizeHandler);
+          fsExitResizeHandler = null;
+        }
+        if (fsExitSettleTimer) {
+          clearTimeout(fsExitSettleTimer);
+          fsExitSettleTimer = null;
+        }
+      }
+
+      function restoreChatScrollPosition() {
+        clearFsExitRestoreHooks();
+        var targetOffset = savedPlayerOffset;
+        savedPlayerOffset = null;
+        var apply = function () {
+          var box = el('chat-messages');
+          if (!box || !player.isConnected) { return; }
+          var boxRect = box.getBoundingClientRect();
+          var pRect = player.getBoundingClientRect();
+          var desired = (typeof targetOffset === 'number' && isFinite(targetOffset))
+            ? Math.max(16, Math.min(targetOffset, Math.max(16, boxRect.height - Math.min(pRect.height, boxRect.height * 0.6))))
+            : Math.max(16, (boxRect.height - pRect.height) / 2);
+          var delta = (pRect.top - boxRect.top) - desired;
+          if (Math.abs(delta) >= 1) {
+            withSuppressedScrollTrack(function () {
+              box.scrollTop = Math.max(0, box.scrollTop + delta);
+            });
+          }
+        };
+        apply();
+        if (typeof window.requestAnimationFrame === 'function') {
+          window.requestAnimationFrame(function () {
+            apply();
+            window.requestAnimationFrame(apply);
+          });
+        }
+        // 等待桌面端 Win32 退出全屏异步缩回窗口尺寸后再对齐一次，避免被窗口尺寸回流顶偏
+        fsExitResizeHandler = function () { apply(); };
+        window.addEventListener('resize', fsExitResizeHandler);
+        fsExitSettleTimer = setTimeout(function () {
+          apply();
+          clearFsExitRestoreHooks();
+        }, 260);
+      }
+
       function applyFullscreenUi(active) {
         localFsActive = Boolean(active);
         player.classList.toggle('is-fullscreen', localFsActive);
@@ -1540,8 +1742,34 @@
       }
 
       function enterFullscreen() {
+        clearFsExitRestoreHooks();
+        var box = el('chat-messages');
+        if (box && savedPlayerOffset === null) {
+          var boxRect = box.getBoundingClientRect();
+          var pRect = player.getBoundingClientRect();
+          savedPlayerOffset = pRect.top - boxRect.top;
+          chatPinToBottom = false;
+          var parentMsg = player.closest ? player.closest('.gm-chat-msg[data-msg-id]') : null;
+          if (parentMsg) {
+            activeScrollAnchor = {
+              msgId: parentMsg.getAttribute('data-msg-id') || '',
+              offsetTop: parentMsg.getBoundingClientRect().top - boxRect.top
+            };
+          }
+        }
         applyFullscreenUi(true);
         setHostVideoFullscreen(true);
+        detachWindowStateListener();
+        windowStateListener = function (ev) {
+          if (ev && ev.detail && ev.detail.fullscreen === false && localFsActive) {
+            exitFullscreen();
+          }
+        };
+        try {
+          if (window.parent && window.parent !== window) {
+            window.parent.addEventListener('cubby:window-state', windowStateListener);
+          }
+        } catch (_e) { /* 忽略跨域 */ }
         var req = player.requestFullscreen || player.webkitRequestFullscreen;
         if (typeof req === 'function') {
           try {
@@ -1552,8 +1780,12 @@
       }
 
       function exitFullscreen() {
+        detachWindowStateListener();
+        var wasActive = localFsActive;
         applyFullscreenUi(false);
-        setHostVideoFullscreen(false);
+        if (wasActive) {
+          setHostVideoFullscreen(false);
+        }
         var fsEl = document.fullscreenElement || document.webkitFullscreenElement;
         if (fsEl === player) {
           var exit = document.exitFullscreen || document.webkitExitFullscreen;
@@ -1564,6 +1796,7 @@
             } catch (_e) { /* 忽略退出全屏失败 */ }
           }
         }
+        restoreChatScrollPosition();
       }
 
       function toggleFullscreen() {
@@ -1580,8 +1813,7 @@
         if (fsEl === player) {
           applyFullscreenUi(true);
         } else if (localFsActive && !fsEl) {
-          applyFullscreenUi(false);
-          setHostVideoFullscreen(false);
+          exitFullscreen();
         }
       }
       player._gmSyncFs = syncFullscreenState;
@@ -1751,8 +1983,14 @@
   }
 
   function scrollToBottom() {
+    chatPinToBottom = true;
+    activeScrollAnchor = null;
     var box = el('chat-messages');
-    if (box) { box.scrollTop = box.scrollHeight; }
+    if (box) {
+      withSuppressedScrollTrack(function () {
+        box.scrollTop = box.scrollHeight;
+      });
+    }
   }
 
   function renderReplyBar() {
@@ -2220,13 +2458,29 @@
       state.noticeItems = notices;
       state.equivocations = Array.isArray(res.equivocations) ? res.equivocations : [];
       if (opts.reset) {
+        var sameChannel = state.loadedKey === (sid + ':' + cid);
+        var prevMessages = state.messages;
         state.messages = incoming;
         state.hasMore = Boolean(res.has_more);
         state.nextCursor = res.next_cursor || null;
         state.loadedKey = sid + ':' + cid;
         renderNotices();
-        renderMessages();
-        scrollToBottom();
+        if (sameChannel && messagesOnlyReactionsChanged(prevMessages, incoming)) {
+          for (var ri = 0; ri < incoming.length; ri += 1) {
+            if (incoming[ri] && incoming[ri].msg_id) {
+              patchMessageReactionsInDom(incoming[ri].msg_id);
+            }
+          }
+        } else {
+          if (!sameChannel) {
+            chatPinToBottom = true;
+            activeScrollAnchor = null;
+          }
+          renderMessages();
+          if (!sameChannel) {
+            scrollToBottom();
+          }
+        }
       } else {
         var box = el('chat-messages');
         var oldHeight = box ? box.scrollHeight : 0;
@@ -3372,7 +3626,7 @@
     var prevLocalReactions = msg.local && msg.local.reactions;
     var opt = applyOptimisticReaction(msg, emoji, me);
     msg.reactions = opt.next;
-    renderMessages();
+    if (!patchMessageReactionsInDom(msgId)) { renderMessages(); }
     call('toggle_reaction', {
       space_id: state.spaceId,
       channel_id: state.activeChannelId,
@@ -3384,7 +3638,7 @@
         if (msg.local && prevLocalReactions !== undefined) {
           msg.local.reactions = prevLocalReactions;
         }
-        renderMessages();
+        if (!patchMessageReactionsInDom(msgId)) { renderMessages(); }
         var code = res && res.code ? String(res.code) : '';
         if (code === 'unsupported') {
           toast('当前版本暂不支持表情回应');
@@ -3395,14 +3649,14 @@
       }
       if (Array.isArray(res.reactions) || (res.reactions && typeof res.reactions === 'object')) {
         msg.reactions = res.reactions;
-        renderMessages();
+        if (!patchMessageReactionsInDom(msgId)) { renderMessages(); }
       }
     }).catch(function () {
       msg.reactions = prevReactions;
       if (msg.local && prevLocalReactions !== undefined) {
         msg.local.reactions = prevLocalReactions;
       }
-      renderMessages();
+      if (!patchMessageReactionsInDom(msgId)) { renderMessages(); }
       toast('当前版本暂不支持表情回应');
     });
   }
@@ -4205,6 +4459,12 @@
     }
     var messagesBox = el('chat-messages');
     if (messagesBox) {
+      messagesBox.addEventListener('scroll', function () {
+        if (suppressScrollTrack) { return; }
+        var distFromBottom = messagesBox.scrollHeight - messagesBox.clientHeight - messagesBox.scrollTop;
+        chatPinToBottom = distFromBottom <= 48;
+        activeScrollAnchor = chatPinToBottom ? null : captureScrollAnchor(messagesBox);
+      }, { passive: true });
       messagesBox.addEventListener('click', function (ev) {
         var target = ev.target;
         if (!target || typeof target.closest !== 'function') { return; }
