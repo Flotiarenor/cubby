@@ -14,6 +14,7 @@ image-viewer / manga-library / media-player），协议改一处就要同步五�
     python -m unittest tests.test_chrome_client_js -v
 """
 
+import re
 import shutil
 import subprocess
 import unittest
@@ -29,6 +30,7 @@ PLUGIN_APPS = (
     'plugins/media-player/frontend/js/app.js',
     'plugins/group-mesh/frontend/js/app.js',
 )
+GROUP_MESH_INDEX = PROJECT_ROOT / 'plugins' / 'group-mesh' / 'frontend' / 'index.html'
 
 
 @unittest.skipUnless(shutil.which('node'), '未检测到 node，跳过 chrome 握手客户端用例')
@@ -37,6 +39,10 @@ class ChromeClientTest(unittest.TestCase):
         """用例引用的实现与五份 app.js 必须真的存在（改名后"全过"不能是空转）。"""
         for rel in (HARNESS, CLIENT, *(PROJECT_ROOT / p for p in PLUGIN_APPS)):
             self.assertTrue(rel.is_file(), f'用例引用的文件不存在: {rel}')
+        html = GROUP_MESH_INDEX.read_text(encoding='utf-8')
+        for src in re.findall(r'<script\b[^>]*\bsrc="(js/[^"]+)"', html, re.IGNORECASE):
+            path = GROUP_MESH_INDEX.parent / src
+            self.assertTrue(path.is_file(), f'group-mesh 声明的脚本不存在: {src}')
 
     def test_handshake_behaviour(self):
         proc = subprocess.run(

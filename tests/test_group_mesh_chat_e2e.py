@@ -574,16 +574,11 @@ class GroupMeshChatE2ETest(unittest.TestCase):
     def _open_with_stub(self, test_data: dict[str, Any]) -> Path:
         tmp = Path(tempfile.mkdtemp(prefix='cubby-gm-chat-e2e-'))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        (tmp / 'js').mkdir()
+        shutil.copytree(PLUGIN_DIR / 'js', tmp / 'js')
         (tmp / 'group-mesh.css').write_text(
             (PLUGIN_DIR / 'group-mesh.css').read_text(encoding='utf-8'),
             encoding='utf-8',
         )
-        for js_file in ('files.js', 'chat.js', 'lan.js', 'app.js'):
-            (tmp / 'js' / js_file).write_text(
-                (PLUGIN_DIR / 'js' / js_file).read_text(encoding='utf-8'),
-                encoding='utf-8',
-            )
         # 载荷里可能含 `</script>`：内联脚本块会被它提前截断，把 `<` 转成 JS 的
         # Unicode 转义后仍是合法 JSON/JS 对象字面量，解析后得到原始字符串。
         encoded_data = json.dumps(test_data, ensure_ascii=False).replace('<', '\\u003c')
@@ -978,9 +973,10 @@ class GroupMeshChatE2ETest(unittest.TestCase):
         self.assertEqual(helpers['okUrl'], 'https://example.com/ok')
 
     def test_no_fake_online_green_dots_and_honest_member_peer_labels(self) -> None:
-        for rel in ('js/app.js', 'js/files.js', 'group-mesh.css'):
-            source = (PLUGIN_DIR / rel).read_text(encoding='utf-8')
-            self.assertNotIn('gm-dot-online', source, f'{rel} 仍残留假在线绿点类名')
+        sources = [*sorted((PLUGIN_DIR / 'js').glob('*.js')), PLUGIN_DIR / 'group-mesh.css']
+        for path in sources:
+            source = path.read_text(encoding='utf-8')
+            self.assertNotIn('gm-dot-online', source, f'{path.name} 仍残留假在线绿点类名')
 
         sid = 'a' * 32
         data = self._base_data(sid)

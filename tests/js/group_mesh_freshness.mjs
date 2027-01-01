@@ -257,8 +257,18 @@ function bootHarness(options = {}) {
   loadShellScripts(sandbox, ['chrome-client.js']);
   vm.runInContext(fs.readFileSync(path.join(FRONTEND, 'js', 'files.js'), 'utf8'), sandbox,
     { filename: 'plugins/group-mesh/frontend/js/files.js' });
-  vm.runInContext(fs.readFileSync(path.join(FRONTEND, 'js', 'app.js'), 'utf8'), sandbox,
-    { filename: 'plugins/group-mesh/frontend/js/app.js' });
+  // 内容页脚本按 index.html 的声明顺序装载；本用例不加载 chat/lan，保留其未接线的退路。
+  const indexHtml = fs.readFileSync(path.join(FRONTEND, 'index.html'), 'utf8');
+  const appScripts = Array.from(indexHtml.matchAll(/<script\s+src="js\/([^"]+)"/g))
+    .map((m) => m[1])
+    .filter((name) => name !== 'files.js' && name !== 'chat.js' && name !== 'lan.js');
+  for (const name of appScripts) {
+    vm.runInContext(
+      fs.readFileSync(path.join(FRONTEND, 'js', name), 'utf8'),
+      sandbox,
+      { filename: `plugins/group-mesh/frontend/js/${name}` },
+    );
+  }
 
   return {
     document, messages, calls, lifecycle, freshnessCalls,
@@ -325,6 +335,49 @@ function bootHarness(options = {}) {
   env.send({ type: 'cubby:action', action: 'members' });
   await tick(10);
   check('顶栏 members 动作展开按人聚合成员侧栏', drawer.hidden === false && env.lastChrome().actions.members.active === true);
+}
+
+// 4. 管理员权限委派同时展示并保留频道管理与局域网发现权限
+{
+  const governanceStatus = makeStatus({
+    roster: {
+      space_id: SID_A,
+      name: '我的设备',
+      subnet: '100.88.14.0/24',
+      members: [
+        {
+          account_pub: 'acct_alice',
+          name: 'Alice',
+          devices: [{ device_key: 'dkey_alice_pc', device_name: 'Alice-PC', vip: '100.88.14.1' }],
+        },
+        {
+          account_pub: 'acct_bob',
+          name: 'Bob',
+          devices: [{ device_key: 'dkey_bob_pc', device_name: 'Bob-PC', vip: '100.88.14.2' }],
+        },
+      ],
+    },
+    policy: {
+      space_id: SID_A,
+      version: 2,
+      owner_account: 'acct_alice',
+      disbanded: false,
+      admins: [{
+        account_pub: 'acct_bob',
+        permissions: ['manage_channels', 'manage_network'],
+      }],
+    },
+  });
+  const env = bootHarness({ statuses: [governanceStatus] });
+  await tick(20);
+  const html = env.document.getElementById('governance-body').innerHTML;
+  check(
+    '管理员委派展示频道与局域网发现权限',
+    html.includes('data-perm-key="manage_channels" checked')
+      && html.includes('data-perm-key="manage_network" checked')
+      && html.includes('管理频道')
+      && html.includes('管理局域网发现'),
+  );
 }
 
 console.log('group_mesh_freshness: ALL PASSED');

@@ -97,9 +97,11 @@ class GroupMeshV2FrontendE2ETest(unittest.TestCase):
             (PLUGIN_DIR / 'group-mesh.css').read_text(encoding='utf-8'),
             encoding='utf-8',
         )
-        for js_file in ('files.js', 'app.js'):
-            (tmp / 'js' / js_file).write_text(
-                (PLUGIN_DIR / 'js' / js_file).read_text(encoding='utf-8'),
+        for source in sorted((PLUGIN_DIR / 'js').glob('*.js')):
+            if source.name in ('chat.js', 'lan.js'):
+                continue
+            (tmp / 'js' / source.name).write_text(
+                source.read_text(encoding='utf-8'),
                 encoding='utf-8',
             )
         stub_script = (

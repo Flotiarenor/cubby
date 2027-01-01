@@ -17,6 +17,8 @@
   5. 本插件不声明 `search`，内容页也不处理 `cubby:query`（声明了却不接会让
      搜索框出现但输入无效）。
 
+源码断言覆盖 `index.html` 实际声明的全部本地内容脚本，不依赖主入口文件名。
+
 运行：
     python -m unittest tests.test_group_mesh_chrome -v
 """
@@ -29,7 +31,6 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 PLUGIN_DIR = PROJECT_ROOT / 'plugins' / 'group-mesh'
 INDEX_HTML = PLUGIN_DIR / 'frontend' / 'index.html'
-APP_JS = PLUGIN_DIR / 'frontend' / 'js' / 'app.js'
 MANIFEST = PLUGIN_DIR / 'manifest.json'
 
 FORBIDDEN_CHROME_MARKERS = (
@@ -48,7 +49,11 @@ class GroupMeshChromeTests(unittest.TestCase):
     def setUpClass(cls):
         cls.manifest = json.loads(MANIFEST.read_text(encoding='utf-8'))
         cls.html = INDEX_HTML.read_text(encoding='utf-8')
-        cls.app_js = APP_JS.read_text(encoding='utf-8')
+        cls.app_scripts = [
+            PLUGIN_DIR / 'frontend' / src
+            for src in re.findall(r'<script\b[^>]*\bsrc="(js/[^"]+)"', cls.html, re.IGNORECASE)
+        ]
+        cls.app_js = '\n'.join(path.read_text(encoding='utf-8') for path in cls.app_scripts)
         cls.chrome = cls.manifest['frontend']['chrome']
 
     def _sections(self):
