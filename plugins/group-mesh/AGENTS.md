@@ -23,7 +23,15 @@
 | `plugins/group-mesh/frontend/network-location.html` | 网络位置提供方嵌入页：空间 → 设备 → 共享项 → 本地目录四步选择，全部文件接口按空间传 `space_id` | `#nl-spaces`、`#nl-peers`、`#nl-shares`、`#nl-dest-input`、`#nl-dest`、`#nl-pick`、`#nl-run`、`#nl-cancel`、`#nl-note`、`cubby:network-location`、`FolderPicker.openDirBrowser`、`list_spaces`、`list_peers`、`list_remote`、`mirror_share` |
 | `plugins/group-mesh/frontend/group-mesh.css` | 插件自有样式与 `--gm-*` 变量 | `--gm-radius`、`--gm-radius-sm`、`--gm-accent-soft`、`--gm-success-soft`、`--gm-warn-soft`、`--gm-danger-soft`、`--gm-drawer-width`、`--gm-peers-width`、`.gm-main`、`.gm-banners`、`.gm-banner`、`.gm-onboarding`、`.gm-workspace`、`.gm-panel`、`.gm-card`、`.gm-tun-strip`、`.gm-announcement`、`.gm-service-grid`、`.gm-remote`、`.gm-member-drawer`、`.gm-person-card`、`.gm-chat-surface`、`.gm-vplayer` |
 | `plugins/group-mesh/frontend/js/files.js` | 文件共享频道分片：本机共享管理、成员共享浏览、上传下载进度、物化与镜像 | `window.GroupMeshFiles`、`setSpaceContext`、`renderLocalShares`、`refreshLocalShareUsage`、`refreshSpaceFiles`、`renderCacheSummary`、`renderPeers`、`selectRemoteShare`、`loadRemoteDirectory`、`renderEntries`、`downloadFile`、`materializeSelected`、`pollUploadTask`、`stopUploadPoll` |
-| `plugins/group-mesh/frontend/js/chat.js` | 聊天频道分片：动态频道消息流、回复引用、表情与表情包选择器、三档媒体/附件渲染、复用灯箱与自定义视频播放器 | `window.GroupMeshChat`、`setSpaceContext`、`openChannel`、`renderMessage`、`renderMessageBody`、`sendCurrent`、`fetchAttachment`、`saveAttachment`、`openLightbox` |
+| `plugins/group-mesh/frontend/js/chat-core.js` | 聊天共享状态/常量、安全转义与格式化、DOM/Bridge/频道身份辅助 | `window.GroupMeshChatInternal`、`runtime`、`state`、`escapeHtml`、`renderMessageBody`、`call` |
+| `plugins/group-mesh/frontend/js/chat-render.js` | 消息与三档附件渲染、滚动锚定、DOM 协调更新与附件卡片局部替换 | `renderMessages`、`renderMessage`、`renderAttachmentHtml`、`patchAttachmentDom`、`messagesOnlyReactionsChanged` |
+| `plugins/group-mesh/frontend/js/chat-video.js` | 视频播放器 HTML、控制条、播放状态与全屏交互 | `renderVideoPlayerHtml`、`initVideoPlayers` |
+| `plugins/group-mesh/frontend/js/chat-preview.js` | 文本只读预览、图片灯箱与 Bridge URL 兼容 | `openTextPreview`、`openLightbox`、`closeLightbox` |
+| `plugins/group-mesh/frontend/js/chat-attachments.js` | 附件分块上传、后台拉取轮询、保存与草稿附件卡片 | `startUpload`、`fetchAttachment`、`startAttachmentPoll`、`stopAllFetchTimers`、`resumeAttachmentPolls` |
+| `plugins/group-mesh/frontend/js/chat-stickers.js` | Emoji 分类/最近使用、表情包导入/发送与选择器 | `loadStickerPacks`、`sendSticker`、`openComposerEmojiPopover`、`setStickerPacks` |
+| `plugins/group-mesh/frontend/js/chat-session.js` | 频道/消息加载、已读、草稿快照、发送与频道状态 | `setSpaceContext`、`setActiveChannel`、`loadMessages`、`sendCurrent`、`resetSpaceState` |
+| `plugins/group-mesh/frontend/js/chat-events.js` | 频道管理弹窗与输入/拖放/播放器/全局事件绑定 | `openChannelModal`、`bindEvents` |
+| `plugins/group-mesh/frontend/js/chat.js` | 聊天入口/对外 facade：依赖注入与 `window.GroupMeshChat` 公共 API | `window.GroupMeshChat`、`init`、`setSpaceContext`、`setVisible`、`stopPolling` |
 | `plugins/group-mesh/frontend/js/lan.js` | 局域网联机网关分片：网卡选择、`loopback`/`lan` 范围切换、手动发布/撤回房间与诊断展示 | `window.GroupMeshLan`、`setSpaceContext`、`loadGatewayStatus`、`publishManualRoom`、`withdrawRoom` |
 | `plugins/group-mesh/frontend/js/app-core.js` | 共享状态、通用格式化/转义工具、弹窗与 Bridge 调用封装 | `window.GroupMeshApp`、`state`、`el`、`escapeHtml`、`iconHtml`、`formatSize`、`formatTime`、`openModal`、`call` |
 | `plugins/group-mesh/frontend/js/app-avatars.js` | 头像安全校验、内存/本地缓存、下载与头像 DOM 渲染 | `avatarCircleHtml`、`requestAvatar`、`getCachedAvatarUrl`、`isSafeAvatarUrl` |
@@ -106,17 +114,25 @@ DOM 结构树（`plugins/group-mesh/frontend/index.html`）：
 脚本装载顺序：
 
 1. `js/files.js`：定义 `window.GroupMeshFiles`，装载期不触碰 DOM
-2. `js/chat.js`：定义 `window.GroupMeshChat`，不依赖主控制器即可装载
-3. `js/lan.js`：定义 `window.GroupMeshLan`，不依赖主控制器即可装载
-4. `js/app-core.js`：建立 `window.GroupMeshApp` 共享状态与通用工具
-5. `js/app-avatars.js`：头像缓存与渲染，依赖 core
-6. `js/app-members.js`：资料/身份组模型与角色弹窗，依赖 core、avatars
-7. `js/app-profile-ui.js`：资料浮卡与编辑交互，依赖 core、avatars、members
-8. `js/app-panels.js`：面板与成员抽屉渲染，依赖 core、avatars、members
-9. `js/app-chrome.js`：三侧栏同步与视图切换，依赖 core
-10. `js/app-sync.js`：全量渲染与长轮询，依赖 core、members、panels、profile-ui、chrome
-11. `js/app-actions.js`：动作与事件委托，依赖以上 app-* 模块
-12. `js/app.js`：初始化 `ChromeClient`、注入插件依赖、执行首屏 `get_status` 并启动长轮询
+2. `js/chat-core.js`：建立 `window.GroupMeshChatInternal` 共享状态/工具，不触碰 DOM
+3. `js/chat-render.js`：消息/附件渲染与协调更新，依赖 core
+4. `js/chat-video.js`：视频播放器，依赖 core
+5. `js/chat-preview.js`：文本预览与图片灯箱，依赖 core
+6. `js/chat-attachments.js`：附件上传/拉取/轮询，依赖 core、render
+7. `js/chat-stickers.js`：表情与表情包，依赖 core
+8. `js/chat-session.js`：频道/消息/草稿/发送，依赖 core、render、attachments
+9. `js/chat-events.js`：频道弹窗与事件绑定，依赖 core、session、stickers、attachments
+10. `js/chat.js`：定义 `window.GroupMeshChat` 入口 facade，不依赖主控制器即可装载
+11. `js/lan.js`：定义 `window.GroupMeshLan`，不依赖主控制器即可装载
+12. `js/app-core.js`：建立 `window.GroupMeshApp` 共享状态与通用工具
+13. `js/app-avatars.js`：头像缓存与渲染，依赖 core
+14. `js/app-members.js`：资料/身份组模型与角色弹窗，依赖 core、avatars
+15. `js/app-profile-ui.js`：资料浮卡与编辑交互，依赖 core、avatars、members
+16. `js/app-panels.js`：面板与成员抽屉渲染，依赖 core、avatars、members
+17. `js/app-chrome.js`：三侧栏同步与视图切换，依赖 core
+18. `js/app-sync.js`：全量渲染与长轮询，依赖 core、members、panels、profile-ui、chrome
+19. `js/app-actions.js`：动作与事件委托，依赖以上 app-* 模块
+20. `js/app.js`：初始化 `ChromeClient`、注入插件依赖、执行首屏 `get_status` 并启动长轮询
 
 动态渲染的类名与属性清单：
 

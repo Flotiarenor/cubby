@@ -98,7 +98,7 @@ class GroupMeshV2FrontendE2ETest(unittest.TestCase):
             encoding='utf-8',
         )
         for source in sorted((PLUGIN_DIR / 'js').glob('*.js')):
-            if source.name in ('chat.js', 'lan.js'):
+            if source.name == 'lan.js' or source.name.startswith('chat'):
                 continue
             (tmp / 'js' / source.name).write_text(
                 source.read_text(encoding='utf-8'),

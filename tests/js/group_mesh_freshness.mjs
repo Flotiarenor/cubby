@@ -257,11 +257,11 @@ function bootHarness(options = {}) {
   loadShellScripts(sandbox, ['chrome-client.js']);
   vm.runInContext(fs.readFileSync(path.join(FRONTEND, 'js', 'files.js'), 'utf8'), sandbox,
     { filename: 'plugins/group-mesh/frontend/js/files.js' });
-  // 内容页脚本按 index.html 的声明顺序装载；本用例不加载 chat/lan，保留其未接线的退路。
+  // 内容页脚本按 index.html 的声明顺序装载；本用例不加载 files/chat*/lan，保留其未接线的退路。
   const indexHtml = fs.readFileSync(path.join(FRONTEND, 'index.html'), 'utf8');
   const appScripts = Array.from(indexHtml.matchAll(/<script\s+src="js\/([^"]+)"/g))
     .map((m) => m[1])
-    .filter((name) => name !== 'files.js' && name !== 'chat.js' && name !== 'lan.js');
+    .filter((name) => name !== 'files.js' && name !== 'lan.js' && !name.startsWith('chat'));
   for (const name of appScripts) {
     vm.runInContext(
       fs.readFileSync(path.join(FRONTEND, 'js', name), 'utf8'),

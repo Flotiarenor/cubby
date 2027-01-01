@@ -291,6 +291,19 @@ STUB_JS = r"""
       }
       if (method === 'send_message') {
         T.sent = T.sent || [];
+        T.uploads = T.uploads || {};
+        var makeSentAttachment = function (ref) {
+          var up = T.uploads[String(ref.upload_id || '')] || {};
+          var mime = String(up.mime || 'application/octet-stream');
+          return {
+            kind: mime.indexOf('image/') === 0 ? 'image' : 'file',
+            name: up.name || 'attachment',
+            mime: mime,
+            size: Number(up.size || 0),
+            sha256: ref.sha256 || up.sha256 || '',
+            upload_id: ref.upload_id || ''
+          };
+        };
         var msg = {
           schema: 'cubby.chat-message/1',
           space_id: args.space_id,
@@ -306,13 +319,36 @@ STUB_JS = r"""
           created_at: 1767225700,
           reply_to: args.reply_to || '',
           body: args.body || '',
-          attachments: [],
-          local: { arrival_seq: 100 + T.sent.length, attachment_state: {} }
+          attachments: (args.attachments || []).map(makeSentAttachment),
+          local: {
+            arrival_seq: 100 + T.sent.length,
+            attachment_states: {}
+          }
         };
+        msg.attachments.forEach(function (att) {
+          msg.local.attachment_states[att.sha256] = {
+            state: 'pinned',
+            bytes_done: att.size,
+            total_bytes: att.size,
+            url: ''
+          };
+        });
+        var wire = JSON.parse(JSON.stringify(msg));
+        delete wire.local;
         T.sent.push({ args: JSON.parse(JSON.stringify(args)), msg: msg });
         var mk = String(args.space_id || '') + ':' + String(args.channel_id || '');
         T.messagesByKey[mk] = (T.messagesByKey[mk] || []).concat([msg]);
-        return Promise.resolve({ success: true, message: msg, delivered_peers: ['dkey_bob'], failed_peers: [] });
+        var sendResult = { success: true, message: wire, delivered_peers: ['dkey_bob'], failed_peers: [] };
+        if (T.holdSend) {
+          T.holdSend = false;
+          return new Promise(function (resolve) {
+            window.__resolveSend = function () {
+              window.__resolveSend = null;
+              resolve(JSON.parse(JSON.stringify(sendResult)));
+            };
+          });
+        }
+        return Promise.resolve(sendResult);
       }
       if (method === 'create_channel') {
         var sid3 = String(args.space_id || '');
@@ -422,23 +458,47 @@ STUB_JS = r"""
         });
       }
       if (method === 'chat_begin_attachment_upload') {
+        T.uploads = T.uploads || {};
+        var uploadId = 'up_' + String(window.__CALLS.length);
+        T.uploads[uploadId] = {
+          name: String(args.name || 'attachment'),
+          mime: String(args.mime || 'application/octet-stream'),
+          size: Number(args.total_size || 0),
+          sha256: String(args.expected_sha256 || '')
+        };
         return Promise.resolve({
           success: true,
-          upload_id: 'up_' + String(window.__CALLS.length),
+          upload_id: uploadId,
           chunk_size: 262144
         });
       }
       if (method === 'chat_append_attachment_chunk') {
+        if (T.holdChunk) {
+          T.holdChunk = false;
+          return new Promise(function (resolve) {
+            window.__resolveChunk = function () {
+              window.__resolveChunk = null;
+              resolve({ success: true });
+            };
+          });
+        }
         return Promise.resolve({ success: true });
       }
       if (method === 'chat_finish_attachment_upload') {
+        var uploaded = (T.uploads || {})[String(args.upload_id || '')] || {};
         return Promise.resolve({
           success: true,
           attachment_ref: {
             upload_id: args.upload_id,
-            sha256: 'f'.repeat(64)
+            sha256: String(uploaded.sha256 || 'f'.repeat(64)),
+            name: String(uploaded.name || 'attachment'),
+            mime: String(uploaded.mime || 'application/octet-stream'),
+            size: Number(uploaded.size || 0)
           }
         });
+      }
+      if (method === 'chat_abort_attachment_upload') {
+        return Promise.resolve({ success: true });
       }
       if (method === 'list_sticker_packs') {
         var packs = (T.stickerPacks || []).map(function (p) {
@@ -886,6 +946,64 @@ class GroupMeshChatE2ETest(unittest.TestCase):
             for call in self._calls('mark_channel_read')
         ), 'mark_channel_read 应携带已知最大 arrival_seq 水位')
 
+    def test_send_success_preserves_new_draft_reply_and_attachment(self) -> None:
+        sid = 'a' * 32
+        data = self._base_data(sid)
+        data['holdSend'] = True
+        self._open_with_stub(data)
+        self._dispatch_view('chat:general')
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var n = document.getElementById('chat-channel-name');"
+            "return Boolean(n && n.textContent.trim() === '综合');"
+        )))
+
+        self.driver.execute_script(
+            "var input = document.getElementById('chat-input');"
+            "input.value = '第一条发送中';"
+            "input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "return typeof window.__resolveSend === 'function';"
+        )), '发送请求未被挂起，无法验证发送期间的新草稿')
+
+        # 请求返回前继续输入下一条、选择回复对象，并上传一个新附件。
+        self.driver.execute_script(
+            "var input = document.getElementById('chat-input');"
+            "input.value = '第二条草稿';"
+            "var reply = document.querySelector('[data-chat-reply=\"m_init_1\"]');"
+            "if (reply) reply.click();"
+            "var fileInput = document.getElementById('chat-file-input');"
+            "var dt = new DataTransfer();"
+            "dt.items.add(new File([new Uint8Array([80,75,3,4,9,8,7])], 'next.zip', {type: 'application/zip'}));"
+            "fileInput.files = dt.files;"
+            "fileInput.dispatchEvent(new Event('change', {bubbles: true}));"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var bar = document.getElementById('chat-attachment-bar');"
+            "return Boolean(bar && bar.querySelectorAll('.gm-pending-card').length === 1);"
+        )), '发送期间上传完成的新附件未进入待发送区')
+
+        self.driver.execute_script("window.__resolveSend();")
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var box = document.getElementById('chat-messages');"
+            "return Boolean(box && box.textContent.indexOf('第一条发送中') >= 0);"
+        )), '发送成功的消息未显示')
+        state = self.driver.execute_script(
+            "var input = document.getElementById('chat-input');"
+            "var bar = document.getElementById('chat-attachment-bar');"
+            "var reply = document.getElementById('chat-reply-bar');"
+            "return {"
+            "  body: input ? input.value : '',"
+            "  pending: bar ? bar.querySelectorAll('.gm-pending-card').length : -1,"
+            "  replyVisible: Boolean(reply && !reply.hidden),"
+            "  pendingText: bar ? bar.textContent : ''"
+            "};"
+        )
+        self.assertEqual(state['body'], '第二条草稿', '发送成功清掉了请求期间新输入的草稿')
+        self.assertEqual(state['pending'], 1, '发送成功移除了请求期间新上传的附件')
+        self.assertTrue(state['replyVisible'], '发送成功清掉了请求期间新选择的回复对象')
+        self.assertIn('next.zip', state['pendingText'])
+
     def test_xss_plain_text_rendering_and_safe_links(self) -> None:
         sid = 'a' * 32
         data = self._base_data(sid)
@@ -1331,6 +1449,53 @@ class GroupMeshChatE2ETest(unittest.TestCase):
             "return window.__REVOKED.some(function (u) { return String(u).indexOf('blob:') === 0; });"
         )), '移除待发送图片后未调用 URL.revokeObjectURL')
 
+    def test_tier3_attachment_cached_state_updates_after_send_refresh(self) -> None:
+        sid = 'a' * 32
+        data = self._base_data(sid)
+        self._open_with_stub(data)
+        self._dispatch_view('chat:general')
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "return Boolean(document.getElementById('chat-file-input'));"
+        )))
+
+        self.driver.execute_script(
+            "var input = document.getElementById('chat-file-input');"
+            "var dt = new DataTransfer();"
+            "dt.items.add(new File([new Uint8Array([80,75,3,4,5,6])], 'sent-pack.zip', {type: 'application/zip'}));"
+            "input.files = dt.files;"
+            "input.dispatchEvent(new Event('change', {bubbles: true}));"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var bar = document.getElementById('chat-attachment-bar');"
+            "return Boolean(bar && bar.querySelectorAll('.gm-pending-card').length === 1);"
+        )), 'Tier 3 附件未完成上传')
+        self.driver.execute_script(
+            "var input = document.getElementById('chat-input');"
+            "input.value = '发送压缩包';"
+            "input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var articles = Array.from(document.querySelectorAll('#chat-messages .gm-chat-msg'));"
+            "var art = articles.filter(function (a) { return a.textContent.indexOf('发送压缩包') >= 0; })[0];"
+            "if (!art) return false;"
+            "var card = art.querySelector('.gm-chat-attachment[data-attachment-sha]');"
+            "var state = card && card.querySelector('.gm-chat-att-state');"
+            "return Boolean(card && state && state.getAttribute('data-state') === 'cached');"
+        )), '发送刷新后 Tier 3 附件仍停留在未缓存状态')
+        card_state = self.driver.execute_script(
+            "var articles = Array.from(document.querySelectorAll('#chat-messages .gm-chat-msg'));"
+            "var art = articles.filter(function (a) { return a.textContent.indexOf('发送压缩包') >= 0; })[0];"
+            "var card = art && art.querySelector('.gm-chat-attachment[data-attachment-sha]');"
+            "return {"
+            "  text: card ? card.querySelector('.gm-chat-att-state').textContent.trim() : '',"
+            "  save: card ? card.querySelectorAll('[data-chat-save]').length : -1,"
+            "  fetch: card ? card.querySelectorAll('[data-chat-fetch]').length : -1,"
+            "};"
+        )
+        self.assertEqual(card_state['text'], '已缓存')
+        self.assertEqual(card_state['save'], 1)
+        self.assertEqual(card_state['fetch'], 0)
+
     def test_three_tier_media_auto_fetch_lazy_thumb_manual_download_and_lightbox(self) -> None:
         sid = 'a' * 32
         tiny_png = (
@@ -1588,6 +1753,148 @@ class GroupMeshChatE2ETest(unittest.TestCase):
             "var z = document.querySelector('[data-attachment-sha=\"" + sha_t3_zip + "\"]');"
             "return Boolean(z && z.querySelector('[data-chat-save]') && z.textContent.indexOf('保存到本地') >= 0);"
         )), '压缩包下载完成后未显示「保存到本地」')
+
+    def test_upload_cancel_and_space_switch_abort_server_staging(self) -> None:
+        sid = 'a' * 32
+        b_sid = 'b' * 32
+        data = self._base_data(sid)
+        data['holdChunk'] = True
+        data['statusById'][b_sid] = make_status(b_sid, '另一空间')
+        data['channelsBySpace'][b_sid] = [make_channel('general', '综合')]
+        data['messagesByKey'][f'{b_sid}:general'] = []
+        self._open_with_stub(data)
+        self._dispatch_view('chat:general')
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var n = document.getElementById('chat-channel-name');"
+            "return Boolean(n && n.textContent.trim() === '综合');"
+        )))
+
+        # 空间 A 上传停在分块请求中，切换空间应立即释放 A 的服务端 staging，
+        # 并把旧引用留在旧空间，不推入空间 B 的草稿。
+        self.driver.execute_script(
+            "var input = document.getElementById('chat-file-input');"
+            "var dt = new DataTransfer();"
+            "dt.items.add(new File([new Uint8Array([80,75,3,4,1,2])], 'space-a.zip', {type: 'application/zip'}));"
+            "input.files = dt.files;"
+            "input.dispatchEvent(new Event('change', {bubbles: true}));"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "return typeof window.__resolveChunk === 'function';"
+        )), '空间 A 上传未进入分块阶段')
+        upload_id = self._calls('chat_append_attachment_chunk')[-1]['args']['upload_id']
+        self.driver.execute_script(
+            "return window.GroupMeshChat.setSpaceContext(arguments[0]);", b_sid
+        )
+        self.assertTrue(wait_until(lambda: any(
+            c['args'].get('upload_id') == upload_id and c['args'].get('space_id') == sid
+            for c in self._calls('chat_abort_attachment_upload')
+        )), '切换空间未向旧空间发送 chat_abort_attachment_upload')
+        self.driver.execute_script("if (window.__resolveChunk) window.__resolveChunk();")
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var s = window.GroupMeshChatInternal.state;"
+            "return s.spaceId === arguments[0] && s.pendingAttachments.length === 0 && s.uploads.length === 0;",
+            b_sid,
+        )), '切换空间后旧上传引用污染了新空间草稿')
+
+        # 同一空间内点取消：同样释放服务端 staging，且迟到的分块响应不能再排回传。
+        self.driver.execute_script(
+            "window.__TEST.holdChunk = true;"
+            "var input = document.getElementById('chat-file-input');"
+            "var dt = new DataTransfer();"
+            "dt.items.add(new File([new Uint8Array([80,75,3,4,9,9])], 'cancel-me.zip', {type: 'application/zip'}));"
+            "input.files = dt.files;"
+            "input.dispatchEvent(new Event('change', {bubbles: true}));"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "return typeof window.__resolveChunk === 'function' && Boolean(document.querySelector('[data-chat-cancel-upload]'));"
+        )), '取消用例上传未进入可取消状态')
+        upload_id_2 = self._calls('chat_append_attachment_chunk')[-1]['args']['upload_id']
+        self.driver.execute_script("document.querySelector('[data-chat-cancel-upload]').click();")
+        self.assertTrue(wait_until(lambda: any(
+            c['args'].get('upload_id') == upload_id_2 and c['args'].get('space_id') == b_sid
+            for c in self._calls('chat_abort_attachment_upload')
+        )), '取消上传未释放服务端 staging')
+        self.driver.execute_script("if (window.__resolveChunk) window.__resolveChunk();")
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var s = window.GroupMeshChatInternal.state;"
+            "var bar = document.getElementById('chat-attachment-bar');"
+            "return s.pendingAttachments.length === 0 && s.uploads.length === 0 && (!bar || bar.querySelectorAll('.gm-pending-card').length === 0);"
+        )), '取消后迟到的分块响应恢复了已取消上传')
+
+    def test_video_survives_unrelated_rerender_and_exits_fullscreen_before_removal(self) -> None:
+        sid = 'a' * 32
+        sha_vid = '2' * 64
+        sha_zip = '4' * 64
+        data = self._base_data(sid)
+        data['fetchBySha'] = {
+            sha_zip: {'success': True, 'state': 'cached', 'bytes_done': 64, 'total_bytes': 64},
+        }
+        data['messagesByKey'][f'{sid}:general'] = [
+            make_message(
+                'm_video_keep',
+                'general',
+                '播放中的视频',
+                attachments=[
+                    {
+                        'kind': 'video',
+                        'name': 'keep.mp4',
+                        'mime': 'video/mp4',
+                        'size': 1024,
+                        'sha256': sha_vid,
+                        'duration_ms': 5000,
+                    },
+                    {'kind': 'file', 'name': 'later.zip', 'mime': 'application/zip', 'size': 64, 'sha256': sha_zip},
+                ],
+                attachment_state={
+                    sha_vid: {
+                        'state': 'cached',
+                        'bytes_done': 1024,
+                        'total_bytes': 1024,
+                        'url': 'https://example.com/keep.mp4',
+                    },
+                },
+                arrival_seq=3,
+            ),
+        ]
+        self._open_with_stub(data)
+        self._dispatch_view('chat:general')
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "return Boolean(document.querySelector('.gm-vplayer video'));"
+        )), '已缓存视频未初始化播放器')
+
+        kept = self.driver.execute_script(
+            "window.__KEEP_PLAYER = document.querySelector('.gm-vplayer');"
+            "window.__KEEP_PLAYER.__keep = 'video';"
+            "window.__KEEP_PLAYER.classList.add('is-fullscreen');"
+            "window.GroupMeshChat.rerenderMessages();"
+            "var now = document.querySelector('.gm-vplayer');"
+            "return {same: now === window.__KEEP_PLAYER, keep: now && now.__keep, fs: now && now.classList.contains('is-fullscreen')};"
+        )
+        self.assertTrue(kept['same'], '无关重绘销毁了正在播放/全屏的视频节点')
+        self.assertEqual(kept['keep'], 'video')
+        self.assertTrue(kept['fs'])
+
+        # 同消息内另一个附件缓存完成只应局部更新该卡片，不能碰视频节点。
+        self.driver.execute_script(
+            "document.querySelector('[data-attachment-sha=\"" + sha_zip + "\"] [data-chat-fetch]').click();"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "return Boolean(document.querySelector('[data-attachment-sha=\"" + sha_zip + "\"] [data-chat-save]'));"
+        )), '同消息其他附件缓存完成后未更新为可保存状态')
+        self.assertTrue(self.driver.execute_script(
+            "return document.querySelector('.gm-vplayer') === window.__KEEP_PLAYER && window.__KEEP_PLAYER.__keep === 'video';"
+        ), '附件局部状态更新替换了同消息内正在播放的视频')
+
+        exited = self.driver.execute_script(
+            "var wrap = window.__KEEP_PLAYER;"
+            "var origExit = wrap._gmExitFs;"
+            "wrap._gmExitFs = function () { window.__EXIT_CALLED = true; return origExit.apply(this, arguments); };"
+            "window.GroupMeshChatInternal.state.messages = [];"
+            "window.GroupMeshChat.rerenderMessages();"
+            "return {called: Boolean(window.__EXIT_CALLED), stillThere: Boolean(document.querySelector('.gm-vplayer'))};"
+        )
+        self.assertTrue(exited['called'], '移除旧消息前未对旧播放器调用 _gmExitFs 恢复宿主全屏/导航')
+        self.assertFalse(exited['stillThere'])
 
     def test_sticker_packs_send_import_remove_delete_and_chat_collect(self) -> None:
         sid = 'a' * 32

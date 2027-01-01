@@ -490,9 +490,16 @@ if (iv) {
 }
 
 // ---- 6. group-mesh 聊天渲染与链接协议白名单实测 ----
-const chatApi = runScript(read('plugins/group-mesh/frontend/js/chat.js'), 'GroupMeshChat');
+const groupMeshIndex = read('plugins/group-mesh/frontend/index.html');
+const groupMeshChatScripts = Array.from(
+  groupMeshIndex.matchAll(/<script\s+src="js\/(chat[^"]*\.js)"/g),
+).map((m) => `plugins/group-mesh/frontend/js/${m[1]}`);
+const chatApi = runScript(
+  groupMeshChatScripts.map((rel) => read(rel)).join('\n'),
+  'GroupMeshChat',
+);
 if (!chatApi || typeof chatApi.renderMessageBody !== 'function' || typeof chatApi.renderMessage !== 'function') {
-  failures.push('group-mesh/js/chat.js: 未导出 GroupMeshChat 渲染函数');
+  failures.push('group-mesh/js/chat*.js: 未导出 GroupMeshChat 渲染函数');
 } else {
   const xssBody = `${PAYLOAD} https://example.com/a?x=1&y="2" javascript:alert(1) data:text/html,<script>alert(1)</script>`;
   const renderedBody = chatApi.renderMessageBody(xssBody);
