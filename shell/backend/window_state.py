@@ -124,6 +124,7 @@ _GWLP_WNDPROC = -4
 _WM_NCDESTROY = 0x0082
 _WM_NCCALCSIZE = 0x0083
 _WM_NCLBUTTONDOWN = 0x00A1
+_VK_LBUTTON = 0x01
 _SWP_NOSIZE = 0x0001
 _SWP_NOMOVE = 0x0002
 _SWP_NOZORDER = 0x0004
@@ -131,6 +132,13 @@ _SWP_NOACTIVATE = 0x0010
 _SWP_FRAMECHANGED = 0x0020
 _SM_CYFRAME = 33
 _SM_CXPADDEDBORDER = 92
+_ABM_GETSTATE = 0x00000004
+_ABM_GETTASKBARPOS = 0x00000005
+_ABS_AUTOHIDE = 0x0000001
+_ABE_LEFT = 0
+_ABE_TOP = 1
+_ABE_RIGHT = 2
+_ABE_BOTTOM = 3
 _HT_MAP: Dict[str, int] = {
     'caption': 2,
     'left': 10,
@@ -162,125 +170,267 @@ def _windows_hwnd(window: Any) -> int:
         return 0
 
 
+def _invoke_on_ui(window: Any, fn: Any, *, async_: bool = True) -> bool:
+    """将回调封送到 WinForms STA UI 线程执行（非 UI 线程调 ReleaseCapture 会静默失效）。"""
+    native = getattr(window, 'native', None)
+    if native is None:
+        fn()
+        return True
+    try:
+        if not getattr(native, 'InvokeRequired', False):
+            fn()
+            return True
+        from System import Action  # type: ignore[import-not-found]
+        delegate = Action(fn)
+        if async_ and hasattr(native, 'BeginInvoke'):
+            native.BeginInvoke(delegate)
+        elif hasattr(native, 'Invoke'):
+            native.Invoke(delegate)
+        else:
+            fn()
+        return True
+    except Exception as e:
+        log.debug(f'[WindowState] UI 线程封送回退直接调用: {e}')
+        fn()
+        return True
+
+
+def _win32_is_zoomed(hwnd: int) -> bool:
+    if sys.platform != 'win32' or not hwnd:
+        return False
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    fn = user32.IsZoomed
+    fn.argtypes = [wintypes.HWND]
+    fn.restype = wintypes.BOOL
+    return bool(fn(hwnd))
+
+
 def install_windows_frameless_chrome(window: Any) -> bool:
     """在 Windows 原生可调尺寸窗口上去除系统标题栏，同时保留：
 
     - 边缘与四角的系统原生缩放手势与鼠标箭头；
-    - 最大化严格贴合工作区（rcWork），绝不遮挡 Windows 任务栏；
+    - 最大化严格贴合工作区（rcWork）并兼顾自动隐藏任务栏，绝不遮挡任务栏；
     - Windows 11 原生圆角、阴影与 Aero Snap 贴靠。
     """
     if sys.platform != 'win32':
         return False
-    hwnd = _windows_hwnd(window)
-    if not hwnd:
-        return False
-    with _state_lock:
-        if hwnd in _installed_wndprocs:
-            return True
+    result = [False]
 
-    try:
-        from ctypes import wintypes
-
-        class _RECT(ctypes.Structure):
-            _fields_ = [
-                ('left', wintypes.LONG),
-                ('top', wintypes.LONG),
-                ('right', wintypes.LONG),
-                ('bottom', wintypes.LONG),
-            ]
-
-        class _NCCALCSIZE_PARAMS(ctypes.Structure):
-            _fields_ = [('rgrc', _RECT * 3), ('lppos', ctypes.c_void_p)]
-
-        class _MARGINS(ctypes.Structure):
-            _fields_ = [
-                ('cxLeftWidth', ctypes.c_int),
-                ('cxRightWidth', ctypes.c_int),
-                ('cyTopHeight', ctypes.c_int),
-                ('cyBottomHeight', ctypes.c_int),
-            ]
-
-        user32 = ctypes.windll.user32
-        dwmapi = ctypes.windll.dwmapi
-        is_64 = ctypes.sizeof(ctypes.c_void_p) == 8
-        lresult_t = ctypes.c_ssize_t
-        wparam_t = ctypes.c_size_t
-        lparam_t = ctypes.c_ssize_t
-        wndproc_t = ctypes.WINFUNCTYPE(lresult_t, wintypes.HWND, wintypes.UINT, wparam_t, lparam_t)
-
-        set_wnd_long = user32.SetWindowLongPtrW if is_64 else user32.SetWindowLongW
-        set_wnd_long.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
-        set_wnd_long.restype = ctypes.c_void_p
-
-        call_wnd_proc = user32.CallWindowProcW
-        call_wnd_proc.argtypes = [ctypes.c_void_p, wintypes.HWND, wintypes.UINT, wparam_t, lparam_t]
-        call_wnd_proc.restype = lresult_t
-
-        is_zoomed = user32.IsZoomed
-        is_zoomed.argtypes = [wintypes.HWND]
-        is_zoomed.restype = wintypes.BOOL
-
-        get_dpi_for_window = getattr(user32, 'GetDpiForWindow', None)
-        if get_dpi_for_window is not None:
-            get_dpi_for_window.argtypes = [wintypes.HWND]
-            get_dpi_for_window.restype = wintypes.UINT
-        get_metrics_dpi = getattr(user32, 'GetSystemMetricsForDpi', None)
-        if get_metrics_dpi is not None:
-            get_metrics_dpi.argtypes = [ctypes.c_int, wintypes.UINT]
-            get_metrics_dpi.restype = ctypes.c_int
-
-        def _frame_y(target_hwnd: int) -> int:
-            if get_dpi_for_window is not None and get_metrics_dpi is not None:
-                dpi = int(get_dpi_for_window(target_hwnd)) or 96
-                return int(get_metrics_dpi(_SM_CYFRAME, dpi)) + int(get_metrics_dpi(_SM_CXPADDEDBORDER, dpi))
-            return int(user32.GetSystemMetrics(_SM_CYFRAME)) + int(user32.GetSystemMetrics(_SM_CXPADDEDBORDER))
-
-        orig_holder = [0]
-
-        @wndproc_t
-        def _wndproc(h: int, msg: int, wp: int, lp: int) -> int:
-            orig = orig_holder[0]
-            if msg == _WM_NCCALCSIZE and wp != 0 and lp != 0:
-                params = ctypes.cast(lp, ctypes.POINTER(_NCCALCSIZE_PARAMS)).contents
-                orig_top = int(params.rgrc[0].top)
-                call_wnd_proc(orig, h, msg, wp, lp)
-                if is_zoomed(h):
-                    params.rgrc[0].top = orig_top + _frame_y(h)
-                else:
-                    params.rgrc[0].top = orig_top
-                return 0
-            if msg == _WM_NCDESTROY:
-                set_wnd_long(h, _GWLP_WNDPROC, orig)
-                with _state_lock:
-                    _installed_wndprocs.pop(h, None)
-            return int(call_wnd_proc(orig, h, msg, wp, lp))
-
-        cb_ptr = ctypes.cast(_wndproc, ctypes.c_void_p).value
-        if not cb_ptr:
-            return False
-        prev = set_wnd_long(hwnd, _GWLP_WNDPROC, cb_ptr)
-        if not prev:
-            return False
-        orig_holder[0] = int(prev)
+    def _do_install() -> None:
+        hwnd = _windows_hwnd(window)
+        if not hwnd:
+            return
         with _state_lock:
-            _installed_wndprocs[hwnd] = (_wndproc, int(prev))
+            if hwnd in _installed_wndprocs:
+                result[0] = True
+                return
+        try:
+            from ctypes import wintypes
 
-        margins = _MARGINS(0, 0, 1, 0)
-        dwmapi.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(margins))
-        user32.SetWindowPos(
-            hwnd,
-            0,
-            0,
-            0,
-            0,
-            0,
-            _SWP_NOMOVE | _SWP_NOSIZE | _SWP_NOZORDER | _SWP_NOACTIVATE | _SWP_FRAMECHANGED,
+            class _RECT(ctypes.Structure):
+                _fields_ = [
+                    ('left', wintypes.LONG),
+                    ('top', wintypes.LONG),
+                    ('right', wintypes.LONG),
+                    ('bottom', wintypes.LONG),
+                ]
+
+            class _NCCALCSIZE_PARAMS(ctypes.Structure):
+                _fields_ = [('rgrc', _RECT * 3), ('lppos', ctypes.c_void_p)]
+
+            class _MARGINS(ctypes.Structure):
+                _fields_ = [
+                    ('cxLeftWidth', ctypes.c_int),
+                    ('cxRightWidth', ctypes.c_int),
+                    ('cyTopHeight', ctypes.c_int),
+                    ('cyBottomHeight', ctypes.c_int),
+                ]
+
+            class _APPBARDATA(ctypes.Structure):
+                _fields_ = [
+                    ('cbSize', wintypes.DWORD),
+                    ('hWnd', wintypes.HWND),
+                    ('uCallbackMessage', wintypes.UINT),
+                    ('uEdge', wintypes.UINT),
+                    ('rc', _RECT),
+                    ('lParam', ctypes.c_ssize_t),
+                ]
+
+            user32 = ctypes.windll.user32
+            dwmapi = ctypes.windll.dwmapi
+            shell32 = ctypes.windll.shell32
+            is_64 = ctypes.sizeof(ctypes.c_void_p) == 8
+            lresult_t = ctypes.c_ssize_t
+            wparam_t = ctypes.c_size_t
+            lparam_t = ctypes.c_ssize_t
+            wndproc_t = ctypes.WINFUNCTYPE(lresult_t, wintypes.HWND, wintypes.UINT, wparam_t, lparam_t)
+
+            set_wnd_long = user32.SetWindowLongPtrW if is_64 else user32.SetWindowLongW
+            set_wnd_long.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
+            set_wnd_long.restype = ctypes.c_void_p
+
+            call_wnd_proc = user32.CallWindowProcW
+            call_wnd_proc.argtypes = [ctypes.c_void_p, wintypes.HWND, wintypes.UINT, wparam_t, lparam_t]
+            call_wnd_proc.restype = lresult_t
+
+            is_zoomed = user32.IsZoomed
+            is_zoomed.argtypes = [wintypes.HWND]
+            is_zoomed.restype = wintypes.BOOL
+
+            set_window_pos = user32.SetWindowPos
+            set_window_pos.argtypes = [
+                wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                ctypes.c_int, ctypes.c_int, wintypes.UINT,
+            ]
+            set_window_pos.restype = wintypes.BOOL
+
+            extend_frame = dwmapi.DwmExtendFrameIntoClientArea
+            extend_frame.argtypes = [wintypes.HWND, ctypes.POINTER(_MARGINS)]
+            extend_frame.restype = ctypes.c_long
+
+            sh_appbar = shell32.SHAppBarMessage
+            sh_appbar.argtypes = [wintypes.DWORD, ctypes.POINTER(_APPBARDATA)]
+            sh_appbar.restype = ctypes.c_size_t
+
+            get_dpi_for_window = getattr(user32, 'GetDpiForWindow', None)
+            if get_dpi_for_window is not None:
+                get_dpi_for_window.argtypes = [wintypes.HWND]
+                get_dpi_for_window.restype = wintypes.UINT
+            get_metrics_dpi = getattr(user32, 'GetSystemMetricsForDpi', None)
+            if get_metrics_dpi is not None:
+                get_metrics_dpi.argtypes = [ctypes.c_int, wintypes.UINT]
+                get_metrics_dpi.restype = ctypes.c_int
+
+            def _frame_y(target_hwnd: int) -> int:
+                if get_dpi_for_window is not None and get_metrics_dpi is not None:
+                    dpi = int(get_dpi_for_window(target_hwnd)) or 96
+                    return int(get_metrics_dpi(_SM_CYFRAME, dpi)) + int(get_metrics_dpi(_SM_CXPADDEDBORDER, dpi))
+                return int(user32.GetSystemMetrics(_SM_CYFRAME)) + int(user32.GetSystemMetrics(_SM_CXPADDEDBORDER))
+
+            def _inset_for_autohide_taskbar(rect: _RECT) -> None:
+                abd = _APPBARDATA()
+                abd.cbSize = ctypes.sizeof(_APPBARDATA)
+                state = int(sh_appbar(_ABM_GETSTATE, ctypes.byref(abd)))
+                if not (state & _ABS_AUTOHIDE):
+                    return
+                if not sh_appbar(_ABM_GETTASKBARPOS, ctypes.byref(abd)):
+                    return
+                edge = int(abd.uEdge)
+                if edge == _ABE_BOTTOM:
+                    rect.bottom -= 1
+                elif edge == _ABE_TOP:
+                    rect.top += 1
+                elif edge == _ABE_LEFT:
+                    rect.left += 1
+                elif edge == _ABE_RIGHT:
+                    rect.right -= 1
+
+            orig_holder = [0]
+
+            @wndproc_t
+            def _wndproc(h: int, msg: int, wp: int, lp: int) -> int:
+                orig = orig_holder[0]
+                if msg == _WM_NCCALCSIZE and wp != 0 and lp != 0:
+                    params = ctypes.cast(lp, ctypes.POINTER(_NCCALCSIZE_PARAMS)).contents
+                    orig_top = int(params.rgrc[0].top)
+                    call_wnd_proc(orig, h, msg, wp, lp)
+                    if is_zoomed(h):
+                        params.rgrc[0].top = orig_top + _frame_y(h)
+                        _inset_for_autohide_taskbar(params.rgrc[0])
+                    else:
+                        params.rgrc[0].top = orig_top
+                    return 0
+                if msg == _WM_NCDESTROY:
+                    set_wnd_long(h, _GWLP_WNDPROC, orig)
+                    with _state_lock:
+                        _installed_wndprocs.pop(h, None)
+                return int(call_wnd_proc(orig, h, msg, wp, lp))
+
+            cb_ptr = ctypes.cast(_wndproc, ctypes.c_void_p).value
+            if not cb_ptr:
+                return
+            prev = set_wnd_long(hwnd, _GWLP_WNDPROC, cb_ptr)
+            if not prev:
+                return
+            orig_holder[0] = int(prev)
+            with _state_lock:
+                _installed_wndprocs[hwnd] = (_wndproc, int(prev))
+
+            margins = _MARGINS(0, 0, 1, 0)
+            extend_frame(hwnd, ctypes.byref(margins))
+            set_window_pos(
+                hwnd,
+                0,
+                0,
+                0,
+                0,
+                0,
+                _SWP_NOMOVE | _SWP_NOSIZE | _SWP_NOZORDER | _SWP_NOACTIVATE | _SWP_FRAMECHANGED,
+            )
+            log.info('[WindowState] 已启用 Windows 无标题栏可缩放原生窗口帧')
+            result[0] = True
+        except Exception as e:
+            log.warning(f'[WindowState] 启用 Windows 原生无标题栏帧失败: {e}')
+
+    _invoke_on_ui(window, _do_install, async_=False)
+    return result[0]
+
+
+def bind_windows_state_events(window: Any) -> None:
+    """监听窗口最大化/还原/缩放事件并推送给前端，确保顶栏图标与顶边缩放热区始终同步。"""
+    if window is None or not hasattr(window, 'events'):
+        return
+    last_pushed: list[bool | None] = [None]
+
+    def _sync_to_frontend() -> None:
+        global _last_maximized
+        hwnd = _windows_hwnd(window)
+        if not hwnd:
+            return
+        zoomed = _win32_is_zoomed(hwnd)
+        with _state_lock:
+            _last_maximized = zoomed
+        if last_pushed[0] is zoomed:
+            return
+        last_pushed[0] = zoomed
+        js_bool = 'true' if zoomed else 'false'
+        script = (
+            "window.dispatchEvent(new CustomEvent('cubby:window-state',"
+            f" {{ detail: {{ maximized: {js_bool} }} }}));"
         )
-        log.info('[WindowState] 已启用 Windows 无标题栏可缩放原生窗口帧')
-        return True
-    except Exception as e:
-        log.warning(f'[WindowState] 启用 Windows 原生无标题栏帧失败: {e}')
-        return False
+        run_js = getattr(window, 'run_js', None)
+        if callable(run_js):
+            try:
+                run_js(script)
+            except Exception:
+                pass
+
+    for ev_name in ('maximized', 'restored', 'resized'):
+        ev = getattr(window.events, ev_name, None)
+        if ev is not None:
+            try:
+                ev += lambda *_a, **_k: _sync_to_frontend()
+            except Exception:
+                pass
+
+
+def get_window_state() -> Dict[str, Any]:
+    """返回桌面窗口当前最大化与全屏态（前端初始化同步用）。"""
+    global _last_maximized
+    window = _first_window()
+    if window is None:
+        return {'success': False, 'error': NO_WINDOW_ERROR, 'desktop': False, 'maximized': False}
+    hwnd = _windows_hwnd(window)
+    if hwnd:
+        zoomed = _win32_is_zoomed(hwnd)
+        with _state_lock:
+            _last_maximized = zoomed
+    else:
+        with _state_lock:
+            zoomed = _last_maximized
+    return {'success': True, 'desktop': True, 'maximized': zoomed}
 
 
 def _post_nc_lbuttondown(hit_test: int) -> Dict[str, Any]:
@@ -290,14 +440,41 @@ def _post_nc_lbuttondown(hit_test: int) -> Dict[str, Any]:
     hwnd = _windows_hwnd(window)
     if not hwnd:
         return {'success': False, 'error': '当前平台不支持原生拖动/缩放', 'desktop': True}
-    try:
-        user32 = ctypes.windll.user32
-        user32.ReleaseCapture()
-        user32.PostMessageW(hwnd, _WM_NCLBUTTONDOWN, hit_test, 0)
-        return {'success': True, 'desktop': True}
-    except Exception as e:
-        log.error(f'[WindowState] 触发原生窗口手势失败: {e}')
-        return {'success': False, 'error': str(e), 'desktop': True}
+
+    def _run_on_ui() -> None:
+        try:
+            from ctypes import wintypes
+
+            user32 = ctypes.windll.user32
+            get_key = user32.GetAsyncKeyState
+            get_key.argtypes = [ctypes.c_int]
+            get_key.restype = ctypes.c_short
+            if not (int(get_key(_VK_LBUTTON)) & 0x8000):
+                return
+
+            get_cursor = user32.GetCursorPos
+            get_cursor.argtypes = [ctypes.POINTER(wintypes.POINT)]
+            get_cursor.restype = wintypes.BOOL
+            pt = wintypes.POINT()
+            if not get_cursor(ctypes.byref(pt)):
+                return
+
+            release_capture = user32.ReleaseCapture
+            release_capture.argtypes = []
+            release_capture.restype = wintypes.BOOL
+
+            post_msg = user32.PostMessageW
+            post_msg.argtypes = [wintypes.HWND, wintypes.UINT, ctypes.c_size_t, ctypes.c_ssize_t]
+            post_msg.restype = wintypes.BOOL
+
+            lparam = ctypes.c_ssize_t(((int(pt.y) & 0xFFFF) << 16) | (int(pt.x) & 0xFFFF)).value
+            release_capture()
+            post_msg(hwnd, _WM_NCLBUTTONDOWN, hit_test, lparam)
+        except Exception as e:
+            log.error(f'[WindowState] UI 线程触发原生窗口手势失败: {e}')
+
+    _invoke_on_ui(window, _run_on_ui, async_=True)
+    return {'success': True, 'desktop': True}
 
 
 def start_window_drag() -> Dict[str, Any]:
@@ -306,7 +483,7 @@ def start_window_drag() -> Dict[str, Any]:
 
 
 def start_window_resize(edge: Any = 'top') -> Dict[str, Any]:
-    """触发指定边缘/角的原生窗口缩放（用于顶边 4px 缩放热区）。"""
+    """触发指定边缘/角的原生窗口缩放（用于顶边 6px 缩放热区）。"""
     key = str(edge or '').strip().lower()
     ht = _HT_MAP.get(key)
     if ht is None or key == 'caption':
@@ -336,7 +513,7 @@ def toggle_maximize_window() -> Dict[str, Any]:
     try:
         hwnd = _windows_hwnd(window)
         if hwnd:
-            currently_maximized = bool(ctypes.windll.user32.IsZoomed(hwnd))
+            currently_maximized = _win32_is_zoomed(hwnd)
         else:
             with _state_lock:
                 currently_maximized = _last_maximized

@@ -123,25 +123,26 @@ html, body {
 .shell-resize-top-right {
   position: absolute;
   top: 0;
-  height: 5px;
+  height: 6px;
   z-index: 60;
+  pointer-events: auto;
 }
 
 .shell-resize-top {
-  left: 8px;
-  right: 8px;
+  left: 10px;
+  right: 10px;
   cursor: ns-resize;
 }
 
 .shell-resize-top-left {
   left: 0;
-  width: 8px;
+  width: 10px;
   cursor: nwse-resize;
 }
 
 .shell-resize-top-right {
   right: 0;
-  width: 8px;
+  width: 10px;
   cursor: nesw-resize;
 }
 

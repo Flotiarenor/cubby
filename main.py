@@ -53,13 +53,17 @@ from shell.backend.plugin_manager import PluginManager
 from shell.backend.shell_info import ShellInfo, stored_log_level
 from shell.backend.shell_prefs import ShellPrefs
 from shell.backend.window_state import (
+    bind_windows_state_events,
+    install_windows_frameless_chrome,
+)
+from shell.backend.window_state import (
     close_window as close_desktop_window,
 )
 from shell.backend.window_state import (
     get_state as window_fullscreen_state,
 )
 from shell.backend.window_state import (
-    install_windows_frameless_chrome,
+    get_window_state as get_desktop_window_state,
 )
 from shell.backend.window_state import (
     minimize_window as minimize_desktop_window,
@@ -914,6 +918,7 @@ def _run_app(config, manager, web_only: bool | None = None, fallback_reason: str
         'system_minimize_window': minimize_desktop_window,
         'system_toggle_maximize_window': toggle_maximize_desktop_window,
         'system_close_window': close_desktop_window,
+        'system_get_window_state': get_desktop_window_state,
         'system_start_window_drag': start_desktop_window_drag,
         'system_start_window_resize': start_desktop_window_resize,
         # 插件设置弹窗的目录选择器（shell/base.js 的 type:"directory"）用它列盘符/子目录；
@@ -983,7 +988,12 @@ def _run_desktop_window(config, manager, api, host, port):
     )
     if is_win and window is not None and hasattr(window, 'events'):
         try:
-            window.events.shown += lambda: install_windows_frameless_chrome(window)
+            before_show = getattr(window.events, 'before_show', None)
+            if before_show is not None:
+                before_show += lambda: install_windows_frameless_chrome(window)
+            else:
+                window.events.shown += lambda: install_windows_frameless_chrome(window)
+            bind_windows_state_events(window)
         except Exception as exc:
             log.debug(f'[Cubby] 注册无标题栏窗口钩子失败: {exc}')
     # 窗口已建：此后 system_*_window_fullscreen 才有对象可操作（--web-only 不会走到这里，

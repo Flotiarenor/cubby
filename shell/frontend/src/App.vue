@@ -60,6 +60,18 @@ function toggleNavCollapsed(): void {
 
 function onPywebviewReady(): void {
   isDesktopWindow.value = Boolean((window as any).pywebview)
+  if (isDesktopWindow.value) {
+    void bridge.call('system_get_window_state').then((res: any) => {
+      if (res && typeof res.maximized === 'boolean') isMaximized.value = res.maximized
+    }).catch(() => {})
+  }
+}
+
+function onWindowStateEvent(e: Event): void {
+  const detail = (e as CustomEvent<{ maximized?: boolean }>).detail
+  if (detail && typeof detail.maximized === 'boolean') {
+    isMaximized.value = detail.maximized
+  }
 }
 
 async function minimizeWindow(): Promise<void> {
@@ -700,6 +712,12 @@ onMounted(async () => {
   window.addEventListener('beforeunload', onPageHide)
   window.addEventListener('pagehide', onPageHide)
   window.addEventListener('pywebviewready', onPywebviewReady)
+  window.addEventListener('cubby:window-state', onWindowStateEvent)
+  if (isDesktopWindow.value) {
+    void bridge.call('system_get_window_state').then((res: any) => {
+      if (res && typeof res.maximized === 'boolean') isMaximized.value = res.maximized
+    }).catch(() => {})
+  }
   // 壳页面自己拖分隔条时（导航栏），splitter.js 走这个回调而不是 postMessage
   ;(window as any).__obxVarCommit = commitAppearanceVar
 })
@@ -715,6 +733,7 @@ onUnmounted(() => {
   window.removeEventListener('beforeunload', onPageHide)
   window.removeEventListener('pagehide', onPageHide)
   window.removeEventListener('pywebviewready', onPywebviewReady)
+  window.removeEventListener('cubby:window-state', onWindowStateEvent)
   delete (window as any).__obxVarCommit
 })
 
@@ -786,7 +805,7 @@ watch(
         @mousedown="startWindowResize('top-right', $event)"
       />
       <div
-        class="shell-titlebar-drag pywebview-drag-region"
+        class="shell-titlebar-drag"
         @mousedown="startWindowDrag"
         @dblclick="toggleMaximizeWindow"
       >
