@@ -677,6 +677,29 @@
         </div>
       </div>
     </div>
+
+    <!-- 弹窗：纯文本附件轻量预览（严格白名单 + 512 KiB 上限 + textContent 安全渲染） -->
+    <div id="chat-text-preview-modal" class="modal">
+      <div class="modal-box gm-modal-box gm-text-preview-modal-box obx-anim-scale">
+        <div class="gm-modal-head">
+          <div class="gm-modal-title-wrap">
+            <h3 id="chat-text-preview-title">文本预览</h3>
+            <p class="gm-modal-sub" id="chat-text-preview-meta"></p>
+          </div>
+          <button type="button" class="gm-modal-close" data-close-modal="chat-text-preview-modal" aria-label="关闭">×</button>
+        </div>
+        <div class="modal-body gm-text-preview-body">
+          <div id="chat-text-preview-notice" class="gm-text-preview-notice" role="status" hidden></div>
+          <div id="chat-text-preview-state" class="gm-text-preview-state" role="status" hidden></div>
+          <pre id="chat-text-preview-content" class="gm-text-preview-pre obx-scroll" hidden></pre>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn gm-footer-lead" id="btn-text-preview-copy" disabled>复制全文</button>
+          <button type="button" class="btn" id="btn-text-preview-save">保存到本地</button>
+          <button type="button" class="btn btn-primary" data-close-modal="chat-text-preview-modal">关闭</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <script src="js/files.js"></script>

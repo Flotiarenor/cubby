@@ -34,6 +34,12 @@
     '.ppt': true, '.pptx': true, '.md': true, '.txt': true, '.csv': true,
     '.json': true, '.rtf': true, '.odt': true
   };
+  var TEXT_PREVIEW_EXTS = {
+    '.txt': true, '.md': true, '.markdown': true, '.json': true, '.csv': true,
+    '.log': true, '.yaml': true, '.yml': true, '.ini': true, '.toml': true,
+    '.cfg': true, '.conf': true
+  };
+  var TEXT_PREVIEW_MAX_BYTES = 512 * 1024;
   var AUDIO_EXTS = {
     '.mp3': true, '.wav': true, '.flac': true, '.ogg': true, '.m4a': true,
     '.opus': true, '.aac': true, '.wma': true
@@ -144,6 +150,13 @@
   var sharedLightboxSaveBtn = null;
   var origBridgeOriginalUrl = null;
   var fallbackLightboxEl = null;
+  var textPreviewState = {
+    sha: '',
+    text: '',
+    truncated: false,
+    seq: 0,
+    controller: null
+  };
   var state = {
     spaceId: '',
     channels: [],
@@ -504,6 +517,41 @@
 
   function isVideoPreviewMime(mime) {
     return Object.prototype.hasOwnProperty.call(VIDEO_MIME_WHITELIST, String(mime || '').toLowerCase());
+  }
+
+  function isTextPreviewableAttachment(att) {
+    if (!att) { return false; }
+    var ext = extractFileExt(String(att.name || ''));
+    return Boolean(ext && Object.prototype.hasOwnProperty.call(TEXT_PREVIEW_EXTS, ext));
+  }
+
+  function sanitizeTextBlobUrl(raw) {
+    if (typeof raw !== 'string') { return ''; }
+    var value = raw.trim();
+    if (!value || /[\u0000-\u001f\u007f]/.test(value)) { return ''; }
+    if (value.charAt(0) === '/') {
+      return value.charAt(1) === '/' ? '' : value;
+    }
+    if (/^https?:\/\//i.test(value)) { return value; }
+    if (/^data:text\/plain(?:;[a-z0-9._+-]+=[^;,]+)*(?:;base64)?,/i.test(value)) {
+      return value;
+    }
+    return '';
+  }
+
+  function buildChatBlobUrl(spaceId, sha) {
+    return '/api/group-mesh/chat-blob/' +
+      encodeURIComponent(String(spaceId || '')) + '/' +
+      encodeURIComponent(String(sha || ''));
+  }
+
+  function countTextLines(text) {
+    if (!text) { return 0; }
+    var lines = String(text).split(/\r\n|\r|\n/);
+    if (lines.length > 1 && lines[lines.length - 1] === '') {
+      lines.pop();
+    }
+    return lines.length;
   }
 
   function extractFileExt(name) {
@@ -904,7 +952,12 @@
     var actionHtml = '';
     if (sha) {
       if (code === 'cached') {
-        actionHtml = '<button type="button" class="btn btn-sm gm-file-action-btn" data-chat-save="' +
+        var previewBtnHtml = isTextPreviewableAttachment(attachment)
+          ? ('<button type="button" class="btn btn-sm gm-file-action-btn" data-chat-text-preview="' +
+              escapeHtml(sha) + '">' + iconSvg('file-text') + '<span>预览</span></button>')
+          : '';
+        actionHtml = previewBtnHtml +
+          '<button type="button" class="btn btn-sm gm-file-action-btn" data-chat-save="' +
           escapeHtml(sha) + '">' + iconSvg('download') + '<span>保存到本地</span></button>';
       } else if (code === 'fetching') {
         actionHtml = '<span class="gm-file-pct-pill">' +
@@ -3354,6 +3407,315 @@
     return null;
   }
 
+  function findAttachmentAndState(sha) {
+    var target = String(sha || '');
+    if (!target) { return null; }
+    for (var i = 0; i < state.messages.length; i += 1) {
+      var msg = state.messages[i];
+      var atts = msg && msg.attachments;
+      if (!Array.isArray(atts)) { continue; }
+      for (var j = 0; j < atts.length; j += 1) {
+        if (atts[j] && String(atts[j].sha256 || '') === target) {
+          return {
+            message: msg,
+            attachment: atts[j],
+            entry: attachmentStateOf(msg, atts[j], state.attachmentStates)
+          };
+        }
+      }
+    }
+    return null;
+  }
+
+  function resetTextPreviewState() {
+    textPreviewState.seq += 1;
+    if (textPreviewState.controller) {
+      try { textPreviewState.controller.abort(); } catch (_e) { /* 忽略中止异常 */ }
+      textPreviewState.controller = null;
+    }
+    textPreviewState.sha = '';
+    textPreviewState.text = '';
+    textPreviewState.truncated = false;
+    var preEl = el('chat-text-preview-content');
+    if (preEl) {
+      preEl.textContent = '';
+      preEl.hidden = true;
+    }
+    var noticeEl = el('chat-text-preview-notice');
+    if (noticeEl) {
+      noticeEl.textContent = '';
+      noticeEl.hidden = true;
+    }
+    var stateEl = el('chat-text-preview-state');
+    if (stateEl) {
+      stateEl.textContent = '';
+      stateEl.classList.remove('is-error');
+      stateEl.hidden = true;
+    }
+    var copyBtn = el('btn-text-preview-copy');
+    if (copyBtn) { copyBtn.disabled = true; }
+  }
+
+  function showTextPreviewError(message) {
+    var stateEl = el('chat-text-preview-state');
+    var preEl = el('chat-text-preview-content');
+    var noticeEl = el('chat-text-preview-notice');
+    var copyBtn = el('btn-text-preview-copy');
+    if (preEl) {
+      preEl.textContent = '';
+      preEl.hidden = true;
+    }
+    if (noticeEl) {
+      noticeEl.textContent = '';
+      noticeEl.hidden = true;
+    }
+    if (stateEl) {
+      stateEl.textContent = String(message || '读取文件内容失败');
+      stateEl.classList.add('is-error');
+      stateEl.hidden = false;
+    }
+    if (copyBtn) { copyBtn.disabled = true; }
+  }
+
+  function tryDecodeStrict(bytes, encoding, maxTailTrim) {
+    if (typeof TextDecoder === 'undefined') { return null; }
+    var decoder;
+    try {
+      decoder = new TextDecoder(encoding, { fatal: true });
+    } catch (_e) {
+      return null;
+    }
+    var trims = maxTailTrim > 0 ? maxTailTrim : 0;
+    for (var trim = 0; trim <= trims; trim += 1) {
+      if (trim > 0 && bytes.byteLength <= trim) { break; }
+      var view = trim > 0 ? bytes.subarray(0, bytes.byteLength - trim) : bytes;
+      try {
+        return decoder.decode(view);
+      } catch (_e2) {
+        if (trim === trims) { return null; }
+      }
+    }
+    return null;
+  }
+
+  // 与 document-reader 的解码顺序一致：BOM → UTF-8 自证 → GB18030 → UTF-8 替换兜底
+  function decodeTextBytes(bytes, isTruncated) {
+    if (!bytes || !bytes.byteLength) { return { text: '', encoding: 'UTF-8' }; }
+    if (typeof TextDecoder === 'undefined') {
+      var fallback = '';
+      for (var i = 0; i < bytes.length; i += 1) {
+        fallback += String.fromCharCode(bytes[i]);
+      }
+      try { return { text: decodeURIComponent(escape(fallback)), encoding: 'UTF-8' }; }
+      catch (_e) { return { text: fallback, encoding: 'UTF-8' }; }
+    }
+    if (bytes.byteLength >= 3 && bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF) {
+      return { text: new TextDecoder('utf-8', { fatal: false }).decode(bytes), encoding: 'UTF-8' };
+    }
+    if (bytes.byteLength >= 2 && bytes[0] === 0xFF && bytes[1] === 0xFE) {
+      try {
+        return { text: new TextDecoder('utf-16le', { fatal: false }).decode(bytes), encoding: 'UTF-16LE' };
+      } catch (_e1) { /* 回退继续尝试 */ }
+    }
+    if (bytes.byteLength >= 2 && bytes[0] === 0xFE && bytes[1] === 0xFF) {
+      try {
+        return { text: new TextDecoder('utf-16be', { fatal: false }).decode(bytes), encoding: 'UTF-16BE' };
+      } catch (_e2) { /* 回退继续尝试 */ }
+    }
+    var utf8Strict = tryDecodeStrict(bytes, 'utf-8', isTruncated ? 3 : 0);
+    if (utf8Strict !== null) {
+      return { text: utf8Strict, encoding: 'UTF-8' };
+    }
+    var gbStrict = tryDecodeStrict(bytes, 'gb18030', isTruncated ? 2 : 0);
+    if (gbStrict !== null) {
+      return { text: gbStrict, encoding: 'GB18030' };
+    }
+    return { text: new TextDecoder('utf-8', { fatal: false }).decode(bytes), encoding: 'UTF-8' };
+  }
+
+  function readResponseTextWithLimit(response, limitBytes) {
+    if (response.body && typeof response.body.getReader === 'function') {
+      var reader = response.body.getReader();
+      var chunks = [];
+      var kept = 0;
+      var truncated = false;
+      var pump = function () {
+        return reader.read().then(function (step) {
+          if (step.done) {
+            var merged = new Uint8Array(kept);
+            var offset = 0;
+            for (var i = 0; i < chunks.length; i += 1) {
+              merged.set(chunks[i], offset);
+              offset += chunks[i].byteLength;
+            }
+            var decoded = decodeTextBytes(merged, truncated);
+            return {
+              text: decoded.text,
+              encoding: decoded.encoding,
+              truncated: truncated,
+              byteLength: kept
+            };
+          }
+          var val = step.value;
+          if (!val || !val.byteLength) { return pump(); }
+          var remaining = limitBytes - kept;
+          if (val.byteLength > remaining) {
+            if (remaining > 0) {
+              chunks.push(val.subarray(0, remaining));
+              kept += remaining;
+            }
+            truncated = true;
+            try { reader.cancel().catch(function () {}); } catch (_e) { /* 忽略取消异常 */ }
+            var mergedCut = new Uint8Array(kept);
+            var off = 0;
+            for (var j = 0; j < chunks.length; j += 1) {
+              mergedCut.set(chunks[j], off);
+              off += chunks[j].byteLength;
+            }
+            var decodedCut = decodeTextBytes(mergedCut, true);
+            return {
+              text: decodedCut.text,
+              encoding: decodedCut.encoding,
+              truncated: true,
+              byteLength: kept
+            };
+          }
+          chunks.push(val);
+          kept += val.byteLength;
+          return pump();
+        });
+      };
+      return pump();
+    }
+    return response.arrayBuffer().then(function (buf) {
+      var bytes = new Uint8Array(buf);
+      var isTruncated = bytes.byteLength > limitBytes;
+      var view = isTruncated ? bytes.subarray(0, limitBytes) : bytes;
+      var decoded = decodeTextBytes(view, isTruncated);
+      return {
+        text: decoded.text,
+        encoding: decoded.encoding,
+        truncated: isTruncated,
+        byteLength: view.byteLength
+      };
+    });
+  }
+
+  function openTextPreview(sha) {
+    var target = String(sha || '');
+    if (!target || !state.spaceId) { return; }
+    var found = findAttachmentAndState(target);
+    if (!found || !found.attachment) { return; }
+    var att = found.attachment;
+    if (!isTextPreviewableAttachment(att)) { return; }
+    var entry = found.entry || { state: 'remote_only' };
+    var modal = el('chat-text-preview-modal');
+    if (!modal) { return; }
+
+    resetTextPreviewState();
+    textPreviewState.sha = target;
+    var seq = textPreviewState.seq;
+    var fileName = att.name ? String(att.name) : '文本文件';
+    var fileSize = Number(att.size || entry.total_bytes || 0);
+    var titleEl = el('chat-text-preview-title');
+    var metaEl = el('chat-text-preview-meta');
+    var stateEl = el('chat-text-preview-state');
+    var preEl = el('chat-text-preview-content');
+    var noticeEl = el('chat-text-preview-notice');
+    var copyBtn = el('btn-text-preview-copy');
+    var saveBtn = el('btn-text-preview-save');
+
+    if (titleEl) { titleEl.textContent = fileName; }
+    if (metaEl) { metaEl.textContent = fileSize > 0 ? formatSize(fileSize) : ''; }
+    if (saveBtn) { saveBtn.disabled = false; }
+    if (copyBtn) { copyBtn.disabled = true; }
+    if (stateEl) {
+      stateEl.textContent = '正在读取文件内容…';
+      stateEl.classList.remove('is-error');
+      stateEl.hidden = false;
+    }
+    if (preEl) {
+      preEl.textContent = '';
+      preEl.hidden = true;
+    }
+    if (noticeEl) {
+      noticeEl.textContent = '';
+      noticeEl.hidden = true;
+    }
+    if (deps && typeof deps.openModal === 'function') {
+      deps.openModal('chat-text-preview-modal');
+    } else {
+      modal.classList.add('active');
+    }
+
+    if (entry.state !== 'cached') {
+      showTextPreviewError('文件当前未在本地缓存中（可能已被清理），请先下载后再预览。');
+      return;
+    }
+
+    var blobUrl = sanitizeTextBlobUrl(entry.url) || buildChatBlobUrl(state.spaceId, target);
+    var controller = typeof AbortController === 'function' ? new AbortController() : null;
+    textPreviewState.controller = controller;
+    var fetchOpts = { credentials: 'same-origin' };
+    if (controller) { fetchOpts.signal = controller.signal; }
+
+    fetch(blobUrl, fetchOpts).then(function (res) {
+      if (textPreviewState.seq !== seq) { return null; }
+      if (!res || !res.ok) {
+        var status = res ? Number(res.status || 0) : 0;
+        if (status === 404) {
+          showTextPreviewError('缓存中未找到该文件（可能已被清理或淘汰），请重新下载后再试。');
+        } else if (status === 403) {
+          showTextPreviewError('无权读取该附件，请检查当前空间成员状态。');
+        } else {
+          showTextPreviewError('读取文件内容失败' + (status ? ('（HTTP ' + status + '）') : '') + '。');
+        }
+        return null;
+      }
+      return readResponseTextWithLimit(res, TEXT_PREVIEW_MAX_BYTES);
+    }).then(function (result) {
+      if (!result || textPreviewState.seq !== seq) { return; }
+      textPreviewState.controller = null;
+      textPreviewState.text = result.text;
+      textPreviewState.truncated = Boolean(result.truncated);
+      var lineCount = countTextLines(result.text);
+      var sizeLabel = fileSize > 0 ? formatSize(fileSize) : formatSize(result.byteLength);
+      if (metaEl) {
+        var encSuffix = (result.encoding && result.encoding !== 'UTF-8')
+          ? (' · ' + result.encoding)
+          : '';
+        metaEl.textContent = sizeLabel + ' · ' +
+          (result.truncated ? ('前 512 KiB 共 ' + lineCount + ' 行') : (lineCount + ' 行')) +
+          encSuffix;
+      }
+      if (noticeEl) {
+        if (result.truncated) {
+          noticeEl.textContent = '文件较大，当前仅预览前 512 KiB，可点击「保存到本地」查看完整内容';
+          noticeEl.hidden = false;
+        } else {
+          noticeEl.textContent = '';
+          noticeEl.hidden = true;
+        }
+      }
+      if (stateEl) {
+        stateEl.textContent = '';
+        stateEl.classList.remove('is-error');
+        stateEl.hidden = true;
+      }
+      if (preEl) {
+        // 严禁 innerHTML：仅通过 textContent 渲染纯文本以彻底防范 XSS
+        preEl.textContent = result.text;
+        preEl.hidden = false;
+      }
+      if (copyBtn) { copyBtn.disabled = false; }
+    }).catch(function (err) {
+      if (textPreviewState.seq !== seq) { return; }
+      if (err && err.name === 'AbortError') { return; }
+      textPreviewState.controller = null;
+      showTextPreviewError('读取文件内容失败：文件可能已从缓存淘汰或网络连接中断。');
+    });
+  }
+
   function collectChannelImages() {
     var items = [];
     var seen = {};
@@ -4513,6 +4875,11 @@
           fetchAttachment(fetchBtn.getAttribute('data-chat-fetch') || '');
           return;
         }
+        var textPreviewBtn = target.closest('[data-chat-text-preview]');
+        if (textPreviewBtn) {
+          openTextPreview(textPreviewBtn.getAttribute('data-chat-text-preview') || '');
+          return;
+        }
         var saveBtn = target.closest('[data-chat-save]');
         if (saveBtn) {
           saveAttachment(saveBtn.getAttribute('data-chat-save') || '');
@@ -4697,6 +5064,37 @@
       });
     }
 
+    var textPreviewModal = el('chat-text-preview-modal');
+    if (textPreviewModal) {
+      textPreviewModal.addEventListener('modal:close', function () {
+        resetTextPreviewState();
+      });
+    }
+    var textPreviewCopyBtn = el('btn-text-preview-copy');
+    if (textPreviewCopyBtn) {
+      textPreviewCopyBtn.addEventListener('click', function () {
+        if (textPreviewCopyBtn.disabled) { return; }
+        var okMsg = textPreviewState.truncated ? '已复制当前预览内容（前 512 KiB）' : '已复制全文';
+        if (deps && typeof deps.copyText === 'function') {
+          deps.copyText(textPreviewState.text, okMsg);
+          return;
+        }
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          navigator.clipboard.writeText(textPreviewState.text).then(function () {
+            toast(okMsg);
+          }).catch(function () {});
+        }
+      });
+    }
+    var textPreviewSaveBtn = el('btn-text-preview-save');
+    if (textPreviewSaveBtn) {
+      textPreviewSaveBtn.addEventListener('click', function () {
+        if (textPreviewState.sha) {
+          saveAttachment(textPreviewState.sha);
+        }
+      });
+    }
+
     var createBtn = el('btn-channel-create');
     if (createBtn) { createBtn.addEventListener('click', createChannelFromModal); }
     var saveBtn2 = el('btn-channel-save');
@@ -4764,6 +5162,7 @@
       closeLightbox();
       closeAttachMenu();
       hideEmojiPopover();
+      resetTextPreviewState();
       state.pendingAttachments.forEach(revokeItemUrls);
       state.uploads.forEach(function (task) {
         task.aborted = true;
@@ -4784,6 +5183,7 @@
     renderMessageHtml: renderMessage,
     isImagePreviewMime: isImagePreviewMime,
     isVideoPreviewMime: isVideoPreviewMime,
+    isTextPreviewableAttachment: isTextPreviewableAttachment,
     setStickerPacks: setStickerPacks,
     getEmojiCount: function () {
       return EMOJI_CATEGORIES.reduce(function (sum, cat) { return sum + cat.emojis.length; }, 0);

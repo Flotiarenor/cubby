@@ -530,6 +530,18 @@ STUB_JS = r"""
   window.ChromeClient.post = function (payload) {
     window.__CHROME_POSTS.push(JSON.parse(JSON.stringify(payload)));
   };
+  var _origChromeCreate = window.ChromeClient.create;
+  if (typeof _origChromeCreate === 'function') {
+    window.ChromeClient.create = function (handlers, options) {
+      var client = _origChromeCreate.call(window.ChromeClient, handlers, options);
+      var _origChrome = client.chrome;
+      client.chrome = function (patch) {
+        window.__CHROME_POSTS.push(JSON.parse(JSON.stringify(Object.assign({ type: 'cubby:chrome' }, patch || {}))));
+        return _origChrome.call(client, patch);
+      };
+      return client;
+    };
+  }
 })();
 """
 
@@ -1726,6 +1738,211 @@ class GroupMeshChatE2ETest(unittest.TestCase):
         )), '删除表情包组未弹出确认框')
         self.assertTrue(wait_until(lambda: len(self._calls('delete_sticker_pack')) == 1))
         self.assertEqual(self._calls('delete_sticker_pack')[0]['args'], {'pack_id': 'pack_cat'})
+
+    def test_text_attachment_preview_whitelist_xss_truncation_gbk_and_errors(self) -> None:
+        sid = 'a' * 32
+        sha_txt = '1' * 64
+        sha_md = '2' * 64
+        sha_big = '3' * 64
+        sha_gbk = '4' * 64
+        sha_404 = '5' * 64
+        sha_remote = '6' * 64
+        sha_html = '7' * 64
+        sha_htm = '8' * 64
+        sha_xhtml = '9' * 64
+        sha_svg = 'a' * 64
+
+        data = self._base_data(sid)
+
+        def cached_url(s: str) -> str:
+            return f'/api/group-mesh/chat-blob/{sid}/{s}'
+        data['messagesByKey'][f'{sid}:general'] = [
+            make_message(
+                'm_text_preview',
+                'general',
+                '纯文本预览测试',
+                attachments=[
+                    {'kind': 'file', 'name': 'note.TXT', 'mime': 'text/plain', 'size': 128, 'sha256': sha_txt},
+                    {'kind': 'file', 'name': 'readme.md', 'mime': 'text/markdown', 'size': 64, 'sha256': sha_md},
+                    {'kind': 'file', 'name': 'huge.log', 'mime': 'text/plain', 'size': 600 * 1024, 'sha256': sha_big},
+                    {'kind': 'file', 'name': 'legacy.txt', 'mime': 'text/plain', 'size': 12, 'sha256': sha_gbk},
+                    {'kind': 'file', 'name': 'evicted.json', 'mime': 'application/json', 'size': 32, 'sha256': sha_404},
+                    {'kind': 'file', 'name': 'remote.yaml', 'mime': 'text/yaml', 'size': 32, 'sha256': sha_remote},
+                    {'kind': 'file', 'name': 'page.html', 'mime': 'text/plain', 'size': 48, 'sha256': sha_html},
+                    {'kind': 'file', 'name': 'old.htm', 'mime': 'text/html', 'size': 48, 'sha256': sha_htm},
+                    {'kind': 'file', 'name': 'strict.xhtml', 'mime': 'application/xhtml+xml', 'size': 48, 'sha256': sha_xhtml},
+                    {'kind': 'file', 'name': 'icon.svg', 'mime': 'image/svg+xml', 'size': 48, 'sha256': sha_svg},
+                ],
+                arrival_seq=20,
+            )
+        ]
+        att_states = data['messagesByKey'][f'{sid}:general'][0]['local']['attachment_states'] = {}
+        for s in (sha_txt, sha_md, sha_big, sha_gbk, sha_404, sha_html, sha_htm, sha_xhtml, sha_svg):
+            att_states[s] = {'state': 'cached', 'bytes_done': 48, 'total_bytes': 48, 'url': cached_url(s)}
+
+        self._open_with_stub(data)
+        self._dispatch_view('chat:general')
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "return Boolean(document.querySelector('[data-attachment-sha=\"" + sha_txt + "\"]'));"
+        )), '纯文本附件卡片未渲染')
+
+        # 注入受控 window.fetch 模拟 /api/group-mesh/chat-blob/ 响应
+        self.driver.execute_script(
+            "window.__XSS = 0;"
+            "window.__ORIG_FETCH = window.fetch;"
+            "var xssText = '第一行\\n<img src=x onerror=\"window.__XSS=1\">\\n<script>window.__XSS=2</script>\\n';"
+            "var bigBytes = new Uint8Array(600 * 1024);"
+            "bigBytes.fill(65);"
+            "var gbkBytes = new Uint8Array([0xC4, 0xE3, 0xBA, 0xC3, 0x0A, 0xB2, 0xE2, 0xCA, 0xD4]);"
+            "var makeRes = function (bytes, status) {"
+            "  var buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);"
+            "  return Promise.resolve({"
+            "    ok: status >= 200 && status < 300,"
+            "    status: status,"
+            "    arrayBuffer: function () { return Promise.resolve(buf); }"
+            "  });"
+            "};"
+            "window.fetch = function (url) {"
+            "  var u = String(url || '');"
+            "  if (u.indexOf('" + sha_txt + "') >= 0) return makeRes(new TextEncoder().encode(xssText), 200);"
+            "  if (u.indexOf('" + sha_md + "') >= 0) return makeRes(new TextEncoder().encode('# 标题\\n内容'), 200);"
+            "  if (u.indexOf('" + sha_big + "') >= 0) return makeRes(bigBytes, 200);"
+            "  if (u.indexOf('" + sha_gbk + "') >= 0) return makeRes(gbkBytes, 200);"
+            "  if (u.indexOf('" + sha_404 + "') >= 0) return makeRes(new Uint8Array(0), 404);"
+            "  return makeRes(new Uint8Array(0), 404);"
+            "};"
+        )
+
+        # 白名单与按钮顺序核验
+        check = self.driver.execute_script(
+            "var card = function (sha) { return document.querySelector('[data-attachment-sha=\"' + sha + '\"]'); };"
+            "var btnOrder = function (sha) {"
+            "  return Array.from(card(sha).querySelectorAll('.gm-file-card-actions button')).map(function (b) {"
+            "    return b.getAttribute('data-chat-text-preview') ? 'preview' : (b.getAttribute('data-chat-save') ? 'save' : 'other');"
+            "  });"
+            "};"
+            "return {"
+            "  txt: btnOrder('" + sha_txt + "'),"
+            "  md: btnOrder('" + sha_md + "'),"
+            "  remoteHasPreview: Boolean(card('" + sha_remote + "').querySelector('[data-chat-text-preview]')),"
+            "  htmlHasPreview: Boolean(card('" + sha_html + "').querySelector('[data-chat-text-preview]')),"
+            "  htmHasPreview: Boolean(card('" + sha_htm + "').querySelector('[data-chat-text-preview]')),"
+            "  xhtmlHasPreview: Boolean(card('" + sha_xhtml + "').querySelector('[data-chat-text-preview]')),"
+            "  svgHasPreview: Boolean(card('" + sha_svg + "').querySelector('[data-chat-text-preview]'))"
+            "};"
+        )
+        self.assertEqual(check['txt'], ['preview', 'save'], '.TXT 应在「保存到本地」左侧显示「预览」')
+        self.assertEqual(check['md'], ['preview', 'save'], '.md 应在「保存到本地」左侧显示「预览」')
+        self.assertFalse(check['remoteHasPreview'], '未缓存的 .yaml 不得显示「预览」')
+        self.assertFalse(check['htmlHasPreview'], '.html 绝不得显示「预览」')
+        self.assertFalse(check['htmHasPreview'], '.htm 绝不得显示「预览」')
+        self.assertFalse(check['xhtmlHasPreview'], '.xhtml 绝不得显示「预览」')
+        self.assertFalse(check['svgHasPreview'], '.svg 绝不得显示「预览」')
+        self.assertNotIn(
+            sha_remote,
+            [c['args'].get('sha256') for c in self._calls('fetch_chat_attachment')],
+            'Tier 3 纯文本附件绝不得自动下载',
+        )
+
+        # 点击 .TXT 预览：验证弹窗开启、modalOpen 同步、纯文本防 XSS 与行数统计
+        self.driver.execute_script(
+            "document.querySelector('[data-chat-text-preview=\"" + sha_txt + "\"]').click();"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var m = document.getElementById('chat-text-preview-modal');"
+            "var pre = document.getElementById('chat-text-preview-content');"
+            "return Boolean(m && m.classList.contains('active') && pre && !pre.hidden && pre.textContent.length > 0);"
+        )), '点击「预览」未打开弹窗或未填充内容')
+        txt_modal = self.driver.execute_script(
+            "var pre = document.getElementById('chat-text-preview-content');"
+            "return {"
+            "  title: document.getElementById('chat-text-preview-title').textContent,"
+            "  meta: document.getElementById('chat-text-preview-meta').textContent,"
+            "  text: pre.textContent,"
+            "  childEls: pre.querySelectorAll('*').length,"
+            "  xss: window.__XSS,"
+            "  modalOpenPost: (window.__CHROME_POSTS || []).some(function (p) { return p.modalOpen === true; })"
+            "};"
+        )
+        self.assertEqual(txt_modal['title'], 'note.TXT')
+        self.assertIn('3 行', txt_modal['meta'])
+        self.assertIn('<img src=x onerror="window.__XSS=1">', txt_modal['text'])
+        self.assertIn('<script>window.__XSS=2</script>', txt_modal['text'])
+        self.assertEqual(txt_modal['childEls'], 0, '预览 <pre> 内不得解析出任何 HTML 子元素')
+        self.assertEqual(txt_modal['xss'], 0, '包含危险标签的纯文本绝不得触发 XSS')
+        self.assertTrue(txt_modal['modalOpenPost'], '打开预览弹窗应同步 modalOpen=true 到壳')
+
+        # Esc 关闭弹窗并同步 modalOpen=false
+        self.driver.execute_script(
+            "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var m = document.getElementById('chat-text-preview-modal');"
+            "return Boolean(m && !m.classList.contains('active'));"
+        )), '按 Esc 未关闭纯文本预览弹窗')
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var posts = window.__CHROME_POSTS || [];"
+            "return posts.length > 0 && posts[posts.length - 1].modalOpen === false;"
+        )), '关闭预览弹窗后未同步 modalOpen=false 到壳')
+
+        # 超 512 KiB 截断提示
+        self.driver.execute_script(
+            "document.querySelector('[data-chat-text-preview=\"" + sha_big + "\"]').click();"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var n = document.getElementById('chat-text-preview-notice');"
+            "var pre = document.getElementById('chat-text-preview-content');"
+            "return Boolean(n && !n.hidden && pre && !pre.hidden && pre.textContent.length === 512 * 1024);"
+        )), '超大文件未按 512 KiB 截断或未显示截断提示')
+        notice_text = self.driver.execute_script(
+            "return document.getElementById('chat-text-preview-notice').textContent;"
+        )
+        self.assertEqual(
+            notice_text,
+            '文件较大，当前仅预览前 512 KiB，可点击「保存到本地」查看完整内容',
+        )
+        self.driver.execute_script(
+            "document.querySelector('#chat-text-preview-modal .gm-modal-close').click();"
+        )
+        self.assertTrue(wait_until(lambda: not self.driver.execute_script(
+            "return document.getElementById('chat-text-preview-modal').classList.contains('active');"
+        )))
+
+        # GBK/GB18030 中文文件自动识别解码（参考 document-reader 的解码顺序）
+        self.driver.execute_script(
+            "document.querySelector('[data-chat-text-preview=\"" + sha_gbk + "\"]').click();"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var pre = document.getElementById('chat-text-preview-content');"
+            "return Boolean(pre && !pre.hidden && pre.textContent.indexOf('你好') >= 0);"
+        )), 'GBK/GB18030 纯文本未正确解码')
+        gbk_meta = self.driver.execute_script(
+            "return document.getElementById('chat-text-preview-meta').textContent;"
+        )
+        self.assertIn('GB18030', gbk_meta)
+        self.driver.execute_script(
+            "document.querySelector('#chat-text-preview-modal .gm-modal-close').click();"
+        )
+        self.assertTrue(wait_until(lambda: not self.driver.execute_script(
+            "return document.getElementById('chat-text-preview-modal').classList.contains('active');"
+        )))
+
+        # 缓存淘汰 / 404 错误提示
+        self.driver.execute_script(
+            "document.querySelector('[data-chat-text-preview=\"" + sha_404 + "\"]').click();"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var st = document.getElementById('chat-text-preview-state');"
+            "return Boolean(st && !st.hidden && st.classList.contains('is-error'));"
+        )), '缓存淘汰（404）时未显示错误提示')
+        err_info = self.driver.execute_script(
+            "return {"
+            "  text: document.getElementById('chat-text-preview-state').textContent,"
+            "  copyDisabled: document.getElementById('btn-text-preview-copy').disabled"
+            "};"
+        )
+        self.assertIn('缓存中未找到该文件', err_info['text'])
+        self.assertTrue(err_info['copyDisabled'])
 
 
 if __name__ == '__main__':   # pragma: no cover
