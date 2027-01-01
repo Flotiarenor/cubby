@@ -26,6 +26,7 @@ on:
       - 'pyproject.toml'
       - 'tools/check_packaging.py'
       - 'tools/check_build_tree.py'
+      - 'tools/build_licenses.py'
       - 'tools/build_native.py'
       - 'tools/sign-windows.ps1'
       - 'tools/debug/kernel_session.py'
@@ -55,6 +56,7 @@ on:
       - 'pyproject.toml'
       - 'tools/check_packaging.py'
       - 'tools/check_build_tree.py'
+      - 'tools/build_licenses.py'
       - 'tools/build_native.py'
       - 'tools/sign-windows.ps1'
       - 'tools/debug/kernel_session.py'
@@ -147,6 +149,9 @@ jobs:
 
       - name: 打包规则检查
         run: python tools/check_packaging.py
+
+      - name: 第三方许可聚合一致性
+        run: python tools/build_licenses.py --check
 
       - name: 构建前端
         run: |

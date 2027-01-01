@@ -3,7 +3,8 @@
 `cubby-kernel`、`cubby-image` 与网络原生后端（`native/net` 的 `cubby-mesh-agent`、
 `cubby-netd`、`cubby-net-crypto`、`cubby-net-core`）使用的第三方 crate 许可全文。
 **许可清单的单一来源是仓库根 [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md)**
-（含 crate 名、锁定版本、许可表达式与出处）；这里放随包分发的许可文本，不维护第二份清单。
+（含 crate 名、锁定版本、许可表达式与出处）；这里保留许可原文作为审计真相，发布包分发的是
+`tools/build_licenses.py` 去重聚合后的 `licenses/THIRD_PARTY_LICENSES.txt`，不维护第二份清单。
 
 目录按 `<crate>-<version>` 命名，文件是上游发布的许可原文，未经改写：
 

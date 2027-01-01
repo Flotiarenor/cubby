@@ -21,11 +21,14 @@ spec 文件顶部只要：
     下的 `wintun.dll`，任一目标产物缺失、平台组合不受支持时同样抛 SystemExit；不整目录扫描，
     `native/target/`、`native/net/target/` 与 `native/bin/` 下其它平台键都不进包。平台键与
     相对路径来自 `shell/backend/native_platform.py`（按文件路径加载，不在这里维护第二份映射）。
-  - **许可文件必须存在**：仓库根 `licenses/**` 原样收到产物 `licenses/`，根 `LICENSE` 与 `NOTICE`
-    收到产物 `licenses/LICENSE` 与 `licenses/NOTICE`，`THIRD_PARTY_NOTICES.md` 收到产物
-    `licenses/THIRD_PARTY_NOTICES.md`；缺任一即抛 SystemExit，与前端产物同一策略。
-    `license_artifact_paths()` / `artifact_required_paths()` 是纯函数，供 check_packaging.py
-    与 check_build_tree.py 复用，产物契约不写第二份静态列表。
+  - **许可文件必须存在**：发布包 `licenses/` 只分发 4 个文件——仓库根 `LICENSE` 收到产物
+    `licenses/LICENSE`、根 `NOTICE` 收到产物 `licenses/NOTICE`、根 `THIRD_PARTY_NOTICES.md`
+    收到产物 `licenses/THIRD_PARTY_NOTICES.md`、由 `tools/build_licenses.py` 去重聚合的
+    `licenses/THIRD_PARTY_LICENSES.txt` 收到产物 `licenses/THIRD_PARTY_LICENSES.txt`；
+    缺任一或聚合文件为空即抛 SystemExit，与前端产物同一策略。仓库内的
+    `licenses/python/**`、`licenses/rust/**`、`licenses/wintun/**` 保留作为审计真相，不再
+    原样打进发布包。`license_artifact_paths()` / `artifact_required_paths()` 是纯函数，
+    供 check_packaging.py 与 check_build_tree.py 复用，产物契约不写第二份静态列表。
   - **不打 __pycache__/.pyc**：以前 `rglob('*')` 会把插件的字节码缓存一起打进包。
   - **不打运行时数据**：`data/`、`.config/`、`logs/` 属于用户数据，不进发行包。
 """
@@ -445,19 +448,21 @@ def native_wintun_relative_path(key: str | None = None) -> str | None:
 def license_artifact_paths(root: Path | None = None) -> list[str]:
     """产物里必须存在的许可文件清单（相对产物根，POSIX）。
 
-    来源是仓库根 `licenses/**`（原样收到产物 `licenses/`）、根 `THIRD_PARTY_NOTICES.md`
-    （收到产物 `licenses/THIRD_PARTY_NOTICES.md`）、根 `LICENSE`（收到产物
-    `licenses/LICENSE`）与根 `NOTICE`（收到产物 `licenses/NOTICE`）。纯函数：只列相对
-    路径、不读内容；check_packaging.py 与 check_build_tree.py 共用这份清单，不各写一份
-    静态列表。
+    发布产物 `licenses/` 只收集这 4 个文件：根 `LICENSE` 收到 `licenses/LICENSE`、根
+    `NOTICE` 收到 `licenses/NOTICE`、根 `THIRD_PARTY_NOTICES.md` 收到
+    `licenses/THIRD_PARTY_NOTICES.md`、仓库去重聚合的 `licenses/THIRD_PARTY_LICENSES.txt`
+    收到 `licenses/THIRD_PARTY_LICENSES.txt`。仓库里的 `licenses/python/**`、
+    `licenses/rust/**` 与 `licenses/wintun/**` 是审计用原始目录，不随发布包分发。
+    纯函数：只列相对路径、不读内容；`root` 参数保留给调用方沿用，契约与根目录内容无关。
+    check_packaging.py 与 check_build_tree.py 共用这份清单，不各写一份静态列表。
     """
-    repo = _REPO_ROOT if root is None else Path(root).resolve()
-    paths = ['licenses/THIRD_PARTY_NOTICES.md', 'licenses/LICENSE', 'licenses/NOTICE']
-    licenses_dir = repo / 'licenses'
-    if licenses_dir.is_dir():
-        for _src, rel in _iter_files(licenses_dir, repo):
-            paths.append(rel.as_posix())
-    return paths
+    del root
+    return [
+        'licenses/LICENSE',
+        'licenses/NOTICE',
+        'licenses/THIRD_PARTY_NOTICES.md',
+        'licenses/THIRD_PARTY_LICENSES.txt',
+    ]
 
 
 def artifact_required_paths(root: Path | None = None) -> list[str]:
@@ -490,10 +495,12 @@ def collect_data_files(root: Path):
         `cubby_image_ffi.dll` / `libcubby_image_ffi.so`、`cubby-mesh-agent(.exe)`、
         `cubby-netd(.exe)` 与 Windows 下的 `wintun.dll` 收到产物同名目录；任一缺失或
         不支持的平台组合抛 SystemExit（非 Windows 不收集 `wintun.dll`）。
-      - 许可：仓库根 `licenses/**` 原样收到产物 `licenses/...`；仓库根
-        `THIRD_PARTY_NOTICES.md` 收到产物 `licenses/THIRD_PARTY_NOTICES.md`；
+      - 许可：仓库根 `THIRD_PARTY_NOTICES.md` 收到产物 `licenses/THIRD_PARTY_NOTICES.md`；
         仓库根 `LICENSE` 与 `NOTICE` 收到产物 `licenses/LICENSE` 与 `licenses/NOTICE`；
-        缺任一抛 SystemExit。
+        仓库去重聚合的 `licenses/THIRD_PARTY_LICENSES.txt` 收到产物
+        `licenses/THIRD_PARTY_LICENSES.txt`（缺失或为空抛 SystemExit）；
+        仓库里的 `licenses/python/**`、`licenses/rust/**`、`licenses/wintun/**` 原始目录
+        保留供审计，不随发布包分发。
       - `native/target/` 与 `native/bin/` 下其它平台键都不收集。
     """
     root = Path(root).resolve()
@@ -615,7 +622,7 @@ def collect_data_files(root: Path):
             )
         datas.append((str(wintun_path), Path(wintun_rel).parent.as_posix()))
 
-    # ── 许可声明与许可文本（随安装树分发）──
+    # ── 许可声明与许可文本（随安装树分发；产物 licenses/ 只收 4 个文件）──
     notices = root / 'THIRD_PARTY_NOTICES.md'
     if not notices.is_file():
         raise SystemExit(
@@ -637,14 +644,19 @@ def collect_data_files(root: Path):
             f'       NOTICE 记录项目版权归属与第三方声明入口，必须随安装树分发（产物 licenses/NOTICE）。'
         )
     datas.append((str(notice_path), 'licenses'))
-    licenses_dir = root / 'licenses'
-    if not licenses_dir.is_dir():
+    aggregate_path = root / 'licenses' / 'THIRD_PARTY_LICENSES.txt'
+    if not aggregate_path.is_file():
         raise SystemExit(
-            f'[spec] 许可文本目录缺失: {licenses_dir}\n'
-            f'       licenses/** 下的第三方许可全文必须随安装树分发（产物 licenses/）。'
+            f'[spec] 第三方许可聚合文件缺失: {aggregate_path}\n'
+            f'       先运行 tools/build_licenses.py 生成 licenses/THIRD_PARTY_LICENSES.txt；\n'
+            f'       该文件是发布包唯一随包分发的第三方许可全文，必须随安装树分发。'
         )
-    for src, rel in _iter_files(licenses_dir, root):
-        datas.append((str(src), str(rel.parent)))
+    if aggregate_path.stat().st_size <= 0:
+        raise SystemExit(
+            f'[spec] 第三方许可聚合文件为空: {aggregate_path}\n'
+            f'       重新运行 tools/build_licenses.py 生成有效的聚合文件。'
+        )
+    datas.append((str(aggregate_path), 'licenses'))
 
     if not datas:
         raise SystemExit('[spec] datas 为空，打包结果将不可用')

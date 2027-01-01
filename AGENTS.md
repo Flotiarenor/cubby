@@ -18,6 +18,7 @@ venv/bin/python tools/check_version.py
 venv/bin/python tools/check_plugins.py
 venv/bin/python tools/check_plugin_layering.py
 venv/bin/python tools/build_icons.py --check
+venv/bin/python tools/build_licenses.py --check       # 发布包许可聚合文件与 licenses/** 原始许可一致
 venv/bin/python tools/build_brand.py --check          # 图标比像素 + 向导图比字节；向导图要 Windows 系统字体，
                                                       # 只在本地跑（CI 的 lint 跑 --check-icons 与 --check-banners；前者比像素不
                                                       # 比字节——PNG 压缩字节随 zlib 版本变；后者只查存在/尺寸）
@@ -46,7 +47,7 @@ kernel-e2e（Windows / Linux with-gstreamer / Linux no-gstreamer 三条），不
 selenium / Chrome / 前端产物、有用例被跳过、用例数少于预期，一律以非 0 退出 —— 这类用例在
 `unittest` 里是条件跳过、退出码 0，跳过不等于验证过。CI 的 shell-e2e job 跑同一条。
 每个门禁为什么存在、什么时候必须跑，见 [tools/AGENTS.md](tools/AGENTS.md)。
-改 `native/**`、`tools/build_native.py`、`tools/debug/kernel_session.py`、`licenses/**`、`LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md` 或 `shell/backend/native_platform.py` 时：另跑 `native/` 下的 cargo 三项（`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --locked`）与 `venv/Scripts/python.exe tools/build_native.py --check`，并按 [docs/Releases/AGENTS.md](docs/Releases/AGENTS.md) 追加一次真实构建（`tools/check_packaging.py`、真实 PyInstaller、`tools/check_build_tree.py`、产物内 `tools/debug/kernel_session.py --bin` 直跑冒烟）；Linux 打包在 `python:3.15-slim-trixie` 容器内构建内核。`tools/build_native.py` 是构建工具/条件门禁，`tools/debug/kernel_session.py` 是构建/验收工具，两者都不进日常本地 lint 清单；kernel-e2e 属 CI 门禁。
+改 `native/**`、`tools/build_native.py`、`tools/debug/kernel_session.py`、`licenses/**`、`LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md` 或 `shell/backend/native_platform.py` 时：另跑 `native/` 下的 cargo 三项（`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --locked`）与 `venv/Scripts/python.exe tools/build_native.py --check`，并按 [docs/Releases/AGENTS.md](docs/Releases/AGENTS.md) 追加一次真实构建（`tools/check_packaging.py`、真实 PyInstaller、`tools/check_build_tree.py`、产物内 `tools/debug/kernel_session.py --bin` 直跑冒烟）；Linux 打包在 `python:3.15-slim-trixie` 容器内构建内核。改 `licenses/**` 后先跑 `venv/Scripts/python.exe tools/build_licenses.py` 重新生成发布包分发的 `licenses/THIRD_PARTY_LICENSES.txt`。`tools/build_native.py` 是构建工具/条件门禁，`tools/debug/kernel_session.py` 是构建/验收工具，两者都不进日常本地 lint 清单；kernel-e2e 属 CI 门禁。
 
 ## 按改动选读
 

@@ -211,9 +211,28 @@ class CollectDataFilesPayloadTests(unittest.TestCase):
         self.assertEqual(artifacts['licenses/THIRD_PARTY_NOTICES.md'], 'licenses')
         self.assertEqual(artifacts['licenses/LICENSE'], 'licenses')
         self.assertEqual(artifacts['licenses/NOTICE'], 'licenses')
-        self.assertEqual(artifacts['licenses/README.md'], 'licenses')
-        self.assertEqual(artifacts['licenses/python/demo-1.0/LICENSE'], 'licenses/python/demo-1.0')
-        self.assertEqual(artifacts['licenses/rust/demo-0.1/LICENSE-MIT'], 'licenses/rust/demo-0.1')
+        self.assertEqual(artifacts['licenses/THIRD_PARTY_LICENSES.txt'], 'licenses')
+        license_artifacts = sorted(
+            rel for rel in artifacts if rel.startswith('licenses/')
+        )
+        self.assertEqual(
+            license_artifacts,
+            sorted([
+                'licenses/LICENSE',
+                'licenses/NOTICE',
+                'licenses/THIRD_PARTY_NOTICES.md',
+                'licenses/THIRD_PARTY_LICENSES.txt',
+            ]),
+            '发布包 licenses/ 只应收集 4 个契约文件',
+        )
+        for scattered in (
+            'licenses/README.md',
+            'licenses/python/demo-1.0/LICENSE',
+            'licenses/rust/demo-0.1/LICENSE-MIT',
+            'licenses/wintun/LICENSE.txt',
+        ):
+            with self.subTest(scattered=scattered):
+                self.assertNotIn(scattered, artifacts, '原始许可目录不应再随发布包分发')
 
         expected = self.spec.artifact_required_paths(self.root)
         self.assertEqual(expected[0], kernel_rel)
@@ -228,6 +247,24 @@ class CollectDataFilesPayloadTests(unittest.TestCase):
         self.assertIn('licenses/THIRD_PARTY_NOTICES.md', expected)
         self.assertIn('licenses/LICENSE', expected)
         self.assertIn('licenses/NOTICE', expected)
+        self.assertIn('licenses/THIRD_PARTY_LICENSES.txt', expected)
+        expected_required = {
+            kernel_rel,
+            image_rel,
+            mesh_agent_rel,
+            netd_rel,
+            'licenses/LICENSE',
+            'licenses/NOTICE',
+            'licenses/THIRD_PARTY_NOTICES.md',
+            'licenses/THIRD_PARTY_LICENSES.txt',
+        }
+        if wintun_rel is not None:
+            expected_required.add(wintun_rel)
+        self.assertEqual(
+            set(expected),
+            expected_required,
+            '契约清单应只包含当前平台原生二进制与 4 个发布许可文件',
+        )
         for artifact in expected:
             with self.subTest(artifact=artifact):
                 self.assertIn(artifact, artifacts)
@@ -259,7 +296,7 @@ class CollectDataFilesPayloadTests(unittest.TestCase):
             ('THIRD_PARTY_NOTICES.md', '许可声明'),
             ('LICENSE', '项目许可正文'),
             ('NOTICE', '项目版权声明'),
-            ('licenses', '许可文本'),
+            ('licenses/THIRD_PARTY_LICENSES.txt', '聚合'),
         ]
         if wintun_rel is not None:
             cases.append((wintun_rel, 'wintun.dll'))
@@ -275,6 +312,14 @@ class CollectDataFilesPayloadTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as ctx:
                     self.spec.collect_data_files(root)
                 self.assertIn(keyword, str(ctx.exception))
+
+    def test_empty_aggregate_license_fails_collect(self):
+        _copy_minimal_project(self.root)
+        (self.root / 'licenses' / 'THIRD_PARTY_LICENSES.txt').write_bytes(b'')
+        with self.assertRaises(SystemExit) as ctx:
+            self.spec.collect_data_files(self.root)
+        self.assertIn('THIRD_PARTY_LICENSES.txt', str(ctx.exception))
+        self.assertIn('为空', str(ctx.exception))
 
     def test_unsupported_platform_fails_collect(self):
         _copy_minimal_project(self.root, 'native/bin/fake-key/cubby-kernel')

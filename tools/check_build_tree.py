@@ -297,30 +297,50 @@ def check_native_net_binaries(dist: Path, errors: list, platform: str | None = N
     check_wintun_dll(dist, errors, platform=plat, wintun_rel=wintun_rel)
 
 
+SCATTERED_LICENSE_DIRS = ('licenses/python', 'licenses/rust', 'licenses/wintun')
+LICENSE_ARTIFACT_REASONS = {
+    'licenses/LICENSE': '项目自身许可正文',
+    'licenses/NOTICE': '项目版权声明',
+    'licenses/THIRD_PARTY_NOTICES.md': '第三方许可声明',
+    'licenses/THIRD_PARTY_LICENSES.txt': '第三方许可聚合全文',
+}
+
+
 def check_licenses(dist: Path, errors: list,
                    license_paths: list[str] | None = None) -> None:
-    """产物必须带项目许可与版权声明、第三方许可声明与契约清单列出的全部许可文件。"""
+    """产物必须带 4 个非空许可文件，且不得再残留零散的原始许可子目录。"""
     if license_paths is None:
         try:
             license_paths = list(_spec_common().license_artifact_paths())
         except Exception as e:
             errors.append(f'无法读取 spec_common 的许可清单: {e}')
             return
-    notices = 'licenses/THIRD_PARTY_NOTICES.md'
-    if not (dist / notices).is_file():
-        errors.append(f'产物缺少许可声明: {notices}'
-                      f'（THIRD_PARTY_NOTICES.md 必须随安装树分发）')
     for rel in license_paths:
-        if rel == notices:
-            continue
-        if not (dist / rel).is_file():
-            if rel == 'licenses/LICENSE':
-                reason = '项目自身许可正文'
-            elif rel == 'licenses/NOTICE':
-                reason = '项目版权声明'
-            else:
-                reason = 'THIRD_PARTY_NOTICES.md 列出的许可全文'
+        reason = LICENSE_ARTIFACT_REASONS.get(rel, '契约清单列出的许可文件')
+        path = dist / rel
+        if not path.is_file():
             errors.append(f'产物缺少许可文件: {rel}（{reason}要随安装树分发）')
+            continue
+        if path.stat().st_size <= 0:
+            errors.append(f'产物许可文件为空: {rel}（{reason}不能为空）')
+    for rel in SCATTERED_LICENSE_DIRS:
+        if (dist / rel).exists():
+            errors.append(
+                f'产物不应再残留零散的许可目录: {rel}'
+                f'（发布包只分发 licenses/ 下的 4 个许可文件）'
+            )
+    licenses_dir = dist / 'licenses'
+    if licenses_dir.is_dir():
+        expected_set = {Path(rel).as_posix() for rel in license_paths}
+        for file_path in sorted(p for p in licenses_dir.rglob('*') if p.is_file()):
+            rel = file_path.relative_to(dist).as_posix()
+            if any(rel.startswith(prefix + '/') for prefix in SCATTERED_LICENSE_DIRS):
+                continue
+            if rel not in expected_set:
+                errors.append(
+                    f'产物 licenses/ 含契约外文件: {rel}'
+                    f'（发布包只分发契约清单内的许可文件）'
+                )
 
 
 def _pyz_module_names(exe: Path) -> set:

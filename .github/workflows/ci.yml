@@ -4,7 +4,8 @@ name: ci
 #   changes     —— 变更集判定：算出这次只动了文档还是动了代码，其余 job 靠它的输出决定跑不跑
 #   plugins     —— 从 plugins/*/manifest.json 生成插件矩阵，新增插件不用改本文件
 #   lint        —— ruff 全量 + 插件规范 + 插件后端分层 + 打包规则 + 版本一致性 + 图标 sprite
-#                  + 测试文件可运行性 + 文档引用一致性（本地隐私门禁只在开发机跑，runner 上必然 SKIP）
+#                  + 第三方许可聚合 + 测试文件可运行性 + 文档引用一致性
+#                  （本地隐私门禁只在开发机跑，runner 上必然 SKIP）
 #   docs        —— 只在变更集含 .md 时跑：文档引用一致性（AGENTS.md 的名字 / 路径 / 链接）
 #   typecheck   —— pyright（内核 + 全部插件，零错误硬门禁）
 #   native      —— Rust 原生内核门禁：cargo fmt / clippy / test，Windows + Linux
@@ -217,6 +218,9 @@ jobs:
 
       - name: 图标 sprite 一致性（sprite ↔ icon_data ↔ 引用）
         run: python tools/build_icons.py --check
+
+      - name: 第三方许可聚合文件一致性（licenses/** ↔ THIRD_PARTY_LICENSES.txt）
+        run: python tools/build_licenses.py --check
 
       # 图标按像素比对（不比压缩字节，避免 zlib 版本差异导致误报）：只有几何绘制、不读字体，所以能跑在 Linux 的 lint 上。
       - name: 应用图标一致性（res/brand ↔ 生成脚本，按像素比对、不读字体）

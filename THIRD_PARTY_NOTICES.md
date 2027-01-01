@@ -2,11 +2,14 @@
 
 本仓库以 Apache-2.0 发布（见根目录 `LICENSE`），版权声明见根目录 `NOTICE`。下面列出**被包含进本仓库源码**的第三方
 作品及其许可。随应用分发或打包使用的 Python 依赖与 Rust crate 的许可原文统一放在
-`licenses/`（`licenses/python/`、`licenses/rust/` 与 `licenses/wintun/`，总览见
-[licenses/README.md](licenses/README.md)），本文件不重复它们的许可正文：Python 依赖清单见
+`licenses/`（`licenses/python/`、`licenses/rust/` 与 `licenses/wintun/`）作为审计真相，总览见
+[licenses/README.md](licenses/README.md)，本文件不重复它们的许可正文：Python 依赖清单见
 [licenses/python/README.md](licenses/python/README.md)，Rust crate 清单见下方两张表，
-Wintun 预编译二进制见下方专节。打包时，根 `LICENSE`、`NOTICE` 与本文件会收到产物的
-`licenses/` 目录，`licenses/**` 原样保留。
+Wintun 预编译二进制见下方专节。发布包不直接分发这些原始许可目录，而是分发由
+`tools/build_licenses.py` 无损去重聚合的单文件 `licenses/THIRD_PARTY_LICENSES.txt`；打包时
+根 `LICENSE`、`NOTICE` 与本文件也会收到产物 `licenses/`，该目录只收集这 4 个文件
+（`licenses/LICENSE`、`licenses/NOTICE`、`licenses/THIRD_PARTY_NOTICES.md`、
+`licenses/THIRD_PARTY_LICENSES.txt`）。
 
 ---
 

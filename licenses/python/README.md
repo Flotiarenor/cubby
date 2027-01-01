@@ -1,7 +1,9 @@
 # licenses/python
 
-本目录是随应用分发或打包使用的 Python 依赖的许可原文，按发行包 `<name>-<version>/` 归档。
-文件从已安装环境的发行包元数据（`.dist-info/licenses/` 等目录）原样复制，未改写。
+本目录保留随应用分发或打包使用的 Python 依赖的许可原文（作为审计真相；发布包分发的是
+`tools/build_licenses.py` 去重聚合后的 `licenses/THIRD_PARTY_LICENSES.txt`），按发行包
+`<name>-<version>/` 归档。文件从已安装环境的发行包元数据（`.dist-info/licenses/` 等目录）
+原样复制，未改写。
 
 声明清单的统一入口是仓库根 [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md)；目录总览见 [../README.md](../README.md)。
 

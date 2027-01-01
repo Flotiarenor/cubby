@@ -13,6 +13,7 @@
 | 插件规范 | `python tools/check_plugins.py` | **exit 0**（硬门禁） |
 | 插件后端分层 | `python tools/check_plugin_layering.py` | **exit 0**（硬门禁；禁 Mixin 切分 R1、文件行数上限 R2、只有 manifest 声明的入口可加载兄弟模块 R3。豁免机制按插件生效：`--allowlist-dir` 指向的目录里放 `<插件名>.txt` 即该插件不被拦，删掉才正式受约束，豁免文件过期本身是错误。8 个插件已全部完成组件化，当前没有豁免文件。形态与迁移步骤见 [plugin-backend-layout.md](plugin-backend-layout.md)） |
 | 打包规则（spec/收集） | `python tools/check_packaging.py` | **exit 0**（硬门禁） |
+| 第三方许可聚合一致性 | `python tools/build_licenses.py --check` | **OK**（硬门禁；`licenses/THIRD_PARTY_LICENSES.txt` 必须与 `licenses/{python,rust,wintun}/` 原始许可一致） |
 | 原生内核构建（条件门禁） | `python tools/build_native.py` / `python tools/build_native.py --check` | 构建工具 / 条件门禁：日常提交前清单不含它；改 `native/**`、`tools/build_native.py`、`shell/backend/native_platform.py`、`licenses/**`、`LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md` 或打包流水线 / 需要验证 Rust 产物时调用。`--check` 校验产物存在且 `--version` 的协议主版本为 1 |
 | 版本一致性 | `python tools/check_version.py` | **exit 0**（硬门禁） |
 | 测试文件可运行性 | `python tools/check_tests.py` | **exit 0**（硬门禁；`tests/test_*.py` 必须能被 unittest 收集到用例，手工脚本统一放 `tools/debug/`） |
@@ -59,6 +60,7 @@ $py = ".\venv\Scripts\python.exe"
 & $py tools/check_plugin_layering.py
 & $py tools/build_icons.py --check
 & $py tools/build_brand.py --check
+& $py tools/build_licenses.py --check
 & $py tools/check_packaging.py
 & $py tools/check_version.py
 & $py tools/check_tests.py
@@ -112,7 +114,7 @@ node tools/check_frontend_escape.cjs
 | --- | --- | --- |
 | `changes` | ubuntu | 变更集判定：算出这次只动了文档、只动了 Android 探测工程（`android/**`）还是动了桌面代码，其余 job 靠它的输出决定跑不跑 |
 | `plugins` | ubuntu | 从 `plugins/*/manifest.json` 读出插件名，输出 JSON 矩阵；不维护第二份插件清单 |
-| `lint` | ubuntu | ruff + 插件规范 + 插件后端分层 + 打包规则 + 版本一致性 + 图标 sprite + 应用图标一致性（`build_brand.py --check-icons`，逐像素、不读字体、不比字节）+ 安装器向导图形态（`--check-banners`：存在 / 可解码 / 尺寸）+ 测试文件可运行性 + 文档引用一致性 |
+| `lint` | ubuntu | ruff + 插件规范 + 插件后端分层 + 打包规则 + 第三方许可聚合 + 版本一致性 + 图标 sprite + 应用图标一致性（`build_brand.py --check-icons`，逐像素、不读字体、不比字节）+ 安装器向导图形态（`--check-banners`：存在 / 可解码 / 尺寸）+ 测试文件可运行性 + 文档引用一致性 |
 | `docs` | ubuntu | **只在变更集含 `.md` 时跑**：文档引用一致性（`tools/check_docs.py`） |
 | `typecheck` | windows | pyright 内核 + 全部插件（零错误硬门禁） |
 | `native` | windows + ubuntu | 内核 Rust 质量门禁：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --locked`；不装 GStreamer 开发包，构建通过即证明内核没有构建期 GStreamer 硬链接 |
@@ -202,7 +204,7 @@ spec + `check_build_tree.py` 产物校验。插件矩阵按插件拆分，失败
 
 只在真正的打包输入变动时触发 — `docs/Releases/` 下的 `*.iss` `*.isl` `installer-*.png`
 `installer-notes.txt` 两份 spec `spec_common.py` `migrate-*` `build-release.*`，加上
-`requirements*.txt`、`pyproject.toml`、`tools/check_packaging.py`、`tools/check_build_tree.py`、
+`requirements*.txt`、`pyproject.toml`、`tools/check_packaging.py`、`tools/check_build_tree.py`、`tools/build_licenses.py`、
 `tools/build_native.py`、`tools/debug/kernel_session.py`、`native/**`（含 `rust-toolchain.toml`
 与 `Cargo.lock`）、`licenses/**`、`LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md`、
 `shell/backend/native_platform.py`、`.github/actions/**` 与本文件 / `release.yml`。
@@ -236,7 +238,7 @@ Linux 在 `python:3.15-slim-trixie` 容器内装固定 Rust + `tools/build_nativ
 - **触发**：`push: tags: ['v*']`。打 tag 就是"我决定发这个版本"的声明；
   `workflow_dispatch` 保留作手动兜底（重跑某次发布、或只跑 `dry_run` 取产物）。
 - **自动做完**：`verify` 在 Python 3.15 上跑完整发布前门禁——版本一致性校验（tag ↔ pyproject ↔ package.json ↔ package-lock.json）、ruff / pyright（`main.py shell tools plugins` 零错误）/ 插件规范与后端分层 /
-  打包规则 / 图标 sprite 一致性 / 应用图标一致性（`build_brand.py --check-icons`）与向导图形态（`--check-banners`）/ 测试文件可运行性 / 文档引用一致性 /
+  打包规则 / 第三方许可聚合一致性 / 图标 sprite 一致性 / 应用图标一致性（`build_brand.py --check-icons`）与向导图形态（`--check-banners`）/ 测试文件可运行性 / 文档引用一致性 /
   全量单测 / 前端转义门禁；双平台构建（Windows 宿主装固定 Rust、Linux 在
   `python:3.15-slim-trixie` 容器内装固定 Rust，均先 `tools/build_native.py` 再 PyInstaller）、
   `check_build_tree.py` 产物校验（含产物内 `native/bin/<platform-key>/cubby-kernel[.exe]`、
@@ -352,10 +354,12 @@ Secrets 里，不在仓库、构建产物或发布资产中：
   `native/bin/<platform-key>/cubby-kernel(.exe)` 与同目录的 `cubby_image_ffi.dll`/`libcubby_image_ffi.so`
   到产物同名目录，并把
   `THIRD_PARTY_NOTICES.md` 收到产物 `licenses/THIRD_PARTY_NOTICES.md`、仓库根 `LICENSE` 与
-  `NOTICE` 收到产物 `licenses/LICENSE` 与 `licenses/NOTICE`、仓库根
-  `licenses/**`（含 `licenses/python/` 与 `licenses/rust/`）原样收到 `licenses/`。目标平台内核缺失或平台组合
+  `NOTICE` 收到产物 `licenses/LICENSE` 与 `licenses/NOTICE`、由 `tools/build_licenses.py` 从仓库
+  `licenses/python/**`、`licenses/rust/**`、`licenses/wintun/**` 无损去重聚合的
+  `licenses/THIRD_PARTY_LICENSES.txt` 收到产物 `licenses/THIRD_PARTY_LICENSES.txt`。发布包
+  `licenses/` 只收集这 4 个文件，仓库原始许可目录保留供审计、零散文件不再进包。目标平台内核缺失或平台组合
   不受支持时 `collect_data_files` 硬失败；`check_build_tree.py` 按平台断言内核存在（Linux
-  还要求可执行位）、图像库存在且非空、许可文件齐全，并禁止产物出现 Pillow 的 PYZ 模块/目录/C 扩展。
+  还要求可执行位）、图像库存在且非空、4 个许可文件齐全且非空、不残留零散许可目录，并禁止产物出现 Pillow 的 PYZ 模块/目录/C 扩展。
   Pillow 只在 `requirements-dev.txt`，不进运行时依赖。Linux 内核与图像库在 `python:3.15-slim-trixie` 容器内由
   `tools/build_native.py` 构建，PyInstaller 之后各入口再显式
   `chmod +x .build-dist/Cubby/native/bin/linux-x86_64/cubby-kernel`（不依赖 PyInstaller

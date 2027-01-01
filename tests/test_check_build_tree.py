@@ -7,8 +7,9 @@
 
 1. 原生内核按平台键断言：Windows 期望 `cubby-kernel.exe` 存在即可；Linux 期望
    `cubby-kernel` 存在且带 POSIX 可执行位（少了 `chmod +x` 用户会报 Permission denied）；
-2. 许可文件随安装树分发：`licenses/THIRD_PARTY_NOTICES.md`、`licenses/LICENSE`、
-   `licenses/NOTICE` 与仓库 `licenses/**` 契约清单列出的每个文件都必须在产物里；
+2. 许可文件随安装树分发：产物 `licenses/` 只包含 `licenses/LICENSE`、`licenses/NOTICE`、
+   `licenses/THIRD_PARTY_NOTICES.md` 与去重聚合的 `licenses/THIRD_PARTY_LICENSES.txt`
+   且均非空，同时不得残留 `licenses/python/`、`licenses/rust/`、`licenses/wintun/` 散目录；
 3. PYZ 禁用模块机制按模块边界判定（默认列表为空；显式传入拒绝名时生效）；
 4. 既有断言（必需文件、web-only 启动器、禁止内容）不退化。
 
@@ -83,7 +84,7 @@ class BuildTreeGateTests(unittest.TestCase):
         paths = _spec_common().license_artifact_paths()
         for rel in paths:
             if not (self.dist / rel).is_file():
-                self._write(rel, '')
+                self._write(rel, f'placeholder for {rel}\n')
         return paths
 
     def _run_main(self, *extra: str) -> tuple[int, str]:
@@ -361,24 +362,43 @@ class BuildTreeGateTests(unittest.TestCase):
 
     # ---------- 许可声明与许可文本 ----------
 
-    def test_missing_license_notices_and_text_are_reported(self):
+    def test_missing_and_empty_license_files_are_reported(self):
         paths = self._add_all_licenses()
-        notices = 'licenses/THIRD_PARTY_NOTICES.md'
-        self.assertIn(notices, paths)
-
-        (self.dist / notices).unlink()
-        errors: list = []
-        check_build_tree.check_licenses(self.dist, errors)
-        self.assertTrue(any('许可声明' in e and notices in e for e in errors), errors)
-
-        (self.dist / notices).write_text('# notices\n', encoding='utf-8')
-        license_texts = [p for p in paths if p.startswith(('licenses/python/', 'licenses/rust/'))]
-        self.assertTrue(license_texts, '仓库 licenses/ 下应当有许可文本可供断言')
-        victim = license_texts[0]
-        (self.dist / victim).unlink()
-        errors = []
-        check_build_tree.check_licenses(self.dist, errors)
-        self.assertTrue(any('许可文件' in e and victim in e for e in errors), errors)
+        self.assertEqual(
+            sorted(paths),
+            sorted([
+                'licenses/LICENSE',
+                'licenses/NOTICE',
+                'licenses/THIRD_PARTY_NOTICES.md',
+                'licenses/THIRD_PARTY_LICENSES.txt',
+            ]),
+            '许可契约应只列出发布包分发的 4 个文件',
+        )
+        expected_keywords = {
+            'licenses/LICENSE': '项目自身许可正文',
+            'licenses/NOTICE': '项目版权声明',
+            'licenses/THIRD_PARTY_NOTICES.md': '第三方许可声明',
+            'licenses/THIRD_PARTY_LICENSES.txt': '第三方许可聚合全文',
+        }
+        for rel, keyword in expected_keywords.items():
+            victim = self.dist / rel
+            original = victim.read_bytes()
+            with self.subTest(rel=rel, state='missing'):
+                victim.unlink()
+                errors: list = []
+                check_build_tree.check_licenses(self.dist, errors)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(rel, errors[0])
+                self.assertIn(keyword, errors[0])
+                victim.write_bytes(original)
+            with self.subTest(rel=rel, state='empty'):
+                victim.write_bytes(b'')
+                errors = []
+                check_build_tree.check_licenses(self.dist, errors)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(rel, errors[0])
+                self.assertIn('为空', errors[0])
+                victim.write_bytes(original)
 
     def test_missing_project_license_and_notice_are_reported(self):
         paths = self._add_all_licenses()
@@ -388,11 +408,32 @@ class BuildTreeGateTests(unittest.TestCase):
                 self.assertIn(rel, paths)
                 victim = self.dist / rel
                 self.assertTrue(victim.is_file(), rel)
+                original = victim.read_bytes()
                 victim.unlink()
                 errors: list = []
                 check_build_tree.check_licenses(self.dist, errors)
                 self.assertTrue(any(keyword in e and rel in e for e in errors), errors)
-                victim.write_text('', encoding='utf-8')
+                victim.write_bytes(original)
+
+    def test_scattered_license_directories_are_reported(self):
+        self._add_all_licenses()
+        self._write('licenses/python/demo-1.0/LICENSE', 'MIT\n')
+        self._write('licenses/rust/demo-0.1/LICENSE-MIT', 'MIT\n')
+        self._write('licenses/wintun/LICENSE.txt', 'Wintun\n')
+
+        errors: list = []
+        check_build_tree.check_licenses(self.dist, errors)
+        for prefix in ('licenses/python', 'licenses/rust', 'licenses/wintun'):
+            with self.subTest(prefix=prefix):
+                self.assertTrue(
+                    any(prefix in error and '零散' in error for error in errors),
+                    errors,
+                )
+
+        code, out = self._run_main()
+        self.assertEqual(code, 1)
+        self.assertIn('零散', out)
+        self.assertIn('licenses/python', out)
 
     def test_injected_license_contract_path_missing_is_reported(self):
         self._write('licenses/THIRD_PARTY_NOTICES.md', '# notices\n')

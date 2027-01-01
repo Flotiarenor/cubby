@@ -218,11 +218,15 @@ def _copy_minimal_project(dest: Path, kernel_rel: str | None = None,
     other_net_decoy = dest / 'native' / 'bin' / 'other-key' / 'cubby-mesh-agent'
     other_net_decoy.write_bytes(b'fake-other-net')
 
-    # 许可声明与许可文本（仓库根 licenses/** 原样收进产物 licenses/）
+    # 许可声明与聚合许可：发布包 licenses/ 只收 4 个文件；仓库原始许可目录仍保留作为
+    # 审计真相，但不再随发布包分发（这里放上散文件诱饵，验证收集规则不会把它们带走）。
     (dest / 'THIRD_PARTY_NOTICES.md').write_text('# 第三方作品声明\n', encoding='utf-8')
     (dest / 'LICENSE').write_text('Apache License 2.0\n', encoding='utf-8')
     (dest / 'NOTICE').write_text('# 版权声明\n', encoding='utf-8')
     (dest / 'licenses').mkdir(parents=True)
+    (dest / 'licenses' / 'THIRD_PARTY_LICENSES.txt').write_text(
+        '# 聚合的第三方许可全文\n', encoding='utf-8',
+    )
     (dest / 'licenses' / 'README.md').write_text('# licenses\n', encoding='utf-8')
     python_license = dest / 'licenses' / 'python' / 'demo-1.0'
     python_license.mkdir(parents=True)
@@ -230,6 +234,9 @@ def _copy_minimal_project(dest: Path, kernel_rel: str | None = None,
     rust_license = dest / 'licenses' / 'rust' / 'demo-0.1'
     rust_license.mkdir(parents=True)
     (rust_license / 'LICENSE-MIT').write_text('MIT\n', encoding='utf-8')
+    wintun_license = dest / 'licenses' / 'wintun'
+    wintun_license.mkdir(parents=True)
+    (wintun_license / 'LICENSE.txt').write_text('Wintun\n', encoding='utf-8')
 
     # 噪声：缓存目录与字节码不应进包
     cache = plugin / '__pycache__'
@@ -337,10 +344,24 @@ def check_collect_data_files(errors: list) -> None:
         project_notice = 'licenses/NOTICE'
         if artifacts.get(project_notice) != 'licenses':
             _fail(errors, f'项目 NOTICE 应收集到产物 {project_notice}')
-        demo_license = 'licenses/python/demo-1.0/LICENSE'
-        if artifacts.get(demo_license) != 'licenses/python/demo-1.0':
-            _fail(errors, f'licenses/ 下的许可文本没有按产物 licenses/<子目录> 结构收集: '
-                          f'{demo_license} -> {artifacts.get(demo_license)}')
+        aggregate_license = 'licenses/THIRD_PARTY_LICENSES.txt'
+        if artifacts.get(aggregate_license) != 'licenses':
+            _fail(errors, f'第三方许可聚合文件应收集到产物 {aggregate_license}')
+        expected_license_artifacts = set(spec_module.license_artifact_paths(root))
+        collected_license_artifacts = {
+            rel for rel in artifacts if rel.startswith('licenses/')
+        }
+        if collected_license_artifacts != expected_license_artifacts:
+            missing = sorted(expected_license_artifacts - collected_license_artifacts)
+            extra = sorted(collected_license_artifacts - expected_license_artifacts)
+            _fail(errors, f'产物 licenses/ 只能收集契约要求的 4 个文件：'
+                          f'缺少 {missing}，多收 {extra}')
+        scattered_licenses = sorted(
+            rel for rel in artifacts
+            if rel.startswith(('licenses/python/', 'licenses/rust/', 'licenses/wintun/'))
+        )
+        if scattered_licenses:
+            _fail(errors, f'licenses/ 下的零散许可文件不能再进发布包: {scattered_licenses[:3]}')
 
         leaked_target = sorted(rel for rel in artifacts if rel.startswith('native/target/'))
         if leaked_target:
@@ -379,7 +400,8 @@ def check_collect_data_files(errors: list) -> None:
         ('THIRD_PARTY_NOTICES.md', 'file', '许可声明', '缺许可声明'),
         ('LICENSE', 'file', '项目许可正文', '缺项目许可正文'),
         ('NOTICE', 'file', '项目版权声明', '缺项目版权声明'),
-        ('licenses', 'dir', '许可文本', '缺许可文本目录'),
+        ('licenses/THIRD_PARTY_LICENSES.txt', 'file', '聚合', '缺第三方许可聚合文件'),
+        ('licenses/THIRD_PARTY_LICENSES.txt', 'empty', '为空', '第三方许可聚合文件为空'),
     ]
     if wintun_rel is not None:
         negative_cases.append((wintun_rel, 'file', 'wintun.dll', '缺 wintun.dll'))
@@ -390,6 +412,8 @@ def check_collect_data_files(errors: list) -> None:
             victim = root / rel
             if kind == 'dir':
                 shutil.rmtree(victim)
+            elif kind == 'empty':
+                victim.write_bytes(b'')
             else:
                 victim.unlink()
             try:
