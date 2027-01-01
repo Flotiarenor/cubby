@@ -188,6 +188,7 @@ def _win32_set_fullscreen(window: Any, hwnd: int, enabled: bool) -> bool:
 
         if enabled:
             with _state_lock:
+                _minimize_restore_state.pop(hwnd, None)
                 saved = _saved_fullscreen_state.get(hwnd)
             if saved is None:
                 was_max = _win32_is_zoomed(hwnd)
@@ -356,6 +357,8 @@ def toggle_fullscreen() -> Dict[str, Any]:
 _last_maximized = False
 _installed_wndprocs: Dict[int, Tuple[Any, int]] = {}
 _saved_fullscreen_state: Dict[int, Dict[str, Any]] = {}
+_minimize_restore_state: Dict[int, Dict[str, Any]] = {}
+_window_event_locks: Dict[int, threading.RLock] = {}
 
 _GWLP_WNDPROC = -4
 _GWL_STYLE = -16
@@ -367,6 +370,7 @@ _VK_LBUTTON = 0x01
 _HWND_TOP = 0
 _MONITOR_DEFAULTTONEAREST = 2
 _SW_MAXIMIZE = 3
+_SW_SHOWMINIMIZED = 2
 _SW_RESTORE = 9
 _SWP_NOSIZE = 0x0001
 _SWP_NOMOVE = 0x0002
@@ -449,6 +453,152 @@ def _win32_is_zoomed(hwnd: int) -> bool:
     fn.argtypes = [wintypes.HWND]
     fn.restype = wintypes.BOOL
     return bool(fn(hwnd))
+
+
+def _win32_is_iconic(hwnd: int) -> bool:
+    """窗口当前是否处于最小化状态（Win32 IsIconic）。"""
+    if sys.platform != 'win32' or not hwnd:
+        return False
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    fn = user32.IsIconic
+    fn.argtypes = [wintypes.HWND]
+    fn.restype = wintypes.BOOL
+    return bool(fn(hwnd))
+
+
+def _window_event_lock(hwnd: int) -> threading.RLock:
+    with _state_lock:
+        lock = _window_event_locks.get(hwnd)
+        if lock is None:
+            lock = threading.RLock()
+            _window_event_locks[hwnd] = lock
+        return lock
+
+
+def _win32_apply_saved_frame(hwnd: int, saved: Dict[str, Any], *, keep_minimized: bool) -> None:
+    """把全屏前的样式、位置和 DWM 边框重新应用回窗口。
+
+    `keep_minimized=True` 用于最小化事件：只恢复普通窗口帧与最小化时的普通位置，
+    不把窗口从任务栏弹回来；真正的恢复事件到达后再按 `saved['wp']` 恢复原最大化态。
+    """
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    dwmapi = ctypes.windll.dwmapi
+    is_64 = ctypes.sizeof(ctypes.c_void_p) == 8
+
+    set_wnd_long = user32.SetWindowLongPtrW if is_64 else user32.SetWindowLongW
+    set_wnd_long.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
+    set_wnd_long.restype = ctypes.c_void_p
+
+    set_placement = user32.SetWindowPlacement
+    set_placement.argtypes = [wintypes.HWND, ctypes.POINTER(_WinPlacement)]
+    set_placement.restype = wintypes.BOOL
+
+    show_window = user32.ShowWindow
+    show_window.argtypes = [wintypes.HWND, ctypes.c_int]
+    show_window.restype = wintypes.BOOL
+
+    set_window_pos = user32.SetWindowPos
+    set_window_pos.argtypes = [
+        wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+        ctypes.c_int, ctypes.c_int, wintypes.UINT,
+    ]
+    set_window_pos.restype = wintypes.BOOL
+
+    extend_frame = dwmapi.DwmExtendFrameIntoClientArea
+    extend_frame.argtypes = [wintypes.HWND, ctypes.POINTER(_WinMargins)]
+    extend_frame.restype = ctypes.c_long
+
+    orig_style = saved.get('style')
+    if isinstance(orig_style, int) and orig_style:
+        set_wnd_long(hwnd, _GWL_STYLE, ctypes.c_void_p(orig_style & 0xFFFFFFFF))
+
+    wp_data = saved.get('wp')
+    if isinstance(wp_data, dict):
+        wp = _WinPlacement()
+        wp.length = ctypes.sizeof(_WinPlacement)
+        wp.flags = int(wp_data['flags'])
+        wp.showCmd = _SW_SHOWMINIMIZED if keep_minimized else int(wp_data['show_cmd'])
+        wp.ptMinPosition = _WinPoint(int(wp_data['min_pos'][0]), int(wp_data['min_pos'][1]))
+        wp.ptMaxPosition = _WinPoint(int(wp_data['max_pos'][0]), int(wp_data['max_pos'][1]))
+        nl, nt, nr, nb = wp_data['normal_rect']
+        wp.rcNormalPosition = _WinRect(int(nl), int(nt), int(nr), int(nb))
+        set_placement(hwnd, ctypes.byref(wp))
+        if not keep_minimized:
+            set_window_pos(
+                hwnd,
+                0,
+                0,
+                0,
+                0,
+                0,
+                _SWP_NOMOVE | _SWP_NOSIZE | _SWP_NOZORDER | _SWP_NOOWNERZORDER | _SWP_FRAMECHANGED,
+            )
+    else:
+        left, top, width, height = saved['rect']
+        flags = _SWP_NOZORDER | _SWP_NOACTIVATE | _SWP_FRAMECHANGED
+        set_window_pos(
+            hwnd,
+            0,
+            left,
+            top,
+            max(320, width),
+            max(240, height),
+            flags,
+        )
+        if not keep_minimized and saved.get('was_maximized'):
+            show_window(hwnd, _SW_MAXIMIZE)
+
+    margins = _WinMargins(0, 0, 1, 0)
+    extend_frame(hwnd, ctypes.byref(margins))
+
+
+def _win32_exit_fullscreen_for_minimize(window: Any, hwnd: int) -> bool:
+    """最小化路径退出 Win32 原生全屏，但把恢复所需快照留到 restored 事件。"""
+    if sys.platform != 'win32' or not hwnd:
+        return False
+    with _state_lock:
+        saved = _saved_fullscreen_state.pop(hwnd, None)
+        if saved is None:
+            return False
+        _minimize_restore_state[hwnd] = saved
+    try:
+        _invoke_on_ui(
+            window,
+            lambda: _win32_apply_saved_frame(hwnd, saved, keep_minimized=True),
+            async_=False,
+        )
+    except Exception as e:
+        log.error(f'[WindowState] 最小化时退出全屏失败: {e}')
+    return True
+
+
+def _has_pending_minimize_restore(hwnd: int) -> bool:
+    with _state_lock:
+        return hwnd in _minimize_restore_state
+
+
+def _win32_finish_minimize_restore(window: Any, hwnd: int) -> bool:
+    """任务栏恢复后把全屏前保存的普通/最大化位置真正还原。"""
+    if sys.platform != 'win32' or not hwnd:
+        return False
+    with _state_lock:
+        saved = _minimize_restore_state.pop(hwnd, None)
+    if saved is None:
+        return False
+    try:
+        _invoke_on_ui(
+            window,
+            lambda: _win32_apply_saved_frame(hwnd, saved, keep_minimized=False),
+            async_=False,
+        )
+    except Exception as e:
+        log.error(f'[WindowState] 任务栏恢复窗口失败: {e}')
+        return False
+    return True
 
 
 def install_windows_frameless_chrome(window: Any) -> bool:
@@ -579,6 +729,7 @@ def install_windows_frameless_chrome(window: Any) -> bool:
                     with _state_lock:
                         _installed_wndprocs.pop(h, None)
                         _saved_fullscreen_state.pop(h, None)
+                        _minimize_restore_state.pop(h, None)
                 return int(call_wnd_proc(orig, h, msg, wp, lp))
 
             cb_ptr = ctypes.cast(_wndproc, ctypes.c_void_p).value
@@ -622,22 +773,26 @@ def bind_windows_state_events(window: Any) -> None:
         hwnd = _windows_hwnd(window)
         if not hwnd:
             return
-        if force_exit_fs:
+        # pywebview 的事件回调各自在线程池线程执行；按窗口串行化，避免
+        # 最小化/恢复/缩放同时到达时以相反顺序把旧状态推给前端。
+        with _window_event_lock(hwnd):
+            if force_exit_fs:
+                _win32_exit_fullscreen_for_minimize(window, hwnd)
+            elif not _win32_is_iconic(hwnd) and _has_pending_minimize_restore(hwnd):
+                _win32_finish_minimize_restore(window, hwnd)
+            zoomed = _win32_is_zoomed(hwnd)
             with _state_lock:
-                was_fs = hwnd in _saved_fullscreen_state
-                _saved_fullscreen_state.pop(hwnd, None)
-                if was_fs:
-                    _last_fullscreen = False
-        zoomed = _win32_is_zoomed(hwnd)
-        with _state_lock:
-            fs = hwnd in _saved_fullscreen_state
-            _last_maximized = zoomed
-            _last_fullscreen = fs
-        pair = (zoomed, fs)
-        if last_pushed[0] == pair:
-            return
-        last_pushed[0] = pair
-        _push_window_state(window, maximized=zoomed, fullscreen=fs)
+                fs = hwnd in _saved_fullscreen_state
+                _last_maximized = zoomed
+                _last_fullscreen = fs
+            pair = (zoomed, fs)
+            if last_pushed[0] == pair:
+                return
+            last_pushed[0] = pair
+            _push_window_state(window, maximized=zoomed, fullscreen=fs)
+
+    def _on_minimized(*_args: Any, **_kwargs: Any) -> None:
+        _sync_to_frontend(force_exit_fs=True)
 
     for ev_name in ('maximized', 'restored', 'resized'):
         ev = getattr(window.events, ev_name, None)
@@ -649,7 +804,7 @@ def bind_windows_state_events(window: Any) -> None:
     min_ev = getattr(window.events, 'minimized', None)
     if min_ev is not None:
         try:
-            min_ev += lambda *_a, **_k: _sync_to_frontend(force_exit_fs=True)
+            min_ev += _on_minimized
         except Exception:
             pass
 
@@ -659,7 +814,13 @@ def get_window_state() -> Dict[str, Any]:
     global _last_maximized
     window = _first_window()
     if window is None:
-        return {'success': False, 'error': NO_WINDOW_ERROR, 'desktop': False, 'maximized': False}
+        return {
+            'success': False,
+            'error': NO_WINDOW_ERROR,
+            'desktop': False,
+            'maximized': False,
+            'custom_titlebar': False,
+        }
     hwnd = _windows_hwnd(window)
     if hwnd:
         zoomed = _win32_is_zoomed(hwnd)
@@ -668,7 +829,14 @@ def get_window_state() -> Dict[str, Any]:
     else:
         with _state_lock:
             zoomed = _last_maximized
-    return {'success': True, 'desktop': True, 'maximized': zoomed}
+    return {
+        'success': True,
+        'desktop': True,
+        'maximized': zoomed,
+        # 只有 Win32 走自绘无标题栏；Linux/macOS 保留原生标题栏，前端据此不渲染
+        # 自定义标题栏。这里是宿主能力，真实桌面窗口身份由主窗口 URL 标记确定。
+        'custom_titlebar': sys.platform == 'win32',
+    }
 
 
 def _post_nc_lbuttondown(hit_test: int) -> Dict[str, Any]:
@@ -715,6 +883,18 @@ def _post_nc_lbuttondown(hit_test: int) -> Dict[str, Any]:
     return {'success': True, 'desktop': True}
 
 
+def _drag_restore_position(
+    cursor_x: int,
+    cursor_y: int,
+    width: int,
+    height: int,
+) -> Tuple[int, int, int, int]:
+    """全屏拖出时按全局屏幕坐标定位窗口，保留位于主屏上方显示器的负 Y。"""
+    w = max(960, int(width))
+    h = max(620, int(height))
+    return int(cursor_x) - w // 2, int(cursor_y) - 16, w, h
+
+
 def start_window_drag() -> Dict[str, Any]:
     """触发 Windows 原生标题栏拖动（支持 Aero Snap、全屏拖出还原与拖动取消最大化）。"""
     global _last_fullscreen, _last_maximized
@@ -742,10 +922,7 @@ def start_window_drag() -> Dict[str, Any]:
                 pt = wintypes.POINT()
                 user32.GetCursorPos(ctypes.byref(pt))
                 _, _, width, height = saved['rect']
-                w = max(960, int(width))
-                h = max(620, int(height))
-                new_x = int(pt.x) - w // 2
-                new_y = max(0, int(pt.y) - 16)
+                new_x, new_y, w, h = _drag_restore_position(pt.x, pt.y, width, height)
                 user32.SetWindowPos(
                     hwnd, 0, new_x, new_y, w, h,
                     _SWP_NOZORDER | _SWP_NOACTIVATE | _SWP_FRAMECHANGED,

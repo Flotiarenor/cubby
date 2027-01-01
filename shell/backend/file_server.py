@@ -590,6 +590,16 @@ _ADMIN_ONLY_API = frozenset({
     # 读路径是 serve_shell 注入为首屏状态，因此非管理员页面照常拿到生效值。
     'system_get_shell_prefs',
     'system_set_shell_prefs',
+    # 窗口控制会直接操作宿主桌面窗口：关闭会结束宿主进程，最小化/最大化/原生拖动
+    # 也会干扰正在使用这台机器的人。只读的 system_get_window_state /
+    # system_get_window_fullscreen 不在此列，前端用它们判断浏览器模式与同步状态。
+    'system_toggle_fullscreen',
+    'system_set_window_fullscreen',
+    'system_minimize_window',
+    'system_toggle_maximize_window',
+    'system_close_window',
+    'system_start_window_drag',
+    'system_start_window_resize',
     'system_clear_thumb_caches',
     'system_open_log_dir',
     # 应用内检查更新：会联网访问 GitHub、把安装包写进 `<数据根>/updates/`，并且（后续版本）

@@ -960,6 +960,15 @@ def _run_app(config, manager, web_only: bool | None = None, fallback_reason: str
     _run_desktop_window(config, manager, api, host, port)
 
 
+def _desktop_window_url(host: str, port: int) -> str:
+    """桌面 pywebview 窗口入口。
+
+    `cubby-desktop=1` 是原生桌面窗口的本地标记：浏览器里的 `bridge` 也会安装
+    `window.pywebview` HTTP 替身，单靠这个对象无法区分真实桌面窗口与普通浏览器。
+    """
+    return f'http://{host}:{port}/?cubby-desktop=1'
+
+
 def _run_desktop_window(config, manager, api, host, port):
     """起本地 Flask + 桌面窗口，阻塞到用户关窗。
 
@@ -978,13 +987,15 @@ def _run_desktop_window(config, manager, api, host, port):
     is_win = platform.system() == 'Windows'
     window = webview.create_window(
         '格子铺',
-        f'http://{host}:{port}',
+        _desktop_window_url(host, port),
         js_api=api,
         width=1400,
         height=900,
         min_size=(960, 620),
         text_select=True,
-        frameless=not is_win,
+        # Windows 由下面的 Win32 WndProc 自绘无标题栏；Linux/macOS 保留原生标题栏，
+        # 否则它们既没有系统标题栏，也没有 Win32 的拖动/缩放后端。
+        frameless=False,
         easy_drag=False,
     )
     if is_win and window is not None and hasattr(window, 'events'):

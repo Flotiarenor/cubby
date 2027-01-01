@@ -86,6 +86,10 @@ html, body {
   display: flex;
   align-items: stretch;
   flex-shrink: 0;
+  /* 顶部 6px 的无边框缩放热区覆盖整条标题栏；控制按钮必须压在其上，保证
+     最小化/最大化/关闭按钮的整块点击区域都命中按钮而不是缩放。 */
+  position: relative;
+  z-index: 70;
 }
 
 .shell-titlebar-btn {

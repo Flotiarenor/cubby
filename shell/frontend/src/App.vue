@@ -50,7 +50,33 @@ const error = ref('')
 const navHidden = ref(false)
 const navCollapsed = ref(shellPrefs().nav?.collapsed === true)
 const nativeShell = isNativeShell()
-const isDesktopWindow = ref(typeof window !== 'undefined' && Boolean((window as any).pywebview))
+const DESKTOP_SHELL_MARK_KEY = 'cubby.desktop-shell'
+function readDesktopShellMarker(): boolean {
+  if (typeof window === 'undefined') return false
+  try {
+    const params = new URLSearchParams(window.location.search)
+    if (params.get('cubby-desktop') === '1') {
+      window.sessionStorage.setItem(DESKTOP_SHELL_MARK_KEY, '1')
+      return true
+    }
+    return window.sessionStorage.getItem(DESKTOP_SHELL_MARK_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function hasNativeWebviewHost(): boolean {
+  if (typeof window === 'undefined') return false
+  const chrome = (window as any).chrome
+  return Boolean(chrome && chrome.webview !== undefined)
+}
+
+const desktopShellMarker = readDesktopShellMarker()
+const nativeWebviewHost = hasNativeWebviewHost()
+// 只有带桌面入口标记、确实运行在 Windows WebView2 且后端声明支持自绘标题栏时才
+// 渲染自定义标题栏。普通浏览器里 bridge 也会写入 window.pywebview 替身，不能拿它
+// 当作桌面窗口身份。
+const isDesktopWindow = ref(desktopShellMarker && nativeWebviewHost)
 const isMaximized = ref(false)
 
 function toggleNavCollapsed(): void {
@@ -60,20 +86,21 @@ function toggleNavCollapsed(): void {
 
 function syncDesktopWindowState(): void {
   void bridge.call('system_get_window_state').then((res: any) => {
-    if (res && res.desktop === false) {
+    const desktop = Boolean(res && res.desktop === true)
+    if (!desktop) {
       isDesktopWindow.value = false
+      isMaximized.value = false
       return
     }
-    if (res && res.desktop === true) {
-      isDesktopWindow.value = true
-    }
-    if (res && typeof res.maximized === 'boolean') isMaximized.value = res.maximized
+    isDesktopWindow.value = Boolean(
+      res.custom_titlebar === true && desktopShellMarker && nativeWebviewHost
+    )
+    if (typeof res.maximized === 'boolean') isMaximized.value = res.maximized
   }).catch(() => {})
 }
 
 function onPywebviewReady(): void {
-  isDesktopWindow.value = Boolean((window as any).pywebview)
-  if (isDesktopWindow.value) syncDesktopWindowState()
+  syncDesktopWindowState()
 }
 
 function onWindowStateEvent(e: Event): void {
