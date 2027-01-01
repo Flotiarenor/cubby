@@ -29,12 +29,21 @@
       },
       "nav": [
         {
-          "section": "空间频道",
-          "id": "channels",
+          "section": "空间",
+          "id": "space",
           "collapsible": true,
           "items": [
             { "id": "overview", "label": "空间大厅", "icon": "icon:compass" },
             { "id": "files", "label": "文件共享", "icon": "icon:folder" }
+          ]
+        },
+        {
+          "section": "文字频道",
+          "id": "text_channels",
+          "dynamic": true,
+          "collapsible": true,
+          "items": [
+            { "id": "chat:general", "label": "综合", "icon": "icon:file-text" }
           ]
         },
         {

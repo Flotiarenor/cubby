@@ -661,6 +661,7 @@
 .plugin-toolbar .btn:focus-visible,
 .plugin-nav-item:focus-visible,
 .plugin-nav-label--collapsible:focus-visible,
+.plugin-nav-action:focus-visible,
 .plugin-rail-item:focus-visible,
 .plugin-rail-add:focus-visible,
 .plugin-status-btn:focus-visible,

@@ -169,13 +169,14 @@
     if (!state.peers.length) {
       list.innerHTML =
         '<div class="empty-state empty-state--inline">' +
-          '<div class="empty-state-text">暂无其他在线设备共享</div>' +
+          '<div class="empty-state-text">暂无可浏览的成员共享</div>' +
           '<div class="empty-state-hint">邀请成员加入空间或绑定另一台设备后，对方开放的共享目录会显示在这里。</div>' +
         '</div>';
       return;
     }
     list.innerHTML = state.peers.map(function (peer) {
-      var dotCls = peer.online ? 'gm-dot gm-dot-online' : 'gm-dot';
+      var reachable = Boolean(peer.online);
+      var reachLabel = reachable ? '上次探测可达' : '暂不可达';
       var shares = Array.isArray(peer.shares) ? peer.shares : [];
       var sharesHtml = shares.length
         ? shares.map(function (sh) {
@@ -196,7 +197,8 @@
       return (
         '<div class="gm-peer-group">' +
           '<div class="gm-peer-head">' +
-            '<span><span class="' + dotCls + '"></span> ' + esc(peer.name || peer.device_id) + '</span>' +
+            '<span><span class="gm-badge gm-badge-muted gm-peer-reach">' + esc(reachLabel) + '</span> ' +
+              esc(peer.name || peer.device_id) + '</span>' +
             (peer.vip ? '<span class="gm-mono">' + esc(peer.vip) + '</span>' : '') +
           '</div>' +
           sharesHtml +
