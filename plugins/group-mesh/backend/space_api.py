@@ -92,6 +92,7 @@ class SpaceApi:
                 acct['display_name'] = display
                 acct['bio'] = str(profile.get('bio') or '')
                 acct['avatar_sha256'] = str(profile.get('avatar_sha256') or '')
+                acct['banner_sha256'] = str(profile.get('banner_sha256') or '')
                 if display:
                     acct['name'] = display
         roster = res.get('roster')
@@ -139,6 +140,7 @@ class SpaceApi:
             profile = self._profiles.update_profile(
                 account_pub, self._arg(o, 'display_name', None), self._arg(o, 'bio', None),
                 self._arg(o, 'avatar_b64', None), self._arg(o, 'avatar_mime', None),
+                self._arg(o, 'banner_b64', None), self._arg(o, 'banner_mime', None),
             )
             if o.get('display_name') is not None:
                 store = self._store_obj()
@@ -152,18 +154,18 @@ class SpaceApi:
 
         return self._rules.run(_act)
 
-    def get_avatar(self, opts: Any = None) -> Dict[str, Any]:
+    def _get_profile_media(self, kind: str, opts: Any = None) -> Dict[str, Any]:
         o = self._rules.opts(opts)
+        field = f'{kind}_sha256'
+        sha = o.get(field) if field in o else o.get('sha256')
+        acct = str(self._local_account().get('account_pub') or '')
+        return self._rules.run(lambda: self._profiles.get_profile_media(kind, sha, acct))
 
-        def _act() -> Dict[str, Any]:
-            sha = o.get('avatar_sha256') if 'avatar_sha256' in o else o.get('sha256')
-            if sha in (None, ''):
-                acct = self._local_account()
-                profile = self._profiles.get_all_profiles().get(str(acct.get('account_pub') or ''), {})
-                sha = profile.get('avatar_sha256') or ''
-            return self._profiles.get_avatar(sha)
+    def get_avatar(self, opts: Any = None) -> Dict[str, Any]:
+        return self._get_profile_media('avatar', opts)
 
-        return self._rules.run(_act)
+    def get_banner(self, opts: Any = None) -> Dict[str, Any]:
+        return self._get_profile_media('banner', opts)
 
     def list_space_roles(self, opts: Any = None) -> Dict[str, Any]:
         o = self._rules.opts(opts)

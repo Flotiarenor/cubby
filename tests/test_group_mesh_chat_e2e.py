@@ -17,12 +17,15 @@
 
 from __future__ import annotations
 
+import binascii
 import json
 import shutil
+import struct
 import sys
 import tempfile
 import time
 import unittest
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +62,29 @@ def wait_until(predicate, timeout: float = 6.0, interval: float = 0.05) -> bool:
             pass
         time.sleep(interval)
     return False
+
+
+def make_two_tone_png(width: int = 400, height: int = 200) -> bytes:
+    """生成左红右蓝的测试图，用来验证取景方向确实进入裁剪结果。"""
+    red = bytes((220, 42, 42))
+    blue = bytes((38, 86, 220))
+    rows = []
+    half = width // 2
+    for _ in range(height):
+        rows.append(b'\x00' + red * half + blue * (width - half))
+    raw = b''.join(rows)
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack('>I', len(data)) + kind + data + struct.pack(
+            '>I', binascii.crc32(kind + data) & 0xFFFFFFFF
+        )
+
+    return (
+        b'\x89PNG\r\n\x1a\n'
+        + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
+        + chunk(b'IDAT', zlib.compress(raw, 6))
+        + chunk(b'IEND', b'')
+    )
 
 
 def shell_injection() -> str:
@@ -580,6 +606,21 @@ STUB_JS = r"""
         var smk = String(args.space_id || '') + ':' + String(args.channel_id || '');
         T.messagesByKey[smk] = (T.messagesByKey[smk] || []).concat([smsg]);
         return Promise.resolve({ success: true, message: smsg, delivered_peers: ['dkey_bob'], failed_peers: [] });
+      }
+      if (method === 'update_profile') {
+        T.profileUpdates = T.profileUpdates || [];
+        T.profileUpdates.push(JSON.parse(JSON.stringify(args)));
+        return Promise.resolve({
+          success: true,
+          display_name: args.display_name || '',
+          bio: args.bio || '',
+          avatar_sha256: args.avatar_b64 ? 'b'.repeat(64) : (args.avatar_b64 === '' ? '' : 'a'.repeat(64)),
+          banner_sha256: args.banner_b64 ? 'c'.repeat(64) : (args.banner_b64 === '' ? '' : 'd'.repeat(64)),
+          updated_at: 1767225900
+        });
+      }
+      if (method === 'get_avatar' || method === 'get_banner') {
+        return Promise.resolve({ success: false, code: 'not_found', error: 'not found' });
       }
       if (method === 'wait_changed') {
         return new Promise(function () {});
@@ -2246,6 +2287,198 @@ class GroupMeshChatE2ETest(unittest.TestCase):
         )
         self.assertIn('缓存中未找到该文件', err_info['text'])
         self.assertTrue(err_info['copyDisabled'])
+
+    def test_avatar_circle_crop_and_profile_banner_image(self) -> None:
+        from selenium.webdriver.common.action_chains import ActionChains
+        from selenium.webdriver.common.by import By
+        from selenium.webdriver.common.keys import Keys
+
+        sid = 'a' * 32
+        data = self._base_data(sid)
+        data['statusById'][sid]['profiles'] = {}
+        self._open_with_stub(data)
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "return Boolean(window.GroupMeshApp);"
+        )))
+
+        tmp = Path(tempfile.mkdtemp(prefix='cubby-gm-crop-'))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        source = tmp / 'two-tone.png'
+        source.write_bytes(make_two_tone_png(400, 200))
+
+        self.driver.execute_script("window.GroupMeshApp.openProfileEditModal();")
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "return document.getElementById('profile-modal').classList.contains('active');"
+        )))
+
+        def upload_file(selector: str, path: Path) -> None:
+            element = self.driver.find_element(By.CSS_SELECTOR, selector)
+            self.driver.execute_script(
+                "arguments[0].removeAttribute('hidden');"
+                "arguments[0].style.display='block';"
+                "arguments[0].style.position='fixed';"
+                "arguments[0].style.left='-9999px';"
+                "arguments[0].style.top='0';",
+                element,
+            )
+            element.send_keys(str(path))
+
+        upload_file('#profile-avatar-file', source)
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var c = window.GroupMeshApp.state.profileCrop;"
+            "return Boolean(c && c.kind === 'avatar' && c.naturalWidth === 400 && c.naturalHeight === 200);"
+        )), '选择头像图片后没有进入圆形裁剪编辑器')
+        self.assertTrue(self.driver.execute_script(
+            "var row = document.getElementById('profile-edit-avatar-row');"
+            "var cropper = document.getElementById('profile-image-cropper');"
+            "var mask = document.getElementById('profile-image-crop-mask');"
+            "return row.hidden && !cropper.hidden && !mask.hidden &&"
+            "  document.getElementById('profile-image-crop-stage').classList.contains('is-avatar');"
+        ), '头像裁剪器初始显示状态不正确')
+        initial = self.driver.execute_script(
+            "var c = window.GroupMeshApp.state.profileCrop;"
+            "return { zoom: c.zoom, offsetX: c.offsetX, offsetY: c.offsetY,"
+            "  stageW: c.stageW, stageH: c.stageH };"
+        )
+        self.assertEqual(initial['zoom'], 1)
+        self.assertGreater(initial['stageW'], 0)
+
+        stage = self.driver.find_element(By.ID, 'profile-image-crop-stage')
+        ActionChains(self.driver).move_to_element(stage).click_and_hold().move_by_offset(
+            36, 10
+        ).release().perform()
+        moved = self.driver.execute_script(
+            "var c = window.GroupMeshApp.state.profileCrop;"
+            "return { offsetX: c.offsetX, offsetY: c.offsetY };"
+        )
+        self.assertGreater(moved['offsetX'], 10, '拖动头像图片没有移动取景位置')
+
+        self.driver.execute_script(
+            "var el = document.getElementById('profile-image-crop-zoom');"
+            "el.value = '2';"
+            "el.dispatchEvent(new Event('input', { bubbles: true }));"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "return Math.abs(window.GroupMeshApp.state.profileCrop.zoom - 2) < 0.001;"
+        )), '缩放滑杆没有改变头像缩放')
+        self.driver.execute_script(
+            "document.getElementById('profile-image-crop-stage').focus();"
+        )
+        before_key = self.driver.execute_script(
+            "return window.GroupMeshApp.state.profileCrop.offsetX;"
+        )
+        self.driver.switch_to.active_element.send_keys(Keys.ARROW_LEFT)
+        keyboard = self.driver.execute_script(
+            "var c = window.GroupMeshApp.state.profileCrop; return { x: c.offsetX, zoom: c.zoom };"
+        )
+        self.assertEqual(keyboard['zoom'], 2)
+        self.assertLess(keyboard['x'], before_key, '方向键没有微调头像取景位置')
+
+        self.driver.execute_script("document.getElementById('btn-profile-crop-apply').click();")
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var s = window.GroupMeshApp.state;"
+            "return Boolean(s.profileDraftAvatarB64) && !s.profileCrop;"
+        )), '应用头像裁剪没有生成头像草稿')
+        avatar_state = self.driver.execute_script(
+            "return { mime: window.GroupMeshApp.state.profileDraftAvatarMime,"
+            "  src: document.querySelector('#profile-edit-avatar-preview img') ?"
+            "    document.querySelector('#profile-edit-avatar-preview img').getAttribute('src') : '' };"
+        )
+        self.assertIn(avatar_state['mime'], ('image/webp', 'image/jpeg'))
+        self.assertTrue(avatar_state['src'].startswith('data:image/'))
+
+        upload_file('#profile-banner-file', source)
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var c = window.GroupMeshApp.state.profileCrop;"
+            "return Boolean(c && c.kind === 'banner' && c.naturalWidth === 400);"
+        )), '选择横幅图片后没有进入横幅裁剪编辑器')
+        self.assertTrue(self.driver.execute_script(
+            "var row = document.getElementById('profile-edit-banner-row');"
+            "var cropper = document.getElementById('profile-image-cropper');"
+            "return row.hidden && !cropper.hidden &&"
+            "  document.getElementById('profile-image-crop-stage').classList.contains('is-banner');"
+        ), '横幅裁剪器初始显示状态不正确')
+        banner_stage_info = self.driver.execute_script(
+            "var c = window.GroupMeshApp.state.profileCrop;"
+            "return { w: c.stageW, h: c.stageH };"
+        )
+        self.assertAlmostEqual(
+            banner_stage_info['w'] / banner_stage_info['h'], 16 / 5, places=1,
+            msg='横幅裁剪框不是 16:5',
+        )
+        ActionChains(self.driver).move_to_element(stage).click_and_hold().move_by_offset(
+            0, 20
+        ).release().perform()
+        banner_moved = self.driver.execute_script(
+            "var c = window.GroupMeshApp.state.profileCrop;"
+            "return { offsetY: c.offsetY };"
+        )
+        self.assertGreater(banner_moved['offsetY'], 5, '拖动横幅图片没有改变垂直取景')
+
+        self.driver.execute_script(
+            "var el = document.getElementById('profile-image-crop-zoom');"
+            "el.value = '1.5';"
+            "el.dispatchEvent(new Event('input', { bubbles: true }));"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "return Math.abs(window.GroupMeshApp.state.profileCrop.zoom - 1.5) < 0.001;"
+        )), '缩放滑杆没有改变横幅缩放')
+        self.driver.execute_script("document.getElementById('btn-profile-crop-apply').click();")
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var s = window.GroupMeshApp.state;"
+            "return Boolean(s.profileDraftBannerB64) && !s.profileCrop;"
+        )), '应用横幅裁剪没有生成横幅草稿')
+        self.assertTrue(self.driver.execute_script(
+            "var img = document.getElementById('profile-banner-preview-img');"
+            "return Boolean(img && !img.hidden && (img.getAttribute('src') || '').indexOf('data:image/') === 0);"
+        ), '应用横幅后没有显示横幅预览')
+
+        self.driver.execute_script("document.getElementById('btn-save-profile').click();")
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "return Boolean(window.__TEST.profileUpdates && window.__TEST.profileUpdates.length);"
+        )), '保存资料没有调用 update_profile')
+        update = self.driver.execute_script("return window.__TEST.profileUpdates[0];")
+        self.assertTrue(update.get('avatar_b64'), '保存资料缺少裁剪后的头像')
+        self.assertIn(update.get('avatar_mime'), ('image/webp', 'image/jpeg'))
+        self.assertTrue(update.get('banner_b64'), '保存资料缺少裁剪后的横幅')
+        self.assertIn(update.get('banner_mime'), ('image/webp', 'image/jpeg'))
+
+        sizes = self.driver.execute_async_script(
+            "var done = arguments[arguments.length - 1];"
+            "var s = window.GroupMeshApp.state;"
+            "var pending = 2; var out = {};"
+            "function one(key, b64, mime) {"
+            "  var img = new Image();"
+            "  img.onload = function () { out[key] = [img.naturalWidth, img.naturalHeight];"
+            "    pending -= 1; if (!pending) done(out); };"
+            "  img.onerror = function () { out[key] = [0, 0];"
+            "    pending -= 1; if (!pending) done(out); };"
+            "  img.src = 'data:' + mime + ';base64,' + b64;"
+            "}"
+            "one('avatar', s.profileDraftAvatarB64, s.profileDraftAvatarMime);"
+            "one('banner', s.profileDraftBannerB64, s.profileDraftBannerMime);"
+        )
+        self.assertEqual(sizes['avatar'], [128, 128])
+        self.assertEqual(sizes['banner'], [960, 300])
+
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "return !document.getElementById('profile-modal').classList.contains('active');"
+        )), '保存后个人资料弹窗未关闭')
+        banner_popover = self.driver.execute_script(
+            "var App = window.GroupMeshApp;"
+            "var st = App.state.status;"
+            "st.profiles = st.profiles || {};"
+            "st.profiles['acct_owner'] = {"
+            "  display_name: '阿泽', bio: '', avatar_sha256: '',"
+            "  banner_sha256: 'c'.repeat(64), updated_at: 1"
+            "};"
+            "App.state.profiles = st.profiles;"
+            "App.renderProfilePopover('acct_owner');"
+            "var img = document.querySelector('#profile-popover .gm-profile-banner-img');"
+            "return img ? { present: true, src: img.getAttribute('src') || '' } : { present: false };"
+        )
+        self.assertTrue(banner_popover['present'], f'身份卡片没有渲染横幅图片：{banner_popover}')
+        self.assertTrue(banner_popover['src'].startswith('data:image/'))
 
 
 if __name__ == '__main__':   # pragma: no cover

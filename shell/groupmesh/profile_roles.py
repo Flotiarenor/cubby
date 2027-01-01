@@ -16,6 +16,8 @@ from .agent_bridge import MeshError
 from .space_dag import atomic_write_json, now_ts, read_json_or
 
 MAX_AVATAR_BYTES = 64 * 1024
+BANNER_MIMES = frozenset({'image/png', 'image/jpeg', 'image/webp'})
+MAX_BANNER_BYTES = 512 * 1024
 AVATAR_MIMES = frozenset({'image/png', 'image/jpeg', 'image/webp'})
 MAX_DISPLAY_NAME_LEN = 40
 MAX_BIO_LEN = 200
@@ -218,6 +220,10 @@ class ProfileRoleStore:
     def avatars_dir(self) -> Path:
         return self.root / 'avatars'
 
+    @property
+    def banners_dir(self) -> Path:
+        return self.root / 'banners'
+
     def _load_profiles(self) -> Dict[str, Dict[str, Any]]:
         raw = read_json_or(self.profiles_path, {})
         src: Any = raw
@@ -232,12 +238,14 @@ class ProfileRoleStore:
             display_name = item.get('display_name') if isinstance(item.get('display_name'), str) else ''
             bio = item.get('bio') if isinstance(item.get('bio'), str) else ''
             avatar_sha = item.get('avatar_sha256') if isinstance(item.get('avatar_sha256'), str) else ''
+            banner_sha = item.get('banner_sha256') if isinstance(item.get('banner_sha256'), str) else ''
             raw_updated = item.get('updated_at')
             updated_at = int(raw_updated) if _is_strict_int(raw_updated) else 0
             profiles[acct] = {
                 'display_name': display_name,
                 'bio': bio,
                 'avatar_sha256': avatar_sha,
+                'banner_sha256': banner_sha,
                 'updated_at': updated_at,
             }
         return profiles
@@ -249,6 +257,8 @@ class ProfileRoleStore:
         bio: Any = None,
         avatar_b64: Any = None,
         avatar_mime: Any = None,
+        banner_b64: Any = None,
+        banner_mime: Any = None,
     ) -> Dict[str, Any]:
         acct = _validate_account_pub(account_pub)
         path = self.profiles_path
@@ -258,6 +268,7 @@ class ProfileRoleStore:
                 'display_name': '',
                 'bio': '',
                 'avatar_sha256': '',
+                'banner_sha256': '',
                 'updated_at': 0,
             })
             if display_name is not None:
@@ -308,10 +319,43 @@ class ProfileRoleStore:
                             {'sha256': sha, 'mime': avatar_mime, 'size': len(raw)},
                         )
                     avatar_sha = sha
+            banner_sha = str(current.get('banner_sha256') or '')
+            if banner_b64 is not None:
+                if not isinstance(banner_b64, str):
+                    raise MeshError('bad_request', 'banner_b64 必须是字符串')
+                if banner_b64 == '':
+                    banner_sha = ''
+                else:
+                    try:
+                        raw_banner = base64.b64decode(banner_b64, validate=True)
+                    except Exception as exc:
+                        raise MeshError('bad_request', f'banner_b64 非法: {exc}') from exc
+                    if not raw_banner:
+                        raise MeshError('bad_request', '横幅图片内容为空')
+                    if len(raw_banner) > MAX_BANNER_BYTES:
+                        raise MeshError('size_exceeded', '横幅图片大小不能超过 512 KiB')
+                    if not isinstance(banner_mime, str) or banner_mime not in BANNER_MIMES:
+                        raise MeshError('bad_request', '横幅 MIME 仅支持 image/png / image/jpeg / image/webp')
+                    detected_banner = _detect_image_mime(raw_banner)
+                    if not detected_banner or detected_banner != banner_mime:
+                        raise MeshError('bad_request', '横幅文件魔数与 MIME 不匹配')
+                    sha = hashlib.sha256(raw_banner).hexdigest()
+                    banner_path = self.banners_dir / sha
+                    if not banner_path.is_file():
+                        _atomic_write_bytes(banner_path, raw_banner)
+                    meta_path = self.banners_dir / f'{sha}.json'
+                    meta = read_json_or(meta_path, {})
+                    if not isinstance(meta, dict) or meta.get('mime') != banner_mime:
+                        atomic_write_json(
+                            meta_path,
+                            {'sha256': sha, 'mime': banner_mime, 'size': len(raw_banner)},
+                        )
+                    banner_sha = sha
             profile = {
                 'display_name': clean_name,
                 'bio': clean_bio,
                 'avatar_sha256': avatar_sha,
+                'banner_sha256': banner_sha,
                 'updated_at': now_ts(),
             }
             profiles[acct] = profile
@@ -338,6 +382,41 @@ class ProfileRoleStore:
             'mime': mime,
             'data_b64': base64.b64encode(data).decode('ascii'),
         }
+
+    def get_banner(self, banner_sha256: Any) -> Dict[str, Any]:
+        if not isinstance(banner_sha256, str) or not _HEX64_RE.fullmatch(banner_sha256):
+            raise MeshError('bad_request', 'banner_sha256 必须是 64 位小写十六进制')
+        path = self.banners_dir / banner_sha256
+        if not path.is_file():
+            raise MeshError('not_found', '横幅图片不存在')
+        try:
+            data = path.read_bytes()
+        except OSError as exc:
+            raise MeshError('not_found', '横幅图片读取失败') from exc
+        meta = read_json_or(self.banners_dir / f'{banner_sha256}.json', {})
+        mime = str(meta.get('mime') or '') if isinstance(meta, dict) else ''
+        if mime not in BANNER_MIMES:
+            mime = _detect_image_mime(data) or 'application/octet-stream'
+        return {
+            'success': True,
+            'banner_sha256': banner_sha256,
+            'mime': mime,
+            'data_b64': base64.b64encode(data).decode('ascii'),
+        }
+
+    def get_profile_media(
+        self, kind: str, sha256: Any = None, fallback_account_pub: str = ''
+    ) -> Dict[str, Any]:
+        field = f'{kind}_sha256'
+        if not sha256:
+            profiles = self.get_all_profiles()
+            profile = profiles.get(fallback_account_pub, {})
+            sha256 = profile.get(field) or ''
+        if kind == 'avatar':
+            return self.get_avatar(sha256)
+        if kind == 'banner':
+            return self.get_banner(sha256)
+        raise MeshError('bad_request', '不支持的资料媒体类型')
 
     def get_all_profiles(self) -> Dict[str, Dict[str, Any]]:
         with _lock_for(self.profiles_path):

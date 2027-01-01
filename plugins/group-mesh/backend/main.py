@@ -97,6 +97,7 @@ class GroupMeshPlugin(PluginBase):
             'save_settings': self.save_settings,
             'update_profile': self.spaces.update_profile,
             'get_avatar': self.spaces.get_avatar,
+            'get_banner': self.spaces.get_banner,
             'list_space_roles': self.spaces.list_space_roles,
             'upsert_space_role': self.spaces.upsert_space_role,
             'delete_space_role': self.spaces.delete_space_role,

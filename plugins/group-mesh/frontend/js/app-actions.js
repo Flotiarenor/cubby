@@ -15,7 +15,6 @@
   var closeModal = App.closeModal;
   var syncModalOpen = App.syncModalOpen;
   var localVirtualIp = App.localVirtualIp;
-  var formatSize = App.formatSize;
   var refresh = App.refresh;
   var freshnessChanged = App.freshnessChanged;
   var openRolesModal = App.openRolesModal;
@@ -26,13 +25,12 @@
   var openProfileEditModal = App.openProfileEditModal;
   var openProfilePopover = App.openProfilePopover;
   var renderProfilePopover = App.renderProfilePopover;
-  var renderProfileEditPreview = App.renderProfileEditPreview;
   var toggleMemberRole = App.toggleMemberRole;
   var startEditRole = App.startEditRole;
   var loadSpaceRoles = App.loadSpaceRoles;
   var pushChrome = App.pushChrome;
   var renderMemberDrawer = App.renderMemberDrawer;
-  var compressAvatarFile = App.compressAvatarFile;
+  var bindProfileEditorControls = App.bindProfileEditorControls;
   var saveProfileFromModal = App.saveProfileFromModal;
   var closeAllModals = App.closeAllModals;
 
@@ -189,45 +187,8 @@
       openRolesBtn.addEventListener('click', openRolesModal);
     }
 
-    // 个人资料编辑表单
-    var pickAvatarBtn = el('btn-pick-avatar');
-    var avatarFileInput = el('profile-avatar-file');
-    if (pickAvatarBtn && avatarFileInput) {
-      pickAvatarBtn.addEventListener('click', function () { avatarFileInput.click(); });
-      avatarFileInput.addEventListener('change', function () {
-        var file = avatarFileInput.files && avatarFileInput.files[0];
-        avatarFileInput.value = '';
-        if (!file) { return; }
-        compressAvatarFile(file).then(function (result) {
-          state.profileDraftAvatarB64 = result.b64;
-          state.profileDraftAvatarMime = result.mime;
-          state.profileDraftAvatarClear = false;
-          var nameVal = (el('profile-display-name') && el('profile-display-name').value) || '我';
-          renderProfileEditPreview(nameVal, 'draft', result.dataUrl, '');
-          if (el('profile-avatar-hint')) {
-            el('profile-avatar-hint').textContent = '已裁切压缩为 128×128（' + formatSize(result.bytes) + '）';
-          }
-          if (el('btn-clear-avatar')) { el('btn-clear-avatar').hidden = false; }
-        }).catch(function (err) {
-          showError(String(err && err.message ? err.message : err));
-        });
-      });
-    }
-    var clearAvatarBtn = el('btn-clear-avatar');
-    if (clearAvatarBtn) {
-      clearAvatarBtn.addEventListener('click', function () {
-        state.profileDraftAvatarB64 = null;
-        state.profileDraftAvatarMime = null;
-        state.profileDraftAvatarClear = true;
-        var nameVal = (el('profile-display-name') && el('profile-display-name').value) || '我';
-        var myAcct = (state.status && state.status.account && state.status.account.account_pub) || 'me';
-        renderProfileEditPreview(nameVal, myAcct, '', '');
-        clearAvatarBtn.hidden = true;
-        if (el('profile-avatar-hint')) {
-          el('profile-avatar-hint').textContent = '将还原为默认首字母头像';
-        }
-      });
-    }
+    // 个人资料编辑表单（头像/横幅裁剪与资料字段）
+    if (bindProfileEditorControls) { bindProfileEditorControls(); }
     var bioInput = el('profile-bio-input');
     if (bioInput) {
       bioInput.addEventListener('input', function () {

@@ -10,6 +10,8 @@
 
   var AVATAR_STORAGE_PREFIX = 'gm_avatar_v1:';
   var AVATAR_CACHE_LIMIT = 64;
+  var BANNER_STORAGE_PREFIX = 'gm_banner_v1:';
+  var BANNER_CACHE_LIMIT = 16;
   var AVATAR_MIME_WHITELIST = {
     'image/png': true,
     'image/jpeg': true,
@@ -19,6 +21,8 @@
 
   var avatarMemory = {};
   var avatarInFlight = {};
+  var bannerMemory = {};
+  var bannerInFlight = {};
 
   function avatarInitial(name) {
     var chars = Array.from(String(name || '').trim());
@@ -36,6 +40,11 @@
 
   function isSafeAvatarMime(mime) {
     return Object.prototype.hasOwnProperty.call(AVATAR_MIME_WHITELIST, String(mime || '').toLowerCase());
+  }
+
+  function isSafeBannerMime(mime) {
+    var value = String(mime || '').toLowerCase();
+    return value === 'image/png' || value === 'image/jpeg' || value === 'image/webp';
   }
 
   function isSafeAvatarUrl(url) {
@@ -131,6 +140,88 @@
     });
   }
 
+  function readBannerFromStorage(sha) {
+    if (!sha) { return ''; }
+    try {
+      var raw = window.localStorage.getItem(BANNER_STORAGE_PREFIX + sha);
+      if (raw && isSafeAvatarUrl(raw)) { return raw; }
+    } catch (_e) { /* localStorage 不可用时仅使用内存缓存 */ }
+    return '';
+  }
+
+  function writeBannerToStorage(sha, dataUrl) {
+    if (!sha || !isSafeAvatarUrl(dataUrl)) { return; }
+    try {
+      var keys = [];
+      for (var i = 0; i < window.localStorage.length; i += 1) {
+        var k = window.localStorage.key(i);
+        if (k && k.indexOf(BANNER_STORAGE_PREFIX) === 0) { keys.push(k); }
+      }
+      if (keys.length >= BANNER_CACHE_LIMIT) {
+        window.localStorage.removeItem(keys[0]);
+      }
+      window.localStorage.setItem(BANNER_STORAGE_PREFIX + sha, dataUrl);
+    } catch (_e) {
+      try {
+        for (var j = window.localStorage.length - 1; j >= 0; j -= 1) {
+          var key = window.localStorage.key(j);
+          if (key && key.indexOf(BANNER_STORAGE_PREFIX) === 0) {
+            window.localStorage.removeItem(key);
+            break;
+          }
+        }
+        window.localStorage.setItem(BANNER_STORAGE_PREFIX + sha, dataUrl);
+      } catch (_e2) { /* 忽略配额限制 */ }
+    }
+  }
+
+  function extractBannerUrl(res) {
+    if (!res || res.success === false) { return ''; }
+    if (res.data_url && isSafeAvatarUrl(res.data_url)) { return String(res.data_url); }
+    if (res.url && isSafeAvatarUrl(res.url)) { return String(res.url); }
+    var b64 = String(res.banner_b64 || res.data_b64 || '').trim();
+    var mime = String(res.banner_mime || res.mime || 'image/webp').toLowerCase().trim();
+    if (!b64 || !isSafeBannerMime(mime)) { return ''; }
+    var candidate = 'data:' + mime + ';base64,' + b64.replace(/\s+/g, '');
+    return isSafeAvatarUrl(candidate) ? candidate : '';
+  }
+
+  function getCachedBannerUrl(sha) {
+    var key = String(sha || '').trim();
+    if (!key) { return ''; }
+    if (Object.prototype.hasOwnProperty.call(bannerMemory, key)) {
+      return bannerMemory[key];
+    }
+    var stored = readBannerFromStorage(key);
+    if (stored) {
+      bannerMemory[key] = stored;
+      return stored;
+    }
+    return '';
+  }
+
+  function requestBanner(sha) {
+    var key = String(sha || '').trim();
+    if (!key || getCachedBannerUrl(key) || bannerInFlight[key]) { return; }
+    bannerInFlight[key] = true;
+    call('get_banner', { banner_sha256: key }).then(function (res) {
+      delete bannerInFlight[key];
+      var url = extractBannerUrl(res);
+      if (!url) { return; }
+      bannerMemory[key] = url;
+      writeBannerToStorage(key, url);
+      if (state.status) {
+        App.renderMemberDrawer(state.status);
+        if (state.activeProfilePub) { App.renderProfilePopover(state.activeProfilePub); }
+        if (typeof App.renderProfileEditBannerPreview === 'function') {
+          App.renderProfileEditBannerPreview();
+        }
+      }
+    }).catch(function () {
+      delete bannerInFlight[key];
+    });
+  }
+
   function avatarCircleHtml(name, seed, sizeClass, avatarUrl, avatarSha) {
     var hue = avatarHue(seed || name);
     var safeUrl = isSafeAvatarUrl(avatarUrl) ? avatarUrl : '';
@@ -143,14 +234,22 @@
 
   App.avatarMemory = avatarMemory;
   App.avatarInFlight = avatarInFlight;
+  App.bannerMemory = bannerMemory;
+  App.bannerInFlight = bannerInFlight;
   App.avatarInitial = avatarInitial;
   App.avatarHue = avatarHue;
   App.isSafeAvatarMime = isSafeAvatarMime;
+  App.isSafeBannerMime = isSafeBannerMime;
   App.isSafeAvatarUrl = isSafeAvatarUrl;
   App.readAvatarFromStorage = readAvatarFromStorage;
   App.writeAvatarToStorage = writeAvatarToStorage;
   App.extractAvatarUrl = extractAvatarUrl;
   App.getCachedAvatarUrl = getCachedAvatarUrl;
   App.requestAvatar = requestAvatar;
+  App.readBannerFromStorage = readBannerFromStorage;
+  App.writeBannerToStorage = writeBannerToStorage;
+  App.extractBannerUrl = extractBannerUrl;
+  App.getCachedBannerUrl = getCachedBannerUrl;
+  App.requestBanner = requestBanner;
   App.avatarCircleHtml = avatarCircleHtml;
 })();

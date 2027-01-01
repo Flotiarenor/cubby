@@ -2507,6 +2507,48 @@ class ProfileRolesReactionsTests(unittest.TestCase):
         self.assertEqual(cleared['avatar_sha256'], '')
         self.assertEqual(space_api.get_avatar({'avatar_sha256': sha})['mime'], 'image/png')
 
+        banner = b'\x89PNG\r\n\x1a\n' + b'b' * 1024
+        banner_sha = hashlib.sha256(banner).hexdigest()
+        banner_b64 = base64.b64encode(banner).decode('ascii')
+        banner_uploaded = space_api.update_profile({
+            'banner_b64': banner_b64, 'banner_mime': 'image/png',
+        })
+        self.assertTrue(banner_uploaded['success'], banner_uploaded)
+        self.assertEqual(banner_uploaded['banner_sha256'], banner_sha)
+        self.assertEqual((store.root / 'banners' / banner_sha).read_bytes(), banner)
+        banner_fetched = space_api.get_banner({'banner_sha256': banner_sha})
+        self.assertTrue(banner_fetched['success'], banner_fetched)
+        self.assertEqual(banner_fetched['mime'], 'image/png')
+        self.assertEqual(banner_fetched['data_b64'], banner_b64)
+        self.assertEqual(space_api.get_banner({'banner_sha256': '0' * 64})['code'], 'not_found')
+        self.assertEqual(space_api.get_banner({'banner_sha256': 'bad'})['code'], 'bad_request')
+        self.assertEqual(
+            space_api.update_profile({
+                'banner_b64': base64.b64encode(b'not-png').decode('ascii'),
+                'banner_mime': 'image/png',
+            })['code'],
+            'bad_request',
+        )
+        self.assertEqual(
+            space_api.update_profile({
+                'banner_b64': banner_b64, 'banner_mime': 'image/gif',
+            })['code'],
+            'bad_request',
+        )
+        huge_banner = b'\x89PNG\r\n\x1a\n' + b'x' * (512 * 1024)
+        self.assertEqual(
+            space_api.update_profile({
+                'banner_b64': base64.b64encode(huge_banner).decode('ascii'),
+                'banner_mime': 'image/png',
+            })['code'],
+            'size_exceeded',
+        )
+        banner_kept = space_api.update_profile({'bio': '图下留影'})
+        self.assertEqual(banner_kept['banner_sha256'], banner_sha)
+        banner_cleared = space_api.update_profile({'banner_b64': ''})
+        self.assertEqual(banner_cleared['banner_sha256'], '')
+        self.assertEqual(space_api.get_banner({'banner_sha256': banner_sha})['mime'], 'image/png')
+
         peer_env = _add_peer(self._tmp, env, 'profilepeer')
         peer_acct = peer_env['agent'].account_pub
         ProfileRoleStore(store).update_profile(peer_acct, display_name='伙伴', bio='同行')

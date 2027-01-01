@@ -36,6 +36,11 @@
     profileDraftAvatarB64: null,
     profileDraftAvatarMime: null,
     profileDraftAvatarClear: false,
+    profileDraftBannerB64: null,
+    profileDraftBannerMime: null,
+    profileDraftBannerClear: false,
+    profileDraftBannerUrl: '',
+    profileCrop: null,
     editingRoleId: ''
   };
 
@@ -192,6 +197,9 @@
   function closeModal(id) {
     var node = el(id);
     if (!node) { return; }
+    if (typeof App.onBeforeModalClose === 'function') {
+      try { App.onBeforeModalClose(id); } catch (_e) { /* 清理失败不阻塞关闭 */ }
+    }
     if (window.Shell && window.Shell.dialog && typeof window.Shell.dialog.close === 'function') {
       window.Shell.dialog.close(node);
     } else {

@@ -592,18 +592,18 @@
       </div>
     </div>
 
-    <!-- 弹窗：编辑个人资料（昵称、200 字简介与 128×128 压缩头像） -->
+    <!-- 弹窗：编辑个人资料（昵称、简介、圆形头像与 16:5 身份卡横幅） -->
     <div id="profile-modal" class="modal">
-      <div class="modal-box gm-modal-box obx-anim-scale">
+      <div class="modal-box gm-modal-box gm-profile-modal-box obx-anim-scale">
         <div class="gm-modal-head">
           <div class="gm-modal-title-wrap">
             <h3>编辑个人资料</h3>
-            <p class="gm-modal-sub">修改后的昵称、简介与压缩头像会自动同步给空间成员</p>
+            <p class="gm-modal-sub">设置你的昵称、简介、圆形头像与身份卡片横幅</p>
           </div>
           <button type="button" class="gm-modal-close" data-close-modal="profile-modal" aria-label="关闭">×</button>
         </div>
         <div class="modal-body">
-          <div class="gm-profile-edit-avatar-row">
+          <div class="gm-profile-edit-avatar-row" id="profile-edit-avatar-row">
             <div class="gm-profile-edit-preview" id="profile-edit-avatar-preview" aria-hidden="true"></div>
             <div class="gm-profile-edit-avatar-meta">
               <div class="gm-actions">
@@ -611,23 +611,63 @@
                 <button type="button" class="btn btn-sm" id="btn-pick-avatar">更换头像</button>
                 <button type="button" class="btn btn-sm" id="btn-clear-avatar" hidden>还原默认</button>
               </div>
-              <span class="gm-hint-inline" id="profile-avatar-hint">自动居中裁切并压缩为 128×128 小图</span>
+              <span class="gm-hint-inline" id="profile-avatar-hint">选择图片后可拖动、缩放并调整圆形取景</span>
             </div>
           </div>
-          <label class="gm-field">
-            <span>显示昵称</span>
-            <input type="text" id="profile-display-name" maxlength="40" placeholder="输入你的昵称">
-          </label>
-          <label class="gm-field">
-            <span class="gm-field-label-split">
-              <span>个人简介</span>
-              <small id="profile-bio-counter" class="gm-hint-inline">0 / 200</small>
-            </span>
-            <textarea id="profile-bio-input" rows="3" maxlength="200" placeholder="写一句简短介绍（最多 200 字）"></textarea>
-          </label>
-          <div id="profile-modal-note" class="gm-hint-inline" hidden></div>
+          <div class="gm-profile-edit-banner-row" id="profile-edit-banner-row">
+            <div class="gm-profile-banner gm-profile-banner-preview" id="profile-banner-preview" aria-hidden="true">
+              <img class="gm-profile-banner-img" id="profile-banner-preview-img" alt="" hidden>
+              <span class="gm-profile-banner-empty" id="profile-banner-empty">默认角色底色</span>
+            </div>
+            <div class="gm-profile-edit-avatar-meta">
+              <div class="gm-actions">
+                <input type="file" id="profile-banner-file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+                <button type="button" class="btn btn-sm" id="btn-pick-banner">更换横幅</button>
+                <button type="button" class="btn btn-sm" id="btn-clear-banner" hidden>还原默认</button>
+              </div>
+              <span class="gm-hint-inline" id="profile-banner-hint">选择图片后可调整 16:5 横幅取景，保存为 960×300</span>
+            </div>
+          </div>
+          <div class="gm-profile-image-cropper" id="profile-image-cropper" hidden>
+            <div class="gm-profile-crop-head">
+              <strong id="profile-image-crop-title">调整头像</strong>
+              <span class="gm-hint-inline" id="profile-image-crop-hint">拖动图片调整圆形取景，滚轮或滑杆缩放</span>
+            </div>
+            <div class="gm-profile-crop-stage" id="profile-image-crop-stage" tabindex="0" role="application" aria-label="头像裁剪区域">
+              <img id="profile-image-crop-image" class="gm-profile-crop-image" alt="" draggable="false">
+              <div id="profile-image-crop-mask" class="gm-profile-crop-mask" aria-hidden="true"></div>
+            </div>
+            <div class="gm-profile-crop-controls">
+              <div class="gm-profile-crop-zoom">
+                <button type="button" class="btn btn-sm gm-profile-crop-step" id="btn-profile-crop-zoom-out" aria-label="缩小">−</button>
+                <input type="range" id="profile-image-crop-zoom" min="1" max="4" step="0.01" value="1" aria-label="图片缩放">
+                <button type="button" class="btn btn-sm gm-profile-crop-step" id="btn-profile-crop-zoom-in" aria-label="放大">+</button>
+                <span class="gm-hint-inline gm-profile-crop-zoom-value" id="profile-image-crop-zoom-value">100%</span>
+              </div>
+              <div class="gm-actions gm-profile-crop-actions">
+                <button type="button" class="btn btn-sm" id="btn-profile-crop-reset">重置位置</button>
+                <span class="gm-profile-crop-spacer"></span>
+                <button type="button" class="btn btn-sm" id="btn-profile-crop-cancel">取消</button>
+                <button type="button" class="btn btn-sm btn-primary" id="btn-profile-crop-apply">使用此头像</button>
+              </div>
+            </div>
+          </div>
+          <div class="gm-profile-edit-fields" id="profile-edit-fields">
+            <label class="gm-field">
+              <span>显示昵称</span>
+              <input type="text" id="profile-display-name" maxlength="40" placeholder="输入你的昵称">
+            </label>
+            <label class="gm-field">
+              <span class="gm-field-label-split">
+                <span>个人简介</span>
+                <small id="profile-bio-counter" class="gm-hint-inline">0 / 200</small>
+              </span>
+              <textarea id="profile-bio-input" rows="3" maxlength="200" placeholder="写一句简短介绍（最多 200 字）"></textarea>
+            </label>
+            <div id="profile-modal-note" class="gm-hint-inline" hidden></div>
+          </div>
         </div>
-        <div class="modal-footer">
+        <div class="modal-footer" id="profile-modal-footer">
           <button type="button" class="btn" data-close-modal="profile-modal">取消</button>
           <button type="button" class="btn btn-primary" id="btn-save-profile">保存资料</button>
         </div>

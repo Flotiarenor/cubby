@@ -14,6 +14,8 @@
   var openModal = App.openModal;
   var getCachedAvatarUrl = App.getCachedAvatarUrl;
   var requestAvatar = App.requestAvatar;
+  var getCachedBannerUrl = App.getCachedBannerUrl;
+  var requestBanner = App.requestBanner;
 
   var ROLE_COLOR_PRESETS = [
     '#22d3ee', '#38bdf8', '#818cf8', '#a78bfa', '#f472b6',
@@ -104,9 +106,15 @@
       if (p && p.avatar_sha256) {
         requestAvatar(p.avatar_sha256);
       }
+      if (p && p.banner_sha256) {
+        requestBanner(p.banner_sha256);
+      }
     });
     if (st.account && st.account.account_pub && st.account.avatar_sha256) {
       requestAvatar(st.account.avatar_sha256);
+    }
+    if (st.account && st.account.account_pub && st.account.banner_sha256) {
+      requestBanner(st.account.banner_sha256);
     }
     var sp = st.space;
     var sid = sp ? String(sp.id || '') : '';
@@ -221,6 +229,11 @@
     var bio = String(prof.bio || selfAcct.bio || '');
     var avatarSha = String(prof.avatar_sha256 || selfAcct.avatar_sha256 || '');
     var avatarUrl = avatarSha ? getCachedAvatarUrl(avatarSha) : '';
+    var bannerSha = String(prof.banner_sha256 || selfAcct.banner_sha256 || '');
+    var bannerUrl = bannerSha ? getCachedBannerUrl(bannerSha) : '';
+    if (bannerSha && !bannerUrl) {
+      requestBanner(bannerSha);
+    }
     if (avatarSha && !avatarUrl) {
       requestAvatar(avatarSha);
     }
@@ -231,6 +244,8 @@
       bio: bio,
       avatar_sha256: avatarSha,
       avatar_url: avatarUrl,
+      banner_sha256: bannerSha,
+      banner_url: bannerUrl,
       system_role: memberSystemRoleKey(acct),
       role_color: groupRole ? sanitizeHexColor(groupRole.color) : '',
       group_role: groupRole
