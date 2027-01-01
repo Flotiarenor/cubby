@@ -193,6 +193,7 @@ Object.assign(MediaPlayerApp.prototype, {
     },
 
     _toggleLyrics() {
+        if (typeof this._closeSpeedMenus === 'function') this._closeSpeedMenus();
         const item = this.core.currentItem;
         if (!item) return;
         if (this.settings.lyrics_enabled === false) {
@@ -262,6 +263,7 @@ Object.assign(MediaPlayerApp.prototype, {
     },
 
     _enterFullscreen() {
+        if (typeof this._closeSpeedMenus === 'function') this._closeSpeedMenus();
         this.isFullscreen = true;
         const stage = document.getElementById('mp-stage');
         stage.classList.add('fs-on');
@@ -295,6 +297,7 @@ Object.assign(MediaPlayerApp.prototype, {
     _exitFullscreen() {
         const wasFs = this.isFullscreen;
         this.isFullscreen = false;
+        if (typeof this._closeSpeedMenus === 'function') this._closeSpeedMenus();
         if (this._winStateHandler) {
             try { parent.removeEventListener('cubby:window-state', this._winStateHandler); } catch (e) { }
             this._winStateHandler = null;
@@ -325,7 +328,9 @@ Object.assign(MediaPlayerApp.prototype, {
         if (this.fsMoveHandler) document.removeEventListener('mousemove', this.fsMoveHandler);
         this.fsMoveHandler = () => {
             this._showControls();
-            if (this.settings.auto_hide_enabled !== false) this._scheduleAutoHide();
+            if (this.settings.auto_hide_enabled !== false && !this._speedMenuOpen) {
+                this._scheduleAutoHide();
+            }
         };
         document.addEventListener('mousemove', this.fsMoveHandler);
     },
@@ -345,6 +350,8 @@ Object.assign(MediaPlayerApp.prototype, {
         if (this.hideTimer) clearTimeout(this.hideTimer);
         const delay = Math.max(1, (this.settings.auto_hide_delay ?? 3) || 1) * 1000;
         this.hideTimer = setTimeout(() => {
+            this.hideTimer = null;
+            if (this._speedMenuOpen) return;
             const el = this.core.mediaElement;
             if (this.isFullscreen && el && !el.paused) this._hideControls();
         }, delay);
@@ -414,6 +421,7 @@ Object.assign(MediaPlayerApp.prototype, {
                     this.toggleFullscreen();
                     break;
                 case 'Escape':
+                    if (typeof this._closeSpeedMenus === 'function') this._closeSpeedMenus();
                     if (this.isFullscreen) {
                         this._exitFullscreen();
                         return;
@@ -421,7 +429,6 @@ Object.assign(MediaPlayerApp.prototype, {
                     if (this.lyrics.isVisible()) this.lyrics.hide();
                     document.getElementById('queue-popup').classList.add('hidden');
                     document.getElementById('eq-panel').classList.add('hidden');
-                    if (typeof this._closeSpeedMenus === 'function') this._closeSpeedMenus();
                     document.querySelectorAll('.mp-modal.active').forEach(m => m.classList.remove('active'));
                     this._closePlaylistMenu();
                     break;
