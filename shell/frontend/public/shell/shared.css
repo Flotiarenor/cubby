@@ -109,23 +109,26 @@
 @keyframes slideUp { from { transform: translateY(20px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
 .modal {
   position: fixed; inset: 0; background: var(--bg-overlay);
+  backdrop-filter: blur(2px);
   display: none; justify-content: center; align-items: center;
   z-index: 1500; animation: fadeIn 0.15s ease;
 }
 .modal.active { display: flex; }
 .modal-box {
-  background: var(--bg-surface); border-radius: var(--radius-lg);
-  border: 1px solid var(--border);
-  width: 440px; max-width: calc(100vw - 32px); max-height: 80vh; display: flex; flex-direction: column;
-  box-shadow: var(--shadow-lg); animation: slideUp 0.2s ease; overflow: hidden;
+  background: var(--bg-elevated, var(--bg-surface)); border-radius: var(--radius-lg);
+  border: 1px solid color-mix(in srgb, var(--border-dark, var(--border)) 70%, var(--border));
+  width: 460px; max-width: calc(100vw - 32px); max-height: 82vh; display: flex; flex-direction: column;
+  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.42), 0 0 0 1px color-mix(in srgb, var(--text-primary) 4%, transparent);
+  animation: slideUp 0.18s cubic-bezier(0.22, 1, 0.36, 1); overflow: hidden;
 }
 .modal-box h3 {
-  margin: 0; padding: 16px 20px; border-bottom: 1px solid var(--border); font-size: 15px;
+  margin: 0; padding: 15px 20px; border-bottom: 1px solid var(--border); font-size: 15px; font-weight: 700;
 }
-.modal-body { flex: 1; overflow-y: auto; padding: 16px 20px; }
+.modal-body { flex: 1; overflow-y: auto; padding: 18px 20px; }
 .modal-footer {
   padding: 12px 20px; border-top: 1px solid var(--border);
-  text-align: right; display: flex; justify-content: flex-end; gap: 8px;
+  background: color-mix(in srgb, var(--bg-app) 68%, var(--bg-surface));
+  text-align: right; display: flex; justify-content: flex-end; align-items: center; gap: 8px;
 }
 .modal-confirm .confirm-message { padding: 8px 0 16px; font-size: 14px; line-height: 1.6; }
 

@@ -326,14 +326,26 @@
 }
 
 .plugin-page--has-rail .plugin-status--rich {
-  padding: 8px 10px;
-  gap: 6px;
+  align-items: stretch;
+  padding: 10px 12px 12px;
+  gap: 8px;
   border-top: 1px solid var(--border);
   background: color-mix(in srgb, var(--bg-surface) 88%, var(--bg-sub-sidebar));
 }
 
+.plugin-page--has-rail .plugin-status--rich .plugin-status-row {
+  width: 100%;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 8px;
+}
+
+.plugin-page--has-rail .plugin-status--rich .plugin-status-actions {
+  margin-left: auto;
+}
+
 .plugin-page--has-rail .plugin-status--rich .plugin-status-row + .plugin-status-row {
-  padding-top: 6px;
+  padding-top: 8px;
   border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
 }
 

@@ -145,10 +145,27 @@
     return out;
   }
 
+  function pad2(n) {
+    return n < 10 ? ('0' + n) : String(n);
+  }
+
   function fallbackFormatTime(unixSec) {
     if (!unixSec) { return '-'; }
     try {
-      return new Date(Number(unixSec) * 1000).toLocaleString('zh-CN', { hour12: false });
+      var d = new Date(Number(unixSec) * 1000);
+      if (isNaN(d.getTime())) { return String(unixSec); }
+      var now = new Date();
+      var hhmm = pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+      if (d.getFullYear() === now.getFullYear()
+          && d.getMonth() === now.getMonth()
+          && d.getDate() === now.getDate()) {
+        return '今天 ' + hhmm;
+      }
+      var mmdd = pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+      if (d.getFullYear() === now.getFullYear()) {
+        return mmdd + ' ' + hhmm;
+      }
+      return d.getFullYear() + '-' + mmdd + ' ' + hhmm;
     } catch (_e) {
       return String(unixSec);
     }
@@ -409,12 +426,22 @@
     return Boolean(ch && !ch.archived);
   }
 
+  function displayChannelName(channelId, rawName) {
+    var cid = String(channelId || '');
+    var name = String(rawName || '');
+    if (cid === 'general' && (!name || name === 'general')) {
+      return '综合';
+    }
+    return name || cid || '文字频道';
+  }
+
   function normalizeChannel(raw) {
     var item = raw && typeof raw === 'object' ? raw : {};
+    var cid = String(item.channel_id || '');
     return {
-      channel_id: String(item.channel_id || ''),
+      channel_id: cid,
       kind: String(item.kind || 'text'),
-      name: String(item.name || item.channel_id || ''),
+      name: displayChannelName(cid, item.name),
       topic: String(item.topic || ''),
       archived: Boolean(item.archived),
       created_at: item.created_at || 0,
@@ -451,10 +478,12 @@
     var sendBtn = el('btn-chat-send');
     var attachBtn = el('btn-chat-attach');
     var ch = findChannel(state.activeChannelId);
-    var displayName = ch ? (ch.name || ch.channel_id) : (state.activeChannelId === 'general' ? '综合' : (state.activeChannelId || '文字频道'));
+    var displayName = ch
+      ? displayChannelName(ch.channel_id, ch.name)
+      : displayChannelName(state.activeChannelId, '');
     var subtitle = ch && ch.topic
       ? ch.topic
-      : '成员私密签名文字频道：ML-DSA-65 设备签名 + 后量子 TLS 传输（不是群组端到端加密）';
+      : '成员私密签名频道';
     if (nameEl) { nameEl.textContent = displayName; }
     if (topicEl) { topicEl.textContent = subtitle; }
     var archived = Boolean(ch && ch.archived);

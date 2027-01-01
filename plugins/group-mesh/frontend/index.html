@@ -57,8 +57,8 @@
                   <div id="overview-tun-strip" class="gm-tun-strip"></div>
                 </section>
 
-                <section class="gm-section-block" id="services-card">
-                  <div class="gm-section-head">
+                <section class="gm-card gm-services-card" id="services-card">
+                  <div class="gm-card-head">
                     <div class="gm-card-title">
                       <h2>在线服务</h2>
                       <span id="services-count-badge" class="gm-badge gm-badge-muted">0 项</span>
@@ -74,9 +74,8 @@
                   <div class="gm-card-head">
                     <div class="gm-card-title">
                       <h2>局域网联机</h2>
-                      <span class="gm-badge">Minecraft 自动发现 · 尽力而为</span>
                     </div>
-                    <span class="gm-hint-inline">直连地址始终可用</span>
+                    <span class="gm-hint-inline">Minecraft 自动发现 · 尽力而为</span>
                   </div>
                   <div id="lan-overview-body" class="gm-body"></div>
                 </section>
@@ -108,7 +107,7 @@
                     <div id="chat-attachment-bar" class="gm-chat-attachment-bar" hidden></div>
                     <div class="gm-chat-input-tray">
                       <input type="file" id="chat-file-input" multiple hidden>
-                      <button type="button" class="btn btn-sm gm-chat-attach-btn" id="btn-chat-attach" aria-label="添加附件">添加附件</button>
+                      <button type="button" class="btn btn-sm gm-chat-attach-btn" id="btn-chat-attach" title="添加附件" aria-label="添加附件">+</button>
                       <textarea id="chat-input" rows="1" placeholder="输入消息，Enter 发送，Shift+Enter 换行" aria-label="消息输入"></textarea>
                       <button type="button" class="btn btn-sm btn-primary gm-chat-send-btn" id="btn-chat-send">发送</button>
                     </div>
@@ -242,12 +241,18 @@
 
     <!-- 弹窗 1：创建或加入空间（由左侧空间图标轨底部 + 按钮触发） -->
     <div id="space-hub-modal" class="modal">
-      <div class="modal-box obx-anim-scale">
-        <h3>创建或加入空间</h3>
+      <div class="modal-box gm-modal-box obx-anim-scale">
+        <div class="gm-modal-head">
+          <div class="gm-modal-title-wrap">
+            <h3>创建或加入空间</h3>
+            <p class="gm-modal-sub">每个空间拥有独立的虚拟子网、成员名单与文字频道</p>
+          </div>
+          <button type="button" class="gm-modal-close" data-close-modal="space-hub-modal" aria-label="关闭">×</button>
+        </div>
         <div class="modal-body">
-          <div class="gm-tabs" role="tablist">
-            <button type="button" class="btn btn-sm btn-primary" id="tab-create-space" role="tab" aria-selected="true">创建新空间</button>
-            <button type="button" class="btn btn-sm" id="tab-join-space" role="tab" aria-selected="false">通过邀请码加入</button>
+          <div class="gm-segmented" role="tablist">
+            <button type="button" class="gm-seg-btn is-active" id="tab-create-space" role="tab" aria-selected="true">创建新空间</button>
+            <button type="button" class="gm-seg-btn" id="tab-join-space" role="tab" aria-selected="false">通过邀请码加入</button>
           </div>
           <div id="pane-create-space" class="gm-modal-pane">
             <label class="gm-field">
@@ -255,14 +260,14 @@
               <input type="text" id="create-space-name" maxlength="60" placeholder="例如：周末联机房 / 家庭相册">
             </label>
             <label class="gm-field">
-              <span>虚拟网段（可选，留空自动按冷门三级私网池选段）</span>
+              <span>虚拟网段（可选，留空自动从冷门私网池分配）</span>
               <input type="text" id="create-space-subnet" placeholder="留空自动分配 /24（支持 100.64/10、10/8、172.16/12）">
             </label>
           </div>
           <div id="pane-join-space" class="gm-modal-pane" hidden>
             <label class="gm-field">
               <span>空间邀请码（cubby:...）</span>
-              <textarea id="join-space-invite" rows="4" placeholder="粘贴好友发来的 cubby: 邀请码（支持普通短邀请与免审自动加入口令）"></textarea>
+              <textarea id="join-space-invite" class="gm-code-area" rows="4" placeholder="粘贴好友发来的 cubby: 邀请码（支持普通短邀请与免审自动加入口令）"></textarea>
             </label>
           </div>
         </div>
@@ -275,8 +280,14 @@
 
     <!-- 弹窗 2：生成空间邀请码（支持两档：普通短邀请 vs 免审口令） -->
     <div id="invite-modal" class="modal">
-      <div class="modal-box obx-anim-scale">
-        <h3>邀请成员加入空间</h3>
+      <div class="modal-box gm-modal-box obx-anim-scale">
+        <div class="gm-modal-head">
+          <div class="gm-modal-title-wrap">
+            <h3>邀请成员加入空间</h3>
+            <p class="gm-modal-sub">将邀请码发送给好友，对方粘贴即可申请或免审加入</p>
+          </div>
+          <button type="button" class="gm-modal-close" data-close-modal="invite-modal" aria-label="关闭">×</button>
+        </div>
         <div class="modal-body">
           <div class="gm-form-grid">
             <label class="gm-field">
@@ -288,16 +299,19 @@
               <input type="number" id="invite-max-uses" min="1" max="32" value="8">
             </label>
           </div>
-          <label class="gm-check" id="invite-auto-wrap">
+          <label class="gm-check gm-check-card" id="invite-auto-wrap">
             <input type="checkbox" id="invite-auto-checkbox">
-            <span>生成免审自动加入口令（携带完整后量子签名令牌，对方粘贴后无需等待人工审批）</span>
+            <span class="gm-check-card-text">
+              <strong>免审自动加入口令</strong>
+              <small>携带后量子签名令牌，对方粘贴后无需等待人工审批</small>
+            </span>
           </label>
-          <div class="gm-actions">
-            <button type="button" class="btn btn-sm btn-primary" id="btn-generate-invite">重新生成邀请码</button>
+          <div class="gm-invite-label-row">
+            <span class="gm-field-title">邀请码</span>
+            <button type="button" class="btn btn-sm" id="btn-generate-invite">重新生成邀请码</button>
           </div>
-          <label class="gm-field">
-            <span>邀请码</span>
-            <textarea id="invite-output-text" rows="4" readonly placeholder="正在生成邀请码…"></textarea>
+          <label class="gm-field gm-field-tight">
+            <textarea id="invite-output-text" class="gm-code-area" rows="4" readonly aria-label="邀请码" placeholder="正在生成邀请码…"></textarea>
           </label>
         </div>
         <div class="modal-footer">
@@ -309,15 +323,21 @@
 
     <!-- 弹窗 3：编辑空间资料与签名公告 -->
     <div id="announcement-modal" class="modal">
-      <div class="modal-box obx-anim-scale">
-        <h3>编辑空间公告与名称</h3>
+      <div class="modal-box gm-modal-box obx-anim-scale">
+        <div class="gm-modal-head">
+          <div class="gm-modal-title-wrap">
+            <h3>编辑空间公告与名称</h3>
+            <p class="gm-modal-sub">变更会写入空间签名名单并自动同步给全部成员</p>
+          </div>
+          <button type="button" class="gm-modal-close" data-close-modal="announcement-modal" aria-label="关闭">×</button>
+        </div>
         <div class="modal-body">
           <label class="gm-field" id="edit-space-name-wrap">
             <span>空间名称（仅群主可改）</span>
             <input type="text" id="edit-space-name-input" maxlength="60">
           </label>
           <label class="gm-field">
-            <span>空间公告（写入签名名单并同步全员）</span>
+            <span>空间公告</span>
             <textarea id="edit-announcement-input" rows="4" maxlength="2000" placeholder="填写联机端口说明、共享约定或置顶通知"></textarea>
           </label>
         </div>
@@ -330,8 +350,14 @@
 
     <!-- 弹窗 4：发布本机在线服务 -->
     <div id="service-modal" class="modal">
-      <div class="modal-box obx-anim-scale">
-        <h3>发布本机在线服务</h3>
+      <div class="modal-box gm-modal-box obx-anim-scale">
+        <div class="gm-modal-head">
+          <div class="gm-modal-title-wrap">
+            <h3>发布本机在线服务</h3>
+            <p class="gm-modal-sub">成员可在空间大厅一键复制你的虚拟网直连地址</p>
+          </div>
+          <button type="button" class="gm-modal-close" data-close-modal="service-modal" aria-label="关闭">×</button>
+        </div>
         <div class="modal-body">
           <label class="gm-field">
             <span>服务名称</span>
@@ -362,19 +388,25 @@
 
     <!-- 弹窗 5：新设备一次性配对码（300 秒有效） -->
     <div id="pair-modal" class="modal">
-      <div class="modal-box obx-anim-scale">
-        <h3>绑定我的另一台设备</h3>
+      <div class="modal-box gm-modal-box obx-anim-scale">
+        <div class="gm-modal-head">
+          <div class="gm-modal-title-wrap">
+            <h3>绑定我的另一台设备</h3>
+            <p class="gm-modal-sub">一次性配对码 5 分钟内有效，需主设备确认指纹</p>
+          </div>
+          <button type="button" class="gm-modal-close" data-close-modal="pair-modal" aria-label="关闭">×</button>
+        </div>
         <div class="modal-body">
           <p class="gm-hint">
-            一次性配对码有效期 5 分钟。在新设备上粘贴此配对码后，本主设备顶部会弹出指纹确认横幅，点击确认即可完成绑定并自动加入「我的设备」空间。
+            在新设备上粘贴此配对码后，本主设备顶部会弹出指纹确认横幅，点击确认即可完成绑定并自动加入「我的设备」空间。
           </p>
           <label class="gm-field">
             <span>一次性配对码（cubby-pair:...）</span>
-            <textarea id="pair-code-output" rows="4" readonly></textarea>
+            <textarea id="pair-code-output" class="gm-code-area" rows="4" readonly></textarea>
           </label>
         </div>
         <div class="modal-footer">
-          <button type="button" class="btn btn-danger" id="btn-cancel-pair-offer">作废此配对码</button>
+          <button type="button" class="btn btn-danger gm-footer-lead" id="btn-cancel-pair-offer">作废此配对码</button>
           <button type="button" class="btn" id="btn-close-pair">关闭</button>
           <button type="button" class="btn btn-primary" id="btn-copy-pair">复制配对码</button>
         </div>
@@ -383,22 +415,28 @@
 
     <!-- 弹窗 6：导出 Argon2id 加密恢复包 -->
     <div id="recovery-modal" class="modal">
-      <div class="modal-box obx-anim-scale">
-        <h3>导出账号加密恢复包</h3>
+      <div class="modal-box gm-modal-box obx-anim-scale">
+        <div class="gm-modal-head">
+          <div class="gm-modal-title-wrap">
+            <h3>导出账号加密恢复包</h3>
+            <p class="gm-modal-sub">使用 Argon2id + XChaCha20-Poly1305 加密保护根种子</p>
+          </div>
+          <button type="button" class="gm-modal-close" data-close-modal="recovery-modal" aria-label="关闭">×</button>
+        </div>
         <div class="modal-body">
           <p class="gm-hint">
-            恢复包使用 Argon2id 与 XChaCha20-Poly1305 保护你的账号根种子与自有空间定位信息。请设置不少于 12 个字符的强口令并妥善离线保存。
+            请设置不少于 12 个字符的强口令并妥善离线保存导出的加密 JSON 文件。
           </p>
           <label class="gm-field">
             <span>恢复包加密口令（至少 12 个字符）</span>
             <input type="password" id="recovery-passphrase-input" minlength="12" placeholder="输入至少 12 位恢复口令">
           </label>
-          <div class="gm-actions">
-            <button type="button" class="btn btn-sm btn-primary" id="btn-generate-recovery-kit">生成加密恢复包</button>
+          <div class="gm-actions gm-modal-inline-actions">
+            <button type="button" class="btn btn-sm" id="btn-generate-recovery-kit">生成加密恢复包</button>
           </div>
           <label class="gm-field" id="recovery-output-wrap" hidden>
             <span>加密恢复包 JSON（可复制保存为 .json 文件）</span>
-            <textarea id="recovery-kit-output" rows="5" readonly></textarea>
+            <textarea id="recovery-kit-output" class="gm-code-area" rows="5" readonly></textarea>
           </label>
         </div>
         <div class="modal-footer">
@@ -410,8 +448,14 @@
 
     <!-- 弹窗 7：上传本地文件到远端共享目录 / 镜像远端共享到本地目录 -->
     <div id="upload-modal" class="modal">
-      <div class="modal-box obx-anim-scale">
-        <h3>上传文件到成员共享</h3>
+      <div class="modal-box gm-modal-box obx-anim-scale">
+        <div class="gm-modal-head">
+          <div class="gm-modal-title-wrap">
+            <h3>上传文件到成员共享</h3>
+            <p class="gm-modal-sub">通过后量子加密二进制流上传到目标共享目录</p>
+          </div>
+          <button type="button" class="gm-modal-close" data-close-modal="upload-modal" aria-label="关闭">×</button>
+        </div>
         <div class="modal-body">
           <div class="gm-hint" id="upload-target-hint"></div>
           <label class="gm-field">
@@ -422,9 +466,9 @@
             <span>远端保存相对路径（留空使用原文件名）</span>
             <input type="text" id="upload-remote-input" placeholder="例如：备份/归档.zip">
           </label>
-          <label class="gm-check">
+          <label class="gm-check gm-check-card">
             <input type="checkbox" id="upload-overwrite-checkbox">
-            <span>允许覆盖远端同名文件</span>
+            <span class="gm-check-card-text"><strong>允许覆盖远端同名文件</strong></span>
           </label>
         </div>
         <div class="modal-footer">
@@ -435,8 +479,14 @@
     </div>
 
     <div id="mirror-modal" class="modal">
-      <div class="modal-box obx-anim-scale">
-        <h3>完整镜像共享目录到本地</h3>
+      <div class="modal-box gm-modal-box obx-anim-scale">
+        <div class="gm-modal-head">
+          <div class="gm-modal-title-wrap">
+            <h3>完整镜像共享目录到本地</h3>
+            <p class="gm-modal-sub">将成员共享目录增量同步到本机指定文件夹</p>
+          </div>
+          <button type="button" class="gm-modal-close" data-close-modal="mirror-modal" aria-label="关闭">×</button>
+        </div>
         <div class="modal-body">
           <div class="gm-hint" id="mirror-target-hint"></div>
           <label class="gm-field">
@@ -456,40 +506,52 @@
 
     <!-- 弹窗：新建文字频道 / 频道管理（改名、主题、归档与取消归档） -->
     <div id="channel-modal" class="modal">
-      <div class="modal-box obx-anim-scale">
-        <h3 id="channel-modal-title">新建文字频道</h3>
+      <div class="modal-box gm-modal-box obx-anim-scale">
+        <div class="gm-modal-head">
+          <div class="gm-modal-title-wrap">
+            <h3 id="channel-modal-title">新建文字频道</h3>
+            <p class="gm-modal-sub">频道列表与变更记录受空间签名保护</p>
+          </div>
+          <button type="button" class="gm-modal-close" data-close-modal="channel-modal" aria-label="关闭">×</button>
+        </div>
         <div class="modal-body">
-          <div id="channel-create-section">
+          <div id="channel-create-section" class="gm-modal-pane">
             <label class="gm-field">
               <span>频道名称（1–60 字符）</span>
-              <input type="text" id="channel-create-name" maxlength="60" placeholder="例如：建筑交流">
+              <span class="gm-prefix-input">
+                <span class="gm-prefix-glyph" aria-hidden="true">#</span>
+                <input type="text" id="channel-create-name" maxlength="60" placeholder="例如：建筑交流">
+              </span>
             </label>
             <label class="gm-field">
               <span>频道主题（可选，≤200 字符）</span>
               <input type="text" id="channel-create-topic" maxlength="200" placeholder="这个频道聊什么">
             </label>
           </div>
-          <div id="channel-manage-section" hidden>
-            <div class="gm-hint-inline">频道 ID：<span class="gm-mono" id="channel-edit-id"></span></div>
+          <div id="channel-manage-section" class="gm-modal-pane" hidden>
+            <div class="gm-hint-inline gm-modal-id-row">频道 ID：<span class="gm-mono" id="channel-edit-id"></span></div>
             <label class="gm-field">
               <span>频道名称（1–60 字符）</span>
-              <input type="text" id="channel-edit-name" maxlength="60">
+              <span class="gm-prefix-input">
+                <span class="gm-prefix-glyph" aria-hidden="true">#</span>
+                <input type="text" id="channel-edit-name" maxlength="60">
+              </span>
             </label>
             <label class="gm-field">
               <span>频道主题（可选，≤200 字符）</span>
               <input type="text" id="channel-edit-topic" maxlength="200">
             </label>
-            <div class="gm-actions">
+            <div class="gm-actions gm-modal-inline-actions">
               <button type="button" class="btn btn-sm btn-danger" id="btn-channel-archive-toggle">归档频道</button>
             </div>
           </div>
-          <div id="channel-archived-section" hidden>
-            <h4>已归档频道</h4>
+          <div id="channel-archived-section" class="gm-modal-pane" hidden>
+            <h4 class="gm-modal-section-title">已归档频道</h4>
             <div id="channel-archived-list"></div>
           </div>
         </div>
         <div class="modal-footer">
-          <button type="button" class="btn" id="btn-cancel-channel">关闭</button>
+          <button type="button" class="btn" id="btn-cancel-channel">取消</button>
           <button type="button" class="btn btn-primary" id="btn-channel-create">创建频道</button>
           <button type="button" class="btn btn-primary" id="btn-channel-save" hidden>保存修改</button>
         </div>

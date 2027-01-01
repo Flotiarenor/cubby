@@ -850,7 +850,7 @@ class GroupMeshChatE2ETest(unittest.TestCase):
         ]
         self._open_with_stub(data)
 
-        # 宽屏（1440x960 >= 1080px）右侧成员栏默认展开，并可通过 members 动作收起与再展开
+        # 宽屏（1440x960 >= 780px）右侧成员栏默认展开，并可通过 members 动作收起与再展开
         self.assertTrue(wait_until(lambda: self.driver.execute_script(
             "var d = document.getElementById('member-drawer');"
             "return Boolean(d && !d.hidden && d.textContent.indexOf('随身本') >= 0);"

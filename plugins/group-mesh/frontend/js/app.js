@@ -11,7 +11,7 @@
   'use strict';
 
   function isWideViewport() {
-    return typeof window !== 'undefined' && Number(window.innerWidth || 0) >= 1080;
+    return typeof window !== 'undefined' && Number(window.innerWidth || 0) >= 780;
   }
 
   var state = {
@@ -66,13 +66,39 @@
     return (index === 0 ? String(Math.round(value)) : value.toFixed(1)) + ' ' + units[index];
   }
 
+  function pad2(n) {
+    return n < 10 ? ('0' + n) : String(n);
+  }
+
   function formatTime(unixSec) {
     if (!unixSec) { return '-'; }
     try {
-      return new Date(Number(unixSec) * 1000).toLocaleString('zh-CN', { hour12: false });
+      var d = new Date(Number(unixSec) * 1000);
+      if (isNaN(d.getTime())) { return String(unixSec); }
+      var now = new Date();
+      var hhmm = pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+      if (d.getFullYear() === now.getFullYear()
+          && d.getMonth() === now.getMonth()
+          && d.getDate() === now.getDate()) {
+        return '今天 ' + hhmm;
+      }
+      var mmdd = pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+      if (d.getFullYear() === now.getFullYear()) {
+        return mmdd + ' ' + hhmm;
+      }
+      return d.getFullYear() + '-' + mmdd + ' ' + hhmm;
     } catch (_e) {
       return String(unixSec);
     }
+  }
+
+  function formatChannelName(channelId, rawName) {
+    var cid = String(channelId || '');
+    var name = String(rawName || '');
+    if (cid === 'general' && (!name || name === 'general')) {
+      return '综合';
+    }
+    return name || cid || '文字频道';
   }
 
   function shortKey(key) {
@@ -209,11 +235,11 @@
       : null;
     if (channel) {
       return {
-        title: channel.name || channel.channel_id || '文字频道',
-        sub: channel.topic || '成员私密签名文字频道'
+        title: formatChannelName(channel.channel_id, channel.name),
+        sub: channel.topic || '成员私密签名频道'
       };
     }
-    return { title: '文字频道', sub: '成员私密签名文字频道' };
+    return { title: '文字频道', sub: '成员私密签名频道' };
   }
 
   function pushChrome() {
@@ -266,7 +292,7 @@
       var chatItems = visibleChannels.map(function (channel) {
         var item = {
           id: 'chat:' + channel.channel_id,
-          label: channel.name || channel.channel_id || '频道',
+          label: formatChannelName(channel.channel_id, channel.name),
           icon: 'icon:file-text'
         };
         var unread = Number(channel.unread_count || 0);
@@ -755,9 +781,6 @@
       if (caps.can_edit_announcement) {
         btns.push('<button type="button" class="btn btn-sm" id="btn-edit-announcement">' + iconHtml('pencil') + ' 编辑公告</button>');
       }
-      if (!sp.disbanded && sp.role !== 'pending') {
-        btns.push('<button type="button" class="btn btn-sm btn-primary" id="btn-hero-invite">' + iconHtml('plus') + ' 邀请成员</button>');
-      }
       heroActions.innerHTML = btns.join('');
     }
 
@@ -1080,7 +1103,7 @@
       deviceCount += Array.isArray(member.devices) ? member.devices.length : 0;
     });
     if (titleEl) {
-      titleEl.textContent = '成员 / 已登记设备（' + members.length + ' 人 · ' + deviceCount + ' 台）';
+      titleEl.textContent = '成员 · ' + members.length + ' 人 / ' + deviceCount + ' 台';
     }
 
     var policy = st.policy || {};
@@ -1253,11 +1276,11 @@
     if (el('pane-create-space')) { el('pane-create-space').hidden = !isCreate; }
     if (el('pane-join-space')) { el('pane-join-space').hidden = isCreate; }
     if (el('tab-create-space')) {
-      el('tab-create-space').className = isCreate ? 'btn btn-sm btn-primary' : 'btn btn-sm';
+      el('tab-create-space').className = isCreate ? 'gm-seg-btn is-active' : 'gm-seg-btn';
       el('tab-create-space').setAttribute('aria-selected', isCreate ? 'true' : 'false');
     }
     if (el('tab-join-space')) {
-      el('tab-join-space').className = !isCreate ? 'btn btn-sm btn-primary' : 'btn btn-sm';
+      el('tab-join-space').className = !isCreate ? 'gm-seg-btn is-active' : 'gm-seg-btn';
       el('tab-join-space').setAttribute('aria-selected', !isCreate ? 'true' : 'false');
     }
     openModal('space-hub-modal');
@@ -1577,6 +1600,12 @@
   function handleDelegatedClick(ev) {
     var target = ev.target;
     if (!target || typeof target.closest !== 'function') { return; }
+
+    var closeModalBtn = target.closest('[data-close-modal]');
+    if (closeModalBtn) {
+      closeModal(closeModalBtn.getAttribute('data-close-modal'));
+      return;
+    }
 
     var copyBtn = target.closest('[data-copy-text]');
     if (copyBtn) {

@@ -2,6 +2,7 @@
 /* 插件如需暗色主题，在自身 <html> 上加 data-theme="dark" 即可 */
 
 :root {
+  color-scheme: light;
   /* 背景层级：应用底色 → 面板表面 → 浮层卡片 / 侧边栏 */
   --bg-app: #f5f6f8;
   --bg-surface: #ffffff;
@@ -68,6 +69,7 @@
 
 /* ===== 暗色主题（深邃炭黑） ===== */
 [data-theme="dark"] {
+  color-scheme: dark;
   --bg-app: #0f1217;
   --bg-surface: #161b23;
   --bg-elevated: #1d2430;
