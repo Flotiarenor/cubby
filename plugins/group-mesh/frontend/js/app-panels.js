@@ -300,9 +300,6 @@
       }
 
       var tunRight = [];
-      if (tun.service && tun.service.supported && !tun.daemon.available) {
-        tunRight.push('<button type="button" class="btn btn-sm" data-install-tun="1">安装虚拟网卡服务</button>');
-      }
       if (caps.can_toggle_tun) {
         tunRight.push(
           '<button type="button" class="btn ' + (sp.tun_desired ? 'btn-danger' : 'btn-primary') + ' gm-hero-toggle-btn" data-toggle-space-tun="1">' +

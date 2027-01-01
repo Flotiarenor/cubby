@@ -18,8 +18,9 @@ use windows_sys::Win32::Security::Authorization::{
 #[cfg(windows)]
 use windows_sys::Win32::Security::{
     CheckTokenMembership, CreateWellKnownSid, GetTokenInformation, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_ATTRIBUTES, TOKEN_LINKED_TOKEN, TOKEN_QUERY, TOKEN_USER, TokenLinkedToken, TokenUser,
-    WinBuiltinAdministratorsSid, WinLocalSystemSid,
+    SECURITY_ATTRIBUTES, TOKEN_LINKED_TOKEN, TOKEN_QUERY, TOKEN_USER, TokenElevationType,
+    TokenElevationTypeLimited, TokenLinkedToken, TokenUser, WinBuiltinAdministratorsSid,
+    WinLocalSystemSid,
 };
 #[cfg(windows)]
 use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
@@ -145,10 +146,28 @@ fn token_is_admin_or_linked_admin(token: HANDLE) -> bool {
     if token_has_well_known_sid(token, WinBuiltinAdministratorsSid) {
         return true;
     }
+    // A UAC-filtered administrator token is marked Limited by Windows itself.
+    // Querying the linked token from a Session 0 LocalSystem service can yield
+    // an identification token, for which CheckTokenMembership returns false
+    // unless SeTcbPrivilege is enabled. The elevation type cannot be forged
+    // by a non-administrator process and avoids that cross-session failure.
+    let mut elevation_type: i32 = 0;
+    let mut needed: u32 = 0;
+    let elevation_ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevationType,
+            std::ptr::addr_of_mut!(elevation_type).cast(),
+            std::mem::size_of::<i32>() as u32,
+            &mut needed,
+        )
+    };
+    if elevation_ok != 0 && elevation_type == TokenElevationTypeLimited {
+        return true;
+    }
     let mut linked = TOKEN_LINKED_TOKEN {
         LinkedToken: std::ptr::null_mut(),
     };
-    let mut needed: u32 = 0;
     let ok = unsafe {
         GetTokenInformation(
             token,
@@ -564,6 +583,36 @@ async fn read_line_limited<R: AsyncBufRead + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_current_process_admin_token_is_recognized() {
+        let mut token: HANDLE = std::ptr::null_mut();
+        let ok = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
+        assert_ne!(ok, 0);
+        let sid = token_user_sid_string(token).ok();
+        let mut elevation_type: i32 = 0;
+        let mut needed: u32 = 0;
+        let elevation_ok = unsafe {
+            GetTokenInformation(
+                token,
+                TokenElevationType,
+                std::ptr::addr_of_mut!(elevation_type).cast(),
+                std::mem::size_of::<i32>() as u32,
+                &mut needed,
+            )
+        };
+        let is_admin_account = token_has_well_known_sid(token, WinBuiltinAdministratorsSid)
+            || (elevation_ok != 0 && elevation_type == TokenElevationTypeLimited);
+        let recognized = token_is_admin_or_linked_admin(token);
+        unsafe {
+            CloseHandle(token);
+        }
+        assert_eq!(
+            recognized, is_admin_account,
+            "token admin classification mismatch: sid={sid:?} elevation={elevation_type}"
+        );
+    }
 
     #[cfg(windows)]
     #[test]

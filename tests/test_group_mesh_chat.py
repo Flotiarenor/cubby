@@ -17,6 +17,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from unittest import mock
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -33,6 +34,7 @@ from shell.groupmesh.chat_blobs import (
     response_headers_for_attachment,
 )
 from shell.groupmesh.chat_store import ChatStore
+from shell.groupmesh.coordinator import MeshCoordinator
 from shell.groupmesh.profile_roles import ProfileRoleStore
 from shell.groupmesh.space_dag import SpaceStore, device_id_of
 
@@ -3178,6 +3180,93 @@ class StickerPackTests(unittest.TestCase):
         self.assertTrue(still_there['success'], still_there)
         deleted_again = api.delete_sticker_pack({'pack_id': pack_id})
         self.assertTrue(deleted_again['success'], deleted_again)
+
+
+class TunServiceFlowTests(unittest.TestCase):
+    """虚拟网卡服务自动安装/卸载后的局域网状态收敛。"""
+
+    def setUp(self) -> None:
+        self._tmp = Path(tempfile.mkdtemp(prefix='cubby-gm-tun-flow-'))
+        self.addCleanup(shutil.rmtree, self._tmp, True)
+        self.coord = MeshCoordinator(
+            self._tmp / 'root',
+            self._tmp / 'global',
+            setting_getter=lambda _key, default: default,
+        )
+        agent = FakeAgent('tunflow')
+        agent.available = True  # type: ignore[attr-defined]
+        self.coord.agent = agent
+        self.coord.store.agent = agent
+        self.sid = self.coord.store.create_space(
+            name='联机空间', subnet='100.111.50.0/24'
+        )['space_id']
+
+    def test_enabling_tun_auto_installs_missing_service_then_reconciles(self) -> None:
+        events: List[str] = []
+        self.coord.get_tun_status = lambda _sid='': {
+            'daemon': {'available': False},
+            'service': {'supported': True, 'installed': False, 'running': False},
+        }
+        self.coord.install_tun_service = lambda poll_timeout=8.0: (
+            events.append('install') or {'success': True}
+        )
+        self.coord.reconcile_tun = lambda **kwargs: (
+            events.append('reconcile') or {'applied': True}
+        )
+        with mock.patch('shell.groupmesh.coordinator.os.name', 'nt'), mock.patch(
+            'shell.groupmesh.coordinator.subnet_conflicts_with_environment',
+            return_value=False,
+        ):
+            res = self.coord.set_space_tun(self.sid, True)
+        self.assertTrue(res['success'], res)
+        self.assertEqual(events, ['install', 'reconcile'])
+        self.assertTrue(self.coord.store.load_space_meta(self.sid)['tun_desired'])
+
+    def test_enabling_tun_skips_install_when_service_is_reachable(self) -> None:
+        events: List[str] = []
+        self.coord.get_tun_status = lambda _sid='': {
+            'daemon': {'available': True},
+            'service': {'supported': True, 'installed': True, 'running': True},
+        }
+        self.coord.install_tun_service = lambda poll_timeout=8.0: (
+            events.append('install') or {'success': True}
+        )
+        self.coord.reconcile_tun = lambda **kwargs: (
+            events.append('reconcile') or {'applied': True}
+        )
+        with mock.patch('shell.groupmesh.coordinator.os.name', 'nt'), mock.patch(
+            'shell.groupmesh.coordinator.subnet_conflicts_with_environment',
+            return_value=False,
+        ):
+            res = self.coord.set_space_tun(self.sid, True)
+        self.assertTrue(res['success'], res)
+        self.assertEqual(events, ['reconcile'])
+
+    def test_uninstall_service_clears_all_tun_desired_and_notifies_lan(self) -> None:
+        second = self.coord.store.create_space(
+            name='第二空间', subnet='100.111.51.0/24'
+        )['space_id']
+        for sid in (self.sid, second):
+            meta = self.coord.store.load_space_meta(sid)
+            meta['tun_desired'] = True
+            self.coord.store.save_space_meta(sid, meta)
+        self.coord.get_tun_status = lambda _sid='': {
+            'daemon': {'available': False},
+            'service': {'supported': True, 'installed': False, 'running': False},
+        }
+        self.coord._service_runner = lambda _binary, _args: 42
+        snapshots: List[Any] = []
+        self.coord.set_lan_gateway_hook(lambda items: snapshots.append(items))
+        with mock.patch('shell.groupmesh.coordinator.os.name', 'nt'), mock.patch(
+            'shell.groupmesh.coordinator.find_netd_binary',
+            return_value=self._tmp / 'cubby-netd.exe',
+        ):
+            res = self.coord.uninstall_tun_service()
+        self.assertTrue(res['success'], res)
+        self.assertTrue(res['lan_disconnected'])
+        for sid in (self.sid, second):
+            self.assertFalse(self.coord.store.load_space_meta(sid)['tun_desired'])
+        self.assertTrue(snapshots)
 
 
 if __name__ == '__main__':

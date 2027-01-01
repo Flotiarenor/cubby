@@ -1437,6 +1437,17 @@ class MeshCoordinator:
 
     # ── Secret-free `TunnelPlan` & Windows Service Control ─────────────────
 
+    def _clear_all_space_tun_desired(self) -> bool:
+        changed = False
+        for space_id in self.store.list_space_ids():
+            meta = self.store.load_space_meta(space_id)
+            if not meta.get('tun_desired'):
+                continue
+            meta['tun_desired'] = False
+            self.store.save_space_meta(space_id, meta)
+            changed = True
+        return changed
+
     def set_space_tun(self, space_id: str, enabled: bool) -> Dict[str, Any]:
         snap = self.store.load_space_snapshot(space_id)
         policy = snap.get('policy')
@@ -1458,6 +1469,10 @@ class MeshCoordinator:
                     'prefix_conflict',
                     f'空间虚拟网段 {net_obj} 与本机已有网卡或路由冲突，请由群主轮换子网',
                 )
+            if os.name == 'nt':
+                tun = self.get_tun_status(space_id)
+                if not tun['service']['installed'] or not tun['daemon']['available']:
+                    self.install_tun_service()
 
         meta = self.store.load_space_meta(space_id)
         meta['tun_desired'] = bool(enabled)
@@ -1709,10 +1724,12 @@ class MeshCoordinator:
         while time.monotonic() < deadline:
             st = self.get_tun_status()
             if not st['daemon']['available']:
+                self._clear_all_space_tun_desired()
+                self._notify_lan_gateway()
                 self.notifier.bump()
-                return {'success': True, 'tun': st}
+                return {'success': True, 'tun': st, 'lan_disconnected': True}
             time.sleep(0.35)
-        return {'success': True, 'tun': self.get_tun_status()}
+        raise MeshError('timeout', '已发起服务卸载，但尚未确认 cubby-netd 退出')
 
     # ── Status Projection (`get_status` & `list_spaces`) ───────────────────
 

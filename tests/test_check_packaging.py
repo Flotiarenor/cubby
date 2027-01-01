@@ -406,6 +406,25 @@ class WindowsVersionInfoTests(unittest.TestCase):
         self.assertIn('windows_version_info(PROJECT_ROOT)', source)
         self.assertIn('version=str(VERSION_INFO_FILE)', source)
 
+    def test_network_binaries_embed_windows_version_details(self):
+        """组网伴生进程与虚拟网络守护进程也必须带完整的 Windows 文件属性。"""
+        cases = (
+            ('agent/build.rs', 'cubby-mesh-agent', '格子铺（Cubby）组网伴生进程'),
+            ('daemon/build.rs', 'cubby-netd', '格子铺（Cubby）虚拟网络守护进程'),
+        )
+        for relative, internal, description in cases:
+            text = (PROJECT_ROOT / 'native' / 'net' / relative).read_text(encoding='utf-8')
+            self.assertIn('CUBBY_APP_VERSION', text)
+            self.assertIn('resource.set_language(0x0804)', text)
+            for field in ('CompanyName', 'FileDescription', 'FileVersion', 'InternalName',
+                          'LegalCopyright', 'OriginalFilename', 'ProductName', 'ProductVersion'):
+                self.assertIn(f'resource.set("{field}"', text)
+            self.assertIn(f'resource.set("FileDescription", "{description}")', text)
+            self.assertIn(f'resource.set("InternalName", "{internal}")', text)
+            self.assertIn(f'resource.set("OriginalFilename", "{internal}.exe")', text)
+            self.assertIn('winresource::VersionInfo::FILEVERSION', text)
+            self.assertIn('winresource::VersionInfo::PRODUCTVERSION', text)
+
 
 if __name__ == '__main__':   # pragma: no cover
     unittest.main()

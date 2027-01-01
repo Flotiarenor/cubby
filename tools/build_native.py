@@ -133,7 +133,7 @@ def _cargo_build() -> int:
         )
         return 1
     print(f'build_native: {cargo} build --release --locked --workspace（cwd={NATIVE_DIR.as_posix()}）')
-    # Windows 的 cubby-kernel.exe / cubby_image_ffi.dll 的版本资源需要应用版本号；
+    # Windows 的原生二进制版本资源需要应用版本号；
     # 它只有一个来源（pyproject.toml），经环境变量交给各 crate 的 build.rs。
     env = os.environ.copy()
     env['CUBBY_APP_VERSION'] = app_version()
@@ -159,9 +159,12 @@ def _cargo_build_net() -> int:
         f'build_native: {cargo} build --release --locked --bin cubby-netd --bin cubby-mesh-agent'
         f'（cwd={NATIVE_NET_DIR.as_posix()}）'
     )
+    env = os.environ.copy()
+    env['CUBBY_APP_VERSION'] = app_version()
     completed = subprocess.run(
         [cargo, 'build', '--release', '--locked', '--bin', 'cubby-netd', '--bin', 'cubby-mesh-agent'],
         cwd=NATIVE_NET_DIR,
+        env=env,
         check=False,
     )
     if completed.returncode != 0:

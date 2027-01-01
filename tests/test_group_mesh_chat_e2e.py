@@ -2480,6 +2480,49 @@ class GroupMeshChatE2ETest(unittest.TestCase):
         self.assertTrue(banner_popover['present'], f'身份卡片没有渲染横幅图片：{banner_popover}')
         self.assertTrue(banner_popover['src'].startswith('data:image/'))
 
+    def test_overview_hides_install_button_and_connect_requests_tun(self) -> None:
+        sid = 'a' * 32
+        data = self._base_data(sid)
+        status = data['statusById'][sid]
+        status['tun'] = {
+            'daemon': {'available': False, 'running': False, 'interface_name': 'cubby0'},
+            'service': {
+                'supported': True,
+                'installed': False,
+                'running': False,
+                'status_text': 'Windows 服务未安装',
+            },
+            'local': {'tun_role': 'dynamic', 'active_spaces': 0},
+        }
+        status['space']['tun_desired'] = False
+        status['space']['tun_effective'] = False
+        self._open_with_stub(data)
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var strip = document.getElementById('overview-tun-strip');"
+            "return Boolean(strip && strip.querySelector('[data-toggle-space-tun]'));"
+        )), '概览页没有渲染虚拟局域网连接按钮')
+        controls = self.driver.execute_script(
+            "return {"
+            "  mainInstall: document.querySelectorAll('#overview-tun-strip [data-install-tun]').length,"
+            "  toggle: document.querySelectorAll('#overview-tun-strip [data-toggle-space-tun]').length,"
+            "  diagInstall: document.querySelectorAll('#tun-diag-actions [data-install-tun]').length"
+            "};"
+        )
+        self.assertEqual(controls['mainInstall'], 0, '主页面仍显示安装虚拟网卡服务按钮')
+        self.assertEqual(controls['toggle'], 1)
+        self.assertEqual(controls['diagInstall'], 1, '诊断面板应保留手动安装服务入口')
+        self.driver.execute_script(
+            "document.querySelector('#overview-tun-strip [data-toggle-space-tun]').click();"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "return (window.__CALLS || []).some(function (c) { return c.method === 'set_space_tun'; });"
+        )), '点击连接虚拟局域网没有调用 set_space_tun')
+        call = self.driver.execute_script(
+            "return (window.__CALLS || []).filter(function (c) { return c.method === 'set_space_tun'; }).pop();"
+        )
+        self.assertEqual(call['args'].get('space_id'), sid)
+        self.assertIs(call['args'].get('enabled'), True)
+
 
 if __name__ == '__main__':   # pragma: no cover
     unittest.main()

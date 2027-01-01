@@ -735,7 +735,7 @@
     }
 
     if (target.closest('#btn-uninstall-tun')) {
-      confirmAction('确定卸载 Windows 虚拟网卡系统服务？卸载后仍可正常使用空间文件共享与控制面功能。', true).then(function (ok) {
+      confirmAction('确定卸载 Windows 虚拟网卡系统服务？卸载后会自动断开所有空间的虚拟局域网，仍可正常使用空间文件共享与控制面功能。', true).then(function (ok) {
         if (!ok) { return; }
         call('uninstall_tun_service', {}).then(function (res) {
           if (!res || res.success === false) {
