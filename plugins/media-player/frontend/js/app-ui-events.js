@@ -57,6 +57,49 @@ Object.assign(MediaPlayerApp.prototype, {
         });
         document.getElementById('btn-volume-icon').addEventListener('click', () => this.core.toggleMute());
 
+        // 倍速菜单（播放栏 + 沉浸歌词栏）
+        const closeSpeedMenus = () => {
+            [['speed-menu', 'btn-speed'], ['lyrics-speed-menu', 'btn-lyrics-speed']].forEach(([menuId, btnId]) => {
+                const m = document.getElementById(menuId);
+                const b = document.getElementById(btnId);
+                if (m) m.hidden = true;
+                if (b) b.setAttribute('aria-expanded', 'false');
+            });
+        };
+        const bindSpeedControl = (btnId, menuId) => {
+            const btn = document.getElementById(btnId);
+            const menu = document.getElementById(menuId);
+            if (!btn || !menu) return;
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const willOpen = menu.hidden;
+                closeSpeedMenus();
+                if (!willOpen) return;
+                menu.hidden = false;
+                btn.setAttribute('aria-expanded', 'true');
+                const rect = btn.getBoundingClientRect();
+                const mw = menu.offsetWidth || 72;
+                const mh = menu.offsetHeight || 168;
+                const left = Math.max(8, Math.min(window.innerWidth - mw - 8, rect.right - mw));
+                const top = Math.max(8, rect.top - mh - 8);
+                menu.style.left = `${Math.round(left)}px`;
+                menu.style.top = `${Math.round(top)}px`;
+            });
+            menu.addEventListener('click', (e) => {
+                const opt = e.target && e.target.closest ? e.target.closest('[data-mp-speed]') : null;
+                if (!opt) return;
+                e.stopPropagation();
+                const rate = parseFloat(opt.dataset.mpSpeed);
+                if (isFinite(rate) && rate > 0) {
+                    this.core.playbackRate = rate;
+                }
+                closeSpeedMenus();
+            });
+        };
+        bindSpeedControl('btn-speed', 'speed-menu');
+        bindSpeedControl('btn-lyrics-speed', 'lyrics-speed-menu');
+        this._closeSpeedMenus = closeSpeedMenus;
+
         // 右侧工具
         document.getElementById('btn-queue').addEventListener('click', () => this._toggleQueue());
         document.getElementById('btn-clear-queue').addEventListener('click', () => this._clearQueue());
@@ -142,6 +185,7 @@ Object.assign(MediaPlayerApp.prototype, {
 
         this.updatePlayModeUI();
         this.updateVolumeUI();
+        this.updateSpeedUI();
         this._loadEQPresets();
         // 窗口尺寸变化会改变「播放栏顶边到视口底边」的距离，面板打开期间要跟着重算
         this._positionPops();
@@ -169,6 +213,19 @@ Object.assign(MediaPlayerApp.prototype, {
         const eqBtn = document.getElementById('btn-eq');
         if (eq && !eq.classList.contains('hidden') && !this._isClickInside(e.target, eq, eqBtn)) {
             eq.classList.add('hidden');
+        }
+        const speedMenu = document.getElementById('speed-menu');
+        const speedBtn = document.getElementById('btn-speed');
+        if (speedMenu && !speedMenu.hidden && !this._isClickInside(e.target, speedMenu, speedBtn)) {
+            speedMenu.hidden = true;
+            if (speedBtn) speedBtn.setAttribute('aria-expanded', 'false');
+        }
+        const lyricsSpeedMenu = document.getElementById('lyrics-speed-menu');
+        const lyricsSpeedBtn = document.getElementById('btn-lyrics-speed');
+        if (lyricsSpeedMenu && !lyricsSpeedMenu.hidden
+            && !this._isClickInside(e.target, lyricsSpeedMenu, lyricsSpeedBtn)) {
+            lyricsSpeedMenu.hidden = true;
+            if (lyricsSpeedBtn) lyricsSpeedBtn.setAttribute('aria-expanded', 'false');
         }
         this._closePlaylistMenu();
     },

@@ -547,7 +547,7 @@ html[data-obx-dragging] .mp-stage-viewport {
 }
 
 .mp-pb-right {
-  flex: 1 1 24%;
+  flex: 1 1 28%;
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -559,6 +559,69 @@ html[data-obx-dragging] .mp-stage-viewport {
   display: flex;
   align-items: center;
   gap: 4px;
+}
+
+.mp-speed-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.mp-speed-btn {
+  width: auto;
+  min-width: 38px;
+  height: 30px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.mp-speed-menu {
+  position: fixed;
+  z-index: 460;
+  min-width: 72px;
+  padding: 4px;
+  border-radius: var(--mp-radius-sm);
+  border: 1px solid var(--border);
+  background: var(--mp-glass-strong);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: var(--mp-shadow-2);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mp-speed-menu[hidden] {
+  display: none;
+}
+
+.mp-speed-opt {
+  width: 100%;
+  padding: 5px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.mp-speed-opt:hover {
+  background: var(--bg-hover);
+}
+
+.mp-speed-opt.is-active {
+  background: var(--mp-accent-soft);
+  color: var(--accent);
 }
 
 /* ============================================================
@@ -1905,6 +1968,28 @@ img.mp-thumb-pending { opacity: 0.45; transition: opacity .3s; }
   background:
     linear-gradient(90deg, var(--accent), var(--mp-accent-2)) 0 0 / var(--range-val, 100%) 100% no-repeat,
     rgba(255, 255, 255, 0.22);
+}
+
+.mp-lyrics-controls .mp-speed-menu,
+.mp-stage.fs-on .mp-speed-menu {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(14, 18, 28, 0.9);
+}
+
+.mp-lyrics-controls .mp-speed-opt,
+.mp-stage.fs-on .mp-speed-opt {
+  color: rgba(248, 250, 252, 0.88);
+}
+
+.mp-lyrics-controls .mp-speed-opt:hover,
+.mp-stage.fs-on .mp-speed-opt:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.mp-lyrics-controls .mp-speed-opt.is-active,
+.mp-stage.fs-on .mp-speed-opt.is-active {
+  background: var(--accent);
+  color: #fff;
 }
 
 /* 窄屏与移动端单栏适配 */

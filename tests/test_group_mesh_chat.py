@@ -288,10 +288,10 @@ class FakeCoord:
         return res
 
 
-_API_MODULES: Optional[Tuple[Any, Any]] = None
+_API_MODULES: Optional[Tuple[Any, Any, Any]] = None
 
 
-def _load_api_modules() -> Tuple[Any, Any]:
+def _load_api_modules() -> Tuple[Any, Any, Any]:
     global _API_MODULES
     cached = _API_MODULES
     if cached is not None:
@@ -299,28 +299,38 @@ def _load_api_modules() -> Tuple[Any, Any]:
     root = PROJECT_ROOT / 'plugins' / 'group-mesh' / 'backend'
     chat_spec = importlib.util.spec_from_file_location('test_gm_chat_api_mod', str(root / 'chat_api.py'))
     space_spec = importlib.util.spec_from_file_location('test_gm_space_api_mod', str(root / 'space_api.py'))
+    stickers_spec = importlib.util.spec_from_file_location(
+        'test_gm_stickers_api_mod', str(root / 'stickers_api.py')
+    )
     assert chat_spec is not None
     assert chat_spec.loader is not None
     assert space_spec is not None
     assert space_spec.loader is not None
+    assert stickers_spec is not None
+    assert stickers_spec.loader is not None
     chat_mod = importlib.util.module_from_spec(chat_spec)
     chat_spec.loader.exec_module(chat_mod)
     space_mod = importlib.util.module_from_spec(space_spec)
     space_spec.loader.exec_module(space_mod)
-    modules = (chat_mod, space_mod)
+    stickers_mod = importlib.util.module_from_spec(stickers_spec)
+    stickers_spec.loader.exec_module(stickers_mod)
+    modules = (chat_mod, space_mod, stickers_mod)
     _API_MODULES = modules
     return modules
 
 
 def _make_api(store: SpaceStore, agent: FakeAgent, downloads_base: Path) -> Dict[str, Any]:
     coord = FakeCoord(store, agent, downloads_base)
-    chat_mod, space_mod = _load_api_modules()
+    chat_mod, space_mod, stickers_mod = _load_api_modules()
     chat_api = chat_mod.ChatApi(coord, RULES)
     space_api = space_mod.SpaceApi(coord, RULES)
+    stickers_api = stickers_mod.StickersApi(coord, RULES, chat_api=chat_api)
     return {
         'coord': coord,
         'chat_api': chat_api,
         'space_api': space_api,
+        'stickers_api': stickers_api,
+        'stickers_store': stickers_api.store,
         'store': store,
         'agent': agent,
         'notifier': coord.notifier,
@@ -2422,6 +2432,299 @@ class ProfileRolesReactionsTests(unittest.TestCase):
         )
         status = space_api.get_status({'space_id': sid})
         self.assertTrue(status['success'], status)
+
+
+class StickerPackTests(unittest.TestCase):
+    """表情包导入、聊天收藏、发送、移除与默认收藏包保护。"""
+
+    def setUp(self) -> None:
+        self._tmp = Path(tempfile.mkdtemp(prefix='cubby-gm-stickers-'))
+        self.addCleanup(shutil.rmtree, self._tmp, True)
+
+    def _env(self, label: str, subnet: str) -> Dict[str, Any]:
+        return _build_env(self._tmp / label, label, subnet)
+
+    def _upload_and_send_attachment(
+        self,
+        env: Dict[str, Any],
+        data: bytes,
+        name: str,
+        mime: str,
+        nonce: str,
+    ) -> str:
+        chat_api = env['chat_api']
+        sid = env['sid']
+        sha = hashlib.sha256(data).hexdigest()
+        began = chat_api.chat_begin_attachment_upload({
+            'space_id': sid,
+            'name': name,
+            'mime': mime,
+            'total_size': len(data),
+            'expected_sha256': sha,
+        })
+        self.assertTrue(began['success'], began)
+        upload_id = began['upload_id']
+        chunk_size = int(began.get('chunk_size') or 256 * 1024)
+        for offset in range(0, len(data), chunk_size):
+            chunk = data[offset:offset + chunk_size]
+            appended = chat_api.chat_append_attachment_chunk({
+                'space_id': sid,
+                'upload_id': upload_id,
+                'offset': offset,
+                'data_b64': base64.b64encode(chunk).decode('ascii'),
+            })
+            self.assertTrue(appended['success'], appended)
+        finished = chat_api.chat_finish_attachment_upload({
+            'space_id': sid,
+            'upload_id': upload_id,
+        })
+        self.assertTrue(finished['success'], finished)
+        sent = chat_api.send_message({
+            'space_id': sid,
+            'channel_id': 'general',
+            'body': '',
+            'attachments': [{'upload_id': upload_id, 'sha256': sha}],
+            'client_nonce': nonce,
+        })
+        self.assertTrue(sent['success'], sent)
+        return sha
+
+    def test_import_folder_valid_and_invalid_skip(self) -> None:
+        env = self._env('sticker_import', '100.112.10.0/24')
+        api = env['stickers_api']
+        store = env['stickers_store']
+        folder = self._tmp / 'sticker-src'
+        folder.mkdir()
+        png_bytes = b'\x89PNG\r\n\x1a\n' + b'png-body' * 4
+        gif_bytes = b'GIF89a' + b'gif-body'
+        jpg_bytes = b'\xff\xd8\xff' + b'jpg-body'
+        (folder / '1.png').write_bytes(png_bytes)
+        (folder / '2.gif').write_bytes(gif_bytes)
+        (folder / '10.jpg').write_bytes(jpg_bytes)
+        (folder / 'huge.png').write_bytes(
+            b'\x89PNG\r\n\x1a\n' + b'x' * (2 * 1024 * 1024)
+        )
+        (folder / 'note.txt').write_text('not an image', encoding='utf-8')
+
+        result = api.import_sticker_folder({'folder_path': str(folder), 'name': '我的表情'})
+        self.assertTrue(result['success'], result)
+        self.assertEqual(result['imported_count'], 3)
+        self.assertEqual(result['skipped_count'], 2)
+        pack = result['pack']
+        self.assertRegex(pack['pack_id'], r'^pack_[0-9a-f]{8}$')
+        self.assertEqual(pack['name'], '我的表情')
+        self.assertFalse(pack['is_default'])
+        self.assertEqual(pack['count'], 3)
+        self.assertEqual(
+            [item['name'] for item in pack['items']],
+            ['1.png', '2.gif', '10.jpg'],
+        )
+        png_sha = hashlib.sha256(png_bytes).hexdigest()
+        self.assertEqual(pack['cover_sha256'], png_sha)
+        self.assertEqual(
+            pack['cover_url'],
+            f'/api/group-mesh/sticker-blob/{png_sha}',
+        )
+        first_item = pack['items'][0]
+        self.assertEqual(first_item['sha256'], png_sha)
+        self.assertEqual(first_item['mime'], 'image/png')
+        self.assertEqual(first_item['size'], len(png_bytes))
+        self.assertEqual(
+            first_item['url'],
+            f'/api/group-mesh/sticker-blob/{png_sha}',
+        )
+        blob_meta_path = store.root / 'blobs' / f'{png_sha}.json'
+        self.assertTrue((store.root / 'blobs' / png_sha).is_file())
+        blob_meta = json.loads(blob_meta_path.read_text(encoding='utf-8'))
+        self.assertEqual(set(blob_meta.keys()), {'sha256', 'mime', 'size', 'name'})
+        self.assertEqual(blob_meta['sha256'], png_sha)
+        self.assertEqual(blob_meta['mime'], 'image/png')
+        self.assertEqual(blob_meta['size'], len(png_bytes))
+        self.assertEqual(blob_meta['name'], '1.png')
+
+        resolved_path, resolved_mime = store.resolve_blob_for_http(png_sha)
+        self.assertIsNotNone(resolved_path)
+        assert resolved_path is not None
+        self.assertEqual(resolved_path, store.root / 'blobs' / png_sha)
+        self.assertEqual(resolved_mime, 'image/png')
+        self.assertEqual(store.resolve_blob_for_http('not-a-sha'), (None, ''))
+        self.assertEqual(store.resolve_blob_for_http('0' * 64), (None, ''))
+
+        listed = api.list_sticker_packs()
+        self.assertTrue(listed['success'], listed)
+        packs = listed['packs']
+        favorites = next(item for item in packs if item['pack_id'] == 'favorites')
+        self.assertEqual(favorites['name'], '收藏')
+        self.assertTrue(favorites['is_default'])
+        self.assertEqual(favorites['cover_sha256'], '')
+        self.assertEqual(favorites['cover_url'], '')
+        self.assertEqual(favorites['count'], 0)
+        self.assertEqual(favorites['items'], [])
+        custom = next(item for item in packs if item['pack_id'] == pack['pack_id'])
+        self.assertEqual(custom['count'], 3)
+
+        blocked = store.import_folder(
+            str(folder),
+            name='blocked',
+            is_protected=lambda _path: True,
+        )
+        self.assertFalse(blocked['success'])
+        self.assertEqual(blocked['code'], 'forbidden')
+
+        bad_folder = self._tmp / 'sticker-bad'
+        bad_folder.mkdir()
+        (bad_folder / 'readme.txt').write_text('invalid', encoding='utf-8')
+        bad = api.import_sticker_folder({'folder_path': str(bad_folder)})
+        self.assertFalse(bad['success'])
+        self.assertEqual(bad['code'], 'bad_request')
+        too_long = api.import_sticker_folder({
+            'folder_path': str(folder),
+            'name': 'x' * 41,
+        })
+        self.assertEqual(too_long['code'], 'bad_request')
+
+    def test_add_sticker_from_chat_favorites_and_dedup(self) -> None:
+        env = self._env('sticker_fav', '100.112.11.0/24')
+        api = env['stickers_api']
+        sid = env['sid']
+        data = b'\x89PNG\r\n\x1a\n' + b'favorite-body'
+        sha = self._upload_and_send_attachment(
+            env,
+            data,
+            'favorite.png',
+            'image/png',
+            'f1' * 16,
+        )
+        added = api.add_sticker_from_chat({'space_id': sid, 'sha256': sha})
+        self.assertTrue(added['success'], added)
+        self.assertEqual(added['pack_id'], 'favorites')
+        sticker = added['sticker']
+        self.assertEqual(sticker['sha256'], sha)
+        self.assertEqual(sticker['name'], 'favorite.png')
+        self.assertEqual(sticker['mime'], 'image/png')
+        self.assertEqual(sticker['size'], len(data))
+        self.assertEqual(sticker['url'], f'/api/group-mesh/sticker-blob/{sha}')
+        deduped = api.add_sticker_from_chat({'space_id': sid, 'sha256': sha})
+        self.assertTrue(deduped['success'], deduped)
+        packs = api.list_sticker_packs({'space_id': sid})['packs']
+        favorites = next(item for item in packs if item['pack_id'] == 'favorites')
+        self.assertEqual(favorites['count'], 1)
+        self.assertEqual(favorites['cover_sha256'], sha)
+        self.assertEqual(favorites['items'][0]['sha256'], sha)
+
+        unreferenced_data = b'\xff\xd8\xff' + b'unreferenced-body'
+        unreferenced_sha = hashlib.sha256(unreferenced_data).hexdigest()
+        pinned_dir = env['store'].space_dir(sid) / 'chat-blobs' / 'pinned'
+        pinned_dir.mkdir(parents=True, exist_ok=True)
+        (pinned_dir / unreferenced_sha).write_bytes(unreferenced_data)
+        unreferenced = api.add_sticker_from_chat({
+            'space_id': sid,
+            'sha256': unreferenced_sha,
+        })
+        self.assertFalse(unreferenced['success'])
+        self.assertEqual(unreferenced['code'], 'not_found')
+
+        outsider = FakeAgent('stickeroutsider')
+        out_store = SpaceStore(self._tmp / 'stickeroutsider-root', outsider)
+        out_store.ingest_space_bundle(sid, env['store'].export_space_bundle(sid))
+        out_env = _make_api(out_store, outsider, self._tmp / 'downloads')
+        out_env['sid'] = sid
+        forbidden = out_env['stickers_api'].add_sticker_from_chat({
+            'space_id': sid,
+            'sha256': sha,
+        })
+        self.assertFalse(forbidden['success'])
+        self.assertEqual(forbidden['code'], 'forbidden')
+
+    def test_send_sticker_emits_marker_attachment_message(self) -> None:
+        env = self._env('sticker_send', '100.112.12.0/24')
+        api = env['stickers_api']
+        store = env['store']
+        sid = env['sid']
+        folder = self._tmp / 'send-src'
+        folder.mkdir()
+        data = b'GIF89a' + b'send-sticker-body'
+        (folder / 'wave.gif').write_bytes(data)
+        imported = api.import_sticker_folder({'folder_path': str(folder), 'name': '发送测试'})
+        self.assertTrue(imported['success'], imported)
+        sha = hashlib.sha256(data).hexdigest()
+        sent = api.send_sticker({
+            'space_id': sid,
+            'channel_id': 'general',
+            'sha256': sha,
+            'client_nonce': 'ab' * 16,
+        })
+        self.assertTrue(sent['success'], sent)
+        message = sent['message']
+        self.assertEqual(message['body'], '')
+        self.assertEqual(len(message['attachments']), 1)
+        attachment = message['attachments'][0]
+        self.assertEqual(attachment['name'], f'__sticker__{sha[:8]}.gif')
+        self.assertEqual(attachment['mime'], 'image/gif')
+        self.assertEqual(attachment['kind'], 'image')
+        self.assertEqual(attachment['sha256'], sha)
+        self.assertEqual(attachment['size'], len(data))
+        pinned = store.space_dir(sid) / 'chat-blobs' / 'pinned' / sha
+        self.assertTrue(pinned.is_file())
+        self.assertEqual(pinned.read_bytes(), data)
+        listed = env['chat_api'].list_messages({'space_id': sid, 'channel_id': 'general'})
+        self.assertTrue(listed['success'], listed)
+        found = next(m for m in listed['messages'] if m['msg_id'] == message['msg_id'])
+        self.assertEqual(found['attachments'][0]['name'], attachment['name'])
+
+        retry = api.send_sticker({
+            'space_id': sid,
+            'channel_id': 'general',
+            'sha256': sha,
+            'client_nonce': 'ab' * 16,
+        })
+        self.assertTrue(retry['success'], retry)
+        self.assertEqual(retry['message']['msg_id'], message['msg_id'])
+
+        missing = api.send_sticker({
+            'space_id': sid,
+            'channel_id': 'general',
+            'sha256': '0' * 64,
+            'client_nonce': 'ac' * 16,
+        })
+        self.assertFalse(missing['success'])
+        self.assertEqual(missing['code'], 'not_found')
+
+    def test_remove_sticker_and_protect_favorites_pack(self) -> None:
+        env = self._env('sticker_remove', '100.112.13.0/24')
+        api = env['stickers_api']
+        folder = self._tmp / 'remove-src'
+        folder.mkdir()
+        first = b'\x89PNG\r\n\x1a\n' + b'first-remove'
+        second = b'\x89PNG\r\n\x1a\n' + b'second-remove'
+        (folder / 'a.png').write_bytes(first)
+        (folder / 'b.png').write_bytes(second)
+        imported = api.import_sticker_folder({'folder_path': str(folder), 'name': '移除测试'})
+        self.assertTrue(imported['success'], imported)
+        pack_id = imported['pack']['pack_id']
+        first_sha = hashlib.sha256(first).hexdigest()
+        second_sha = hashlib.sha256(second).hexdigest()
+        removed = api.remove_sticker({'pack_id': pack_id, 'sha256': first_sha})
+        self.assertTrue(removed['success'], removed)
+        packs = api.list_sticker_packs()['packs']
+        custom = next(item for item in packs if item['pack_id'] == pack_id)
+        self.assertEqual(custom['count'], 1)
+        self.assertEqual(custom['items'][0]['sha256'], second_sha)
+        self.assertEqual(custom['cover_sha256'], second_sha)
+        removed_again = api.remove_sticker({'pack_id': pack_id, 'sha256': first_sha})
+        self.assertTrue(removed_again['success'], removed_again)
+
+        denied = api.delete_sticker_pack({'pack_id': 'favorites'})
+        self.assertFalse(denied['success'])
+        self.assertEqual(denied['code'], 'bad_request')
+        deleted = api.delete_sticker_pack({'pack_id': pack_id})
+        self.assertTrue(deleted['success'], deleted)
+        after = api.list_sticker_packs()['packs']
+        self.assertEqual([item['pack_id'] for item in after], ['favorites'])
+        still_there = api.remove_sticker({'pack_id': 'favorites', 'sha256': second_sha})
+        self.assertTrue(still_there['success'], still_there)
+        deleted_again = api.delete_sticker_pack({'pack_id': pack_id})
+        self.assertTrue(deleted_again['success'], deleted_again)
 
 
 if __name__ == '__main__':

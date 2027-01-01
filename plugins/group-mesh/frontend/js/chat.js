@@ -130,6 +130,12 @@
   var emojiActiveCat = 'smileys';
   var emojiScrollLockUntil = 0;
   var stickerPacks = [];
+  var stickerSelectedPackId = '';
+  var stickerPacksLoaded = false;
+  var stickerPacksLoading = false;
+  var stickerPacksError = '';
+  var stickerPacksUnsupported = false;
+  var stickerFetchSeq = 0;
   var dragCounter = 0;
   var lightboxSha = '';
   var sharedLightbox = null;
@@ -201,6 +207,25 @@
     }
     var cls = extraClass ? ('obx-icon ' + escapeHtml(extraClass)) : 'obx-icon';
     return '<svg class="' + cls + '" aria-hidden="true"><use href="#' + escapeHtml(clean) + '"></use></svg>';
+  }
+
+  function minimizeIconSvg() {
+    var fromSprite = iconSvg('minimize-2');
+    if (fromSprite) { return fromSprite; }
+    return '<svg class="obx-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"' +
+      ' stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<polyline points="4 14 10 14 10 20"></polyline>' +
+      '<polyline points="20 10 14 10 14 4"></polyline>' +
+      '<line x1="14" y1="10" x2="21" y2="3"></line>' +
+      '<line x1="3" y1="21" x2="10" y2="14"></line>' +
+      '</svg>';
+  }
+
+  function isStickerAttachment(att) {
+    if (!att) { return false; }
+    var name = String(att.name || '');
+    var mime = String(att.mime || '').toLowerCase().split(';')[0].trim();
+    return name.indexOf('__sticker__') === 0 && isImagePreviewMime(mime);
   }
 
   function sanitizePreviewUrl(raw) {
@@ -586,7 +611,10 @@
                 '</div>' +
               '</div>' +
               '<button type="button" class="gm-vp-btn gm-vp-fs-btn" data-vp-action="fullscreen"' +
-                ' title="全屏" aria-label="全屏">' + iconSvg('maximize-2') + '</button>' +
+                ' title="全屏" aria-label="全屏" aria-pressed="false">' +
+                '<span class="gm-vp-ic-fs-enter">' + iconSvg('maximize-2') + '</span>' +
+                '<span class="gm-vp-ic-fs-exit">' + minimizeIconSvg() + '</span>' +
+              '</button>' +
             '</div>' +
           '</div>' +
         '</div>' +
@@ -600,6 +628,9 @@
     var ext = extractFileExt(name);
     var size = Number(att && att.size ? att.size : 0);
     if (isImagePreviewMime(mime)) {
+      if (String(name).indexOf('__sticker__') === 0) {
+        return { tier: 1, category: 'sticker', ext: ext, icon: 'star', badge: '' };
+      }
       if (size > TIER1_IMAGE_MAX_BYTES) {
         return { tier: 2, category: 'large-image', ext: ext, icon: 'images', badge: '大图' };
       }
@@ -688,17 +719,56 @@
       : sanitizePreviewUrl(entry && entry.thumb_url);
     var pct = attachmentProgressPct(entry, size);
 
-    // Tier 1：小图片 / GIF（<= 10 MiB）
+    // Tier 1：透明贴纸（__sticker__*）与小图片 / GIF（<= 10 MiB）
     if (info.tier === 1) {
+      var isSticker = isStickerAttachment(attachment);
       var inlineUrl = code === 'cached' ? sanitizePreviewUrl(entry && entry.url) : '';
+      var collectBtn = sha
+        ? '<button type="button" class="gm-media-collect-btn" data-chat-collect-sticker="' + escapeHtml(sha) + '"' +
+            ' title="' + (isSticker ? '收藏到表情包' : '收藏为表情包') + '"' +
+            ' aria-label="' + (isSticker ? '收藏到表情包' : '收藏为表情包') + '">' +
+            iconSvg('star') +
+          '</button>'
+        : '';
+      if (isSticker) {
+        if (inlineUrl) {
+          return (
+            '<div class="gm-media-tier1 gm-media-sticker-wrap" data-attachment-sha="' + escapeHtml(sha) + '" data-tier="1" data-sticker="1">' +
+              '<img class="gm-media-sticker" src="' + escapeHtml(inlineUrl) + '" alt="表情贴纸" loading="lazy">' +
+              collectBtn +
+            '</div>'
+          );
+        }
+        if (code === 'failed') {
+          return (
+            '<div class="gm-media-tier1 gm-media-sticker-wrap is-failed" data-attachment-sha="' + escapeHtml(sha) + '" data-tier="1" data-sticker="1">' +
+              '<button type="button" class="gm-media-sticker-ph is-failed" data-chat-fetch="' + escapeHtml(sha) + '" title="点击重试加载贴纸">' +
+                iconSvg('star') +
+                '<span>加载失败 · 重试</span>' +
+              '</button>' +
+            '</div>'
+          );
+        }
+        return (
+          '<div class="gm-media-tier1 gm-media-sticker-wrap is-loading" data-attachment-sha="' + escapeHtml(sha) + '" data-tier="1" data-sticker="1">' +
+            '<div class="gm-media-sticker-ph">' +
+              iconSvg(code === 'fetching' ? 'loader' : 'star', code === 'fetching' ? 'gm-spin' : '') +
+              '<span>' + escapeHtml(code === 'fetching' ? attachmentStateLabel(entry, size) : '加载中…') + '</span>' +
+            '</div>' +
+          '</div>'
+        );
+      }
       if (inlineUrl) {
         return (
           '<div class="gm-media-tier1" data-attachment-sha="' + escapeHtml(sha) + '" data-tier="1">' +
-            '<button type="button" class="gm-media-img-btn" data-chat-lightbox="' + escapeHtml(sha) + '"' +
-              ' title="查看大图：' + escapeHtml(name) + '">' +
-              '<img class="gm-chat-preview gm-media-img" src="' + escapeHtml(inlineUrl) +
-                '" alt="' + escapeHtml(name) + '" loading="lazy">' +
-            '</button>' +
+            '<div class="gm-media-t1-frame">' +
+              '<button type="button" class="gm-media-img-btn" data-chat-lightbox="' + escapeHtml(sha) + '"' +
+                ' title="查看大图：' + escapeHtml(name) + '">' +
+                '<img class="gm-chat-preview gm-media-img" src="' + escapeHtml(inlineUrl) +
+                  '" alt="' + escapeHtml(name) + '" loading="lazy">' +
+              '</button>' +
+              collectBtn +
+            '</div>' +
             (saved
               ? '<div class="gm-chat-saved-path">已保存到：<code>' + escapeHtml(saved) + '</code></div>'
               : '') +
@@ -1440,14 +1510,37 @@
         var fsEl = document.fullscreenElement || document.webkitFullscreenElement;
         if (fsEl === player) {
           var exit = document.exitFullscreen || document.webkitExitFullscreen;
-          if (typeof exit === 'function') { exit.call(document); }
+          if (typeof exit === 'function') {
+            try {
+              var exitRes = exit.call(document);
+              if (exitRes && typeof exitRes.catch === 'function') { exitRes.catch(function () {}); }
+            } catch (_e) { /* 忽略退出全屏失败 */ }
+          }
         } else {
-          var req = player.requestFullscreen || player.webkitRequestFullscreen || video.requestFullscreen;
+          var req = player.requestFullscreen || player.webkitRequestFullscreen;
           if (typeof req === 'function') {
-            try { req.call(req === video.requestFullscreen ? video : player); } catch (_e) { /* 忽略不支持全屏 */ }
+            try {
+              var reqRes = req.call(player);
+              if (reqRes && typeof reqRes.catch === 'function') { reqRes.catch(function () {}); }
+            } catch (_e) { /* 忽略不支持全屏 */ }
           }
         }
       }
+
+      function syncFullscreenState() {
+        var fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+        var active = fsEl === player;
+        player.classList.toggle('is-fullscreen', active);
+        var fsBtn = player.querySelector('.gm-vp-fs-btn');
+        if (fsBtn) {
+          var label = active ? '退出全屏' : '全屏';
+          fsBtn.title = label;
+          fsBtn.setAttribute('aria-label', label);
+          fsBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        }
+        revealControls();
+      }
+      player._gmSyncFs = syncFullscreenState;
 
       function seekFromClientX(clientX) {
         if (!seekEl || !isFinite(video.duration) || video.duration <= 0) { return; }
@@ -1499,10 +1592,8 @@
           player.classList.add('is-controls-hidden');
         }
       });
-      player.addEventListener('fullscreenchange', function () {
-        player.classList.toggle('is-fullscreen', document.fullscreenElement === player);
-        revealControls();
-      });
+      player.addEventListener('fullscreenchange', syncFullscreenState);
+      player.addEventListener('webkitfullscreenchange', syncFullscreenState);
 
       player.addEventListener('click', function (ev) {
         var target = ev.target;
@@ -2471,69 +2562,346 @@
     );
   }
 
-  function renderStickerTabContent() {
-    var skeletonCount = 15;
-    var bodyHtml = '';
-    if (stickerPacks.length > 0) {
-      bodyHtml = stickerPacks.map(function (pack) {
-        var items = Array.isArray(pack.items) ? pack.items : [];
-        return (
-          '<section class="gm-ep-section" data-ep-pack="' + escapeHtml(String(pack.id || '')) + '">' +
-            '<div class="gm-ep-section-title">' + escapeHtml(String(pack.name || '表情包')) + '</div>' +
-            '<div class="gm-ep-sticker-grid">' +
-              items.map(function (st) {
-                var safe = sanitizePreviewUrl(st && st.url);
-                if (!safe) { return ''; }
-                return '<button type="button" class="gm-ep-sticker-item"' +
-                  ' data-chat-sticker="' + escapeHtml(String(st.id || '')) + '"' +
-                  ' title="' + escapeHtml(String(st.name || '表情')) + '">' +
-                  '<img src="' + escapeHtml(safe) + '" alt="' + escapeHtml(String(st.name || '')) + '" loading="lazy">' +
-                '</button>';
-              }).join('') +
-            '</div>' +
-          '</section>'
-        );
-      }).join('');
-    } else {
-      var slots = '';
-      for (var i = 0; i < skeletonCount; i += 1) {
-        slots += '<div class="gm-ep-sticker-skeleton" aria-hidden="true"></div>';
-      }
-      bodyHtml =
-        '<div class="gm-ep-stickers-placeholder">' +
-          '<div class="gm-ep-sticker-grid gm-ep-sticker-grid--skeleton" aria-hidden="true">' + slots + '</div>' +
-          '<div class="gm-ep-sticker-notice">' +
-            '<div class="gm-ep-sticker-notice-icon">' + iconSvg('images') + '</div>' +
-            '<div class="gm-ep-sticker-notice-text">表情包组支持导入本地图片/GIF 文件夹，即将接入</div>' +
-          '</div>' +
-        '</div>';
+  function normalizeStickerPack(raw) {
+    var p = raw && typeof raw === 'object' ? raw : {};
+    var packId = String(p.pack_id || p.id || '');
+    var rawItems = Array.isArray(p.items) ? p.items : [];
+    var items = rawItems.map(function (st) {
+      var s = st && typeof st === 'object' ? st : {};
+      var sha = String(s.sha256 || s.id || '');
+      return {
+        sha256: sha,
+        name: String(s.name || '表情'),
+        mime: String(s.mime || ''),
+        size: Number(s.size || 0),
+        url: String(s.url || '')
+      };
+    }).filter(function (item) { return Boolean(item.sha256 && sanitizePreviewUrl(item.url)); });
+    return {
+      pack_id: packId,
+      name: String(p.name || (p.is_default ? '收藏' : '表情包')),
+      is_default: Boolean(p.is_default),
+      cover_sha256: String(p.cover_sha256 || ''),
+      cover_url: String(p.cover_url || ''),
+      count: typeof p.count === 'number' ? p.count : items.length,
+      items: items
+    };
+  }
+
+  function ensureSelectedStickerPack() {
+    if (!stickerPacks.length) {
+      stickerSelectedPackId = '';
+      return null;
     }
-    var railItems = stickerPacks.length > 0
-      ? stickerPacks.map(function (pack, idx) {
-          var iconUrl = sanitizePreviewUrl(pack && pack.cover_url);
-          return '<button type="button" class="gm-ep-pack-btn' + (idx === 0 ? ' is-active' : '') + '"' +
-            ' data-ep-pack-jump="' + escapeHtml(String(pack.id || '')) + '"' +
-            ' title="' + escapeHtml(String(pack.name || '表情包')) + '">' +
-            (iconUrl ? ('<img src="' + escapeHtml(iconUrl) + '" alt="">') : iconSvg('images')) +
-          '</button>';
-        }).join('')
-      : (
-          '<span class="gm-ep-pack-slot" aria-hidden="true"></span>' +
-          '<span class="gm-ep-pack-slot" aria-hidden="true"></span>' +
-          '<span class="gm-ep-pack-slot" aria-hidden="true"></span>' +
-          '<span class="gm-ep-pack-slot" aria-hidden="true"></span>' +
-          '<span class="gm-ep-pack-slot" aria-hidden="true"></span>' +
-          '<span class="gm-ep-pack-slot" aria-hidden="true"></span>'
-        );
+    for (var i = 0; i < stickerPacks.length; i += 1) {
+      if (stickerPacks[i].pack_id === stickerSelectedPackId) {
+        return stickerPacks[i];
+      }
+    }
+    stickerSelectedPackId = stickerPacks[0].pack_id;
+    return stickerPacks[0];
+  }
+
+  function rerenderStickerPopoverIfOpen() {
+    var pop = el('chat-emoji-popover');
+    if (pop && !pop.hidden && emojiPopoverTab === 'stickers') {
+      renderEmojiPopoverContent();
+    }
+  }
+
+  function loadStickerPacks(options) {
+    var opts = options || {};
+    if (!deps) { return Promise.resolve(); }
+    if (stickerPacksLoading && !opts.force) { return Promise.resolve(); }
+    var seq = stickerFetchSeq + 1;
+    stickerFetchSeq = seq;
+    stickerPacksLoading = true;
+    stickerPacksError = '';
+    rerenderStickerPopoverIfOpen();
+    return call('list_sticker_packs', {}).then(function (res) {
+      if (stickerFetchSeq !== seq) { return; }
+      stickerPacksLoading = false;
+      stickerPacksLoaded = true;
+      if (!res || res.success === false) {
+        var code = res && res.code ? String(res.code) : '';
+        stickerPacksUnsupported = code === 'unsupported';
+        stickerPacksError = stickerPacksUnsupported
+          ? '当前版本尚未接入表情包接口'
+          : errorText(res, '加载表情包失败');
+        rerenderStickerPopoverIfOpen();
+        return;
+      }
+      stickerPacksUnsupported = false;
+      var rawPacks = Array.isArray(res.packs) ? res.packs : [];
+      stickerPacks = rawPacks.map(normalizeStickerPack).filter(function (p) { return Boolean(p.pack_id); });
+      if (opts.selectPackId) {
+        stickerSelectedPackId = String(opts.selectPackId);
+      }
+      ensureSelectedStickerPack();
+      rerenderStickerPopoverIfOpen();
+    }).catch(function () {
+      if (stickerFetchSeq !== seq) { return; }
+      stickerPacksLoading = false;
+      stickerPacksLoaded = true;
+      stickerPacksUnsupported = true;
+      stickerPacksError = '当前版本尚未接入表情包接口';
+      rerenderStickerPopoverIfOpen();
+    });
+  }
+
+  function pickStickerFolder() {
+    var openFallback = function () {
+      if (typeof window !== 'undefined' && window.FolderPicker && typeof window.FolderPicker.openDirBrowser === 'function') {
+        return window.FolderPicker.openDirBrowser('').then(function (picked) {
+          return picked ? String(picked) : '';
+        });
+      }
+      return Promise.resolve('');
+    };
+    if (typeof window !== 'undefined' && window.Bridge && typeof window.Bridge.callSystem === 'function') {
+      return window.Bridge.callSystem('system_pick_path', 'directory').then(function (res) {
+        if (res && res.success) {
+          return res.path ? String(res.path) : '';
+        }
+        return openFallback();
+      }).catch(openFallback);
+    }
+    return openFallback();
+  }
+
+  function importStickerFolderInteractive() {
+    if (!deps) { return; }
+    pickStickerFolder().then(function (folderPath) {
+      var clean = String(folderPath || '').trim();
+      if (!clean) { return; }
+      var parts = clean.replace(/[\\/]+$/, '').split(/[\\/]/);
+      var folderName = (parts[parts.length - 1] || '新表情包').slice(0, 40);
+      call('import_sticker_folder', { folder_path: clean, name: folderName }).then(function (res) {
+        if (!res || res.success === false) {
+          showError(errorText(res, '导入表情包文件夹失败'));
+          return;
+        }
+        var imported = res.pack || {};
+        var newPackId = String(imported.pack_id || imported.id || res.pack_id || '');
+        var addedCount = typeof res.added === 'number'
+          ? res.added
+          : (typeof imported.count === 'number' ? imported.count : 0);
+        toast(addedCount > 0 ? ('已导入表情包（' + addedCount + ' 张）') : '已导入表情包文件夹');
+        loadStickerPacks({ force: true, selectPackId: newPackId });
+      }).catch(function (err) {
+        showError('导入表情包文件夹失败：' + String(err && err.message ? err.message : err));
+      });
+    });
+  }
+
+  function sendSticker(sha) {
+    var targetSha = String(sha || '');
+    if (!targetSha || !state.spaceId || !state.activeChannelId || !deps) { return; }
+    var channel = findChannel(state.activeChannelId);
+    if (channel && channel.archived) {
+      showError('该频道已归档，不能发送表情包。');
+      return;
+    }
+    var args = {
+      space_id: state.spaceId,
+      channel_id: state.activeChannelId,
+      sha256: targetSha,
+      client_nonce: randomHex32()
+    };
+    if (state.replyTo) { args.reply_to = state.replyTo; }
+    hideEmojiPopover();
+    call('send_sticker', args).then(function (res) {
+      if (state.spaceId !== args.space_id || state.activeChannelId !== args.channel_id) { return; }
+      if (!res || res.success === false) {
+        showError(errorText(res, '发送表情包失败'));
+        return;
+      }
+      if (args.reply_to && state.replyTo === args.reply_to) {
+        state.replyTo = '';
+        renderReplyBar();
+      }
+      if (res.message && res.message.msg_id) {
+        var exists = state.messages.some(function (msg) { return msg.msg_id === res.message.msg_id; });
+        if (!exists) {
+          state.messages.push(res.message);
+          state.loadedKey = state.spaceId + ':' + state.activeChannelId;
+          renderMessages();
+          scrollToBottom();
+        }
+      }
+      loadMessages({ reset: true });
+    }).catch(function (err) {
+      showError('发送表情包失败：' + String(err && err.message ? err.message : err));
+    });
+  }
+
+  function collectStickerFromChat(sha) {
+    var targetSha = String(sha || '');
+    if (!targetSha || !state.spaceId || !deps) { return; }
+    call('add_sticker_from_chat', {
+      space_id: state.spaceId,
+      sha256: targetSha
+    }).then(function (res) {
+      if (!res || res.success === false) {
+        showError(errorText(res, '收藏表情包失败'));
+        return;
+      }
+      stickerPacksLoaded = false;
+      toast(res.already_exists ? '该表情已在收藏中' : '已收藏到表情包');
+      var pop = el('chat-emoji-popover');
+      if (pop && !pop.hidden && emojiPopoverTab === 'stickers') {
+        loadStickerPacks({ force: true });
+      }
+    }).catch(function (err) {
+      showError('收藏表情包失败：' + String(err && err.message ? err.message : err));
+    });
+  }
+
+  function removeStickerFromPack(packId, sha) {
+    var pid = String(packId || '');
+    var targetSha = String(sha || '');
+    if (!pid || !targetSha || !deps) { return; }
+    call('remove_sticker', { pack_id: pid, sha256: targetSha }).then(function (res) {
+      if (!res || res.success === false) {
+        showError(errorText(res, '移除表情失败'));
+        return;
+      }
+      toast('已从表情包移除');
+      loadStickerPacks({ force: true, selectPackId: pid });
+    }).catch(function (err) {
+      showError('移除表情失败：' + String(err && err.message ? err.message : err));
+    });
+  }
+
+  function deleteStickerPack(packId) {
+    var pid = String(packId || '');
+    if (!pid || !deps) { return; }
+    var pack = null;
+    for (var i = 0; i < stickerPacks.length; i += 1) {
+      if (stickerPacks[i].pack_id === pid) { pack = stickerPacks[i]; break; }
+    }
+    if (!pack || pack.is_default) { return; }
+    var message = '删除表情包组「' + pack.name + '」？不会删除已发送的聊天消息。';
+    var confirmPromise = typeof deps.confirmAction === 'function'
+      ? deps.confirmAction(message, true)
+      : Promise.resolve(true);
+    confirmPromise.then(function (ok) {
+      if (!ok) { return; }
+      call('delete_sticker_pack', { pack_id: pid }).then(function (res) {
+        if (!res || res.success === false) {
+          showError(errorText(res, '删除表情包组失败'));
+          return;
+        }
+        toast('已删除表情包组');
+        stickerSelectedPackId = '';
+        loadStickerPacks({ force: true });
+      }).catch(function (err) {
+        showError('删除表情包组失败：' + String(err && err.message ? err.message : err));
+      });
+    });
+  }
+
+  function renderStickerTabContent() {
+    var selected = ensureSelectedStickerPack();
+    var bodyHtml = '';
+    if (stickerPacksLoading && !stickerPacks.length) {
+      bodyHtml =
+        '<div class="gm-ep-sticker-state">' +
+          iconSvg('loader', 'gm-spin') +
+          '<span>正在加载表情包…</span>' +
+        '</div>';
+    } else if (stickerPacksError && !stickerPacks.length) {
+      bodyHtml =
+        '<div class="gm-ep-sticker-state">' +
+          '<div class="gm-ep-sticker-notice-icon">' + iconSvg('images') + '</div>' +
+          '<div class="gm-ep-sticker-notice-text">' + escapeHtml(stickerPacksError) + '</div>' +
+          (!stickerPacksUnsupported
+            ? '<button type="button" class="btn btn-sm" data-ep-pack-retry="1">重试</button>'
+            : '') +
+        '</div>';
+    } else if (!selected) {
+      bodyHtml =
+        '<div class="gm-ep-sticker-state">' +
+          '<div class="gm-ep-sticker-notice-icon">' + iconSvg('images') + '</div>' +
+          '<div class="gm-ep-sticker-notice-text">还没有表情包，点击右下角 + 导入本地图片/GIF 文件夹</div>' +
+          '<button type="button" class="btn btn-sm btn-primary" data-ep-pack-import="1">' +
+            iconSvg('plus') + '<span>导入文件夹</span>' +
+          '</button>' +
+        '</div>';
+    } else {
+      var items = Array.isArray(selected.items) ? selected.items : [];
+      var headerHtml =
+        '<div class="gm-ep-pack-head">' +
+          '<div class="gm-ep-pack-title-wrap">' +
+            '<span class="gm-ep-pack-title">' + escapeHtml(selected.name) + '</span>' +
+            '<span class="gm-ep-pack-count">' + escapeHtml(String(selected.count || items.length)) + '</span>' +
+          '</div>' +
+          (!selected.is_default
+            ? '<button type="button" class="gm-ep-pack-del-btn" data-ep-pack-delete="' + escapeHtml(selected.pack_id) + '"' +
+                ' title="删除表情包组" aria-label="删除表情包组">' +
+                iconSvg('trash-2') +
+              '</button>'
+            : '') +
+        '</div>';
+      if (!items.length) {
+        bodyHtml = headerHtml +
+          '<div class="gm-ep-sticker-state gm-ep-sticker-state--compact">' +
+            '<div class="gm-ep-sticker-notice-icon">' + iconSvg(selected.is_default ? 'star' : 'images') + '</div>' +
+            '<div class="gm-ep-sticker-notice-text">' +
+              (selected.is_default
+                ? '悬停聊天里的表情贴纸或小图，点星标即可收藏到这里'
+                : '这个表情包组暂时是空的') +
+            '</div>' +
+          '</div>';
+      } else {
+        var gridHtml = items.map(function (st) {
+          var safe = sanitizePreviewUrl(st.url);
+          if (!safe) { return ''; }
+          return (
+            '<div class="gm-ep-sticker-cell">' +
+              '<button type="button" class="gm-ep-sticker-item"' +
+                ' data-chat-sticker="' + escapeHtml(st.sha256) + '"' +
+                ' title="' + escapeHtml(st.name) + '" aria-label="发送表情 ' + escapeHtml(st.name) + '">' +
+                '<img src="' + escapeHtml(safe) + '" alt="' + escapeHtml(st.name) + '" loading="lazy">' +
+              '</button>' +
+              '<button type="button" class="gm-ep-sticker-remove"' +
+                ' data-sticker-remove-pack="' + escapeHtml(selected.pack_id) + '"' +
+                ' data-sticker-remove-sha="' + escapeHtml(st.sha256) + '"' +
+                ' title="从包内移除" aria-label="从包内移除">' +
+                iconSvg('x') +
+              '</button>' +
+            '</div>'
+          );
+        }).join('');
+        bodyHtml = headerHtml + '<div class="gm-ep-sticker-grid">' + gridHtml + '</div>';
+      }
+    }
+
+    var railItems = stickerPacks.map(function (pack) {
+      var active = selected && pack.pack_id === selected.pack_id;
+      var coverUrl = sanitizePreviewUrl(pack.cover_url);
+      if (!coverUrl && pack.items && pack.items.length) {
+        coverUrl = sanitizePreviewUrl(pack.items[0].url);
+      }
+      var thumbInner = coverUrl
+        ? ('<img src="' + escapeHtml(coverUrl) + '" alt="">')
+        : iconSvg(pack.is_default ? 'star' : 'images');
+      return '<button type="button" class="gm-ep-pack-btn' + (active ? ' is-active' : '') + '"' +
+        ' data-ep-pack-select="' + escapeHtml(pack.pack_id) + '"' +
+        ' title="' + escapeHtml(pack.name) + '" aria-label="' + escapeHtml(pack.name) + '">' +
+        thumbInner +
+      '</button>';
+    }).join('');
+
     return (
       '<div class="gm-ep-body gm-ep-body--stickers">' +
         '<div class="gm-ep-scroll obx-scroll gm-ep-stickers-scroll">' + bodyHtml + '</div>' +
         '<div class="gm-ep-pack-rail" aria-label="表情包组">' +
-          '<button type="button" class="gm-ep-pack-manage" disabled' +
-            ' title="管理表情包组（即将接入）" aria-label="管理表情包组（即将接入）">' +
-            iconSvg('settings') +
-          '</button>' +
           '<div class="gm-ep-pack-list">' + railItems + '</div>' +
+          '<button type="button" class="gm-ep-pack-add" data-ep-pack-import="1"' +
+            ' title="导入表情包文件夹" aria-label="导入表情包文件夹">' +
+            iconSvg('plus') +
+          '</button>' +
         '</div>' +
       '</div>'
     );
@@ -2624,11 +2992,11 @@
   }
 
   function setStickerPacks(packs) {
-    stickerPacks = Array.isArray(packs) ? packs.slice() : [];
-    var pop = el('chat-emoji-popover');
-    if (pop && !pop.hidden && emojiPopoverTab === 'stickers') {
-      renderEmojiPopoverContent();
-    }
+    stickerPacks = Array.isArray(packs) ? packs.map(normalizeStickerPack) : [];
+    stickerPacksLoaded = true;
+    stickerPacksError = '';
+    ensureSelectedStickerPack();
+    rerenderStickerPopoverIfOpen();
   }
 
   function insertEmojiAtCursor(emoji) {
@@ -3824,6 +4192,12 @@
           setReplyTo(replyBtn.getAttribute('data-chat-reply') || '');
           return;
         }
+        var collectBtn = target.closest('[data-chat-collect-sticker]');
+        if (collectBtn) {
+          ev.stopPropagation();
+          collectStickerFromChat(collectBtn.getAttribute('data-chat-collect-sticker') || '');
+          return;
+        }
         var lightboxBtn = target.closest('[data-chat-lightbox]');
         if (lightboxBtn) {
           openLightbox(lightboxBtn.getAttribute('data-chat-lightbox') || '');
@@ -3857,7 +4231,43 @@
           if (nextTab === 'emoji' || nextTab === 'stickers') {
             emojiPopoverTab = nextTab;
             renderEmojiPopoverContent();
+            if (nextTab === 'stickers' && !stickerPacksLoaded) {
+              loadStickerPacks({ force: true });
+            }
           }
+          return;
+        }
+        var retryBtn = target.closest('[data-ep-pack-retry]');
+        if (retryBtn) {
+          ev.stopPropagation();
+          loadStickerPacks({ force: true });
+          return;
+        }
+        var importBtn = target.closest('[data-ep-pack-import]');
+        if (importBtn) {
+          ev.stopPropagation();
+          importStickerFolderInteractive();
+          return;
+        }
+        var deletePackBtn = target.closest('[data-ep-pack-delete]');
+        if (deletePackBtn) {
+          ev.stopPropagation();
+          deleteStickerPack(deletePackBtn.getAttribute('data-ep-pack-delete') || '');
+          return;
+        }
+        var removeStickerBtn = target.closest('[data-sticker-remove-sha]');
+        if (removeStickerBtn) {
+          ev.stopPropagation();
+          removeStickerFromPack(
+            removeStickerBtn.getAttribute('data-sticker-remove-pack') || '',
+            removeStickerBtn.getAttribute('data-sticker-remove-sha') || ''
+          );
+          return;
+        }
+        var sendStickerBtn = target.closest('[data-chat-sticker]');
+        if (sendStickerBtn) {
+          ev.stopPropagation();
+          sendSticker(sendStickerBtn.getAttribute('data-chat-sticker') || '');
           return;
         }
         var catBtn = target.closest('[data-ep-cat]');
@@ -3876,18 +4286,14 @@
           }
           return;
         }
-        var packBtn = target.closest('[data-ep-pack-jump]');
+        var packBtn = target.closest('[data-ep-pack-select]');
         if (packBtn) {
           ev.stopPropagation();
-          var pid = packBtn.getAttribute('data-ep-pack-jump') || '';
-          var pScroll = emojiPop.querySelector('.gm-ep-stickers-scroll');
-          var pSec = pScroll && pScroll.querySelector('[data-ep-pack="' + pid.replace(/"/g, '\\"') + '"]');
-          if (pScroll && pSec) {
-            pScroll.scrollTop = Math.max(0, pSec.offsetTop - 4);
+          var pid = packBtn.getAttribute('data-ep-pack-select') || '';
+          if (pid && pid !== stickerSelectedPackId) {
+            stickerSelectedPackId = pid;
+            renderEmojiPopoverContent();
           }
-          Array.prototype.forEach.call(emojiPop.querySelectorAll('[data-ep-pack-jump]'), function (btn) {
-            btn.classList.toggle('is-active', btn.getAttribute('data-ep-pack-jump') === pid);
-          });
           return;
         }
         var insertBtn = target.closest('[data-chat-insert-emoji]');
@@ -3923,6 +4329,16 @@
         );
         if (!insideMenu) { closeAttachMenu(); }
       }
+    });
+    document.addEventListener('fullscreenchange', function () {
+      Array.prototype.forEach.call(document.querySelectorAll('.gm-vplayer'), function (player) {
+        if (typeof player._gmSyncFs === 'function') { player._gmSyncFs(); }
+      });
+    });
+    document.addEventListener('webkitfullscreenchange', function () {
+      Array.prototype.forEach.call(document.querySelectorAll('.gm-vplayer'), function (player) {
+        if (typeof player._gmSyncFs === 'function') { player._gmSyncFs(); }
+      });
     });
     document.addEventListener('keydown', function (ev) {
       if (ev.key === 'Escape') {

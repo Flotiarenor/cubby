@@ -249,6 +249,15 @@ STUB_JS = r"""
   window.__TEST = T;
   window.Bridge = {
     originalUrl: _origUrl,
+    callSystem: function (method) {
+      var args = Array.prototype.slice.call(arguments, 1);
+      window.__CALLS.push({ method: 'system:' + method, args: args });
+      if (method === 'system_pick_path') {
+        var picked = window.__TEST.pickedFolder || '';
+        return Promise.resolve({ success: true, path: picked, error: '' });
+      }
+      return Promise.resolve({ success: false, error: 'unsupported' });
+    },
     call: function (method, args) {
       args = args || {};
       window.__CALLS.push({ method: method, args: JSON.parse(JSON.stringify(args)) });
@@ -430,6 +439,87 @@ STUB_JS = r"""
             sha256: 'f'.repeat(64)
           }
         });
+      }
+      if (method === 'list_sticker_packs') {
+        var packs = (T.stickerPacks || []).map(function (p) {
+          return JSON.parse(JSON.stringify(p));
+        });
+        return Promise.resolve({ success: true, packs: packs });
+      }
+      if (method === 'import_sticker_folder') {
+        var newPack = {
+          pack_id: 'pack_imported_1',
+          name: args.name || '导入包',
+          is_default: false,
+          cover_sha256: 'e'.repeat(64),
+          cover_url: T.stickerSampleUrl || '',
+          count: 1,
+          items: [{
+            sha256: 'e'.repeat(64),
+            name: 'imported.png',
+            mime: 'image/png',
+            size: 128,
+            url: T.stickerSampleUrl || ''
+          }]
+        };
+        T.stickerPacks = (T.stickerPacks || []).concat([newPack]);
+        return Promise.resolve({ success: true, pack: newPack, added: 1, skipped: 0 });
+      }
+      if (method === 'add_sticker_from_chat') {
+        return Promise.resolve({ success: true, pack_id: 'favorites', added: true, already_exists: false });
+      }
+      if (method === 'remove_sticker') {
+        (T.stickerPacks || []).forEach(function (p) {
+          if (p.pack_id === args.pack_id) {
+            p.items = (p.items || []).filter(function (i) { return i.sha256 !== args.sha256; });
+            p.count = p.items.length;
+          }
+        });
+        return Promise.resolve({ success: true });
+      }
+      if (method === 'delete_sticker_pack') {
+        T.stickerPacks = (T.stickerPacks || []).filter(function (p) { return p.pack_id !== args.pack_id; });
+        return Promise.resolve({ success: true });
+      }
+      if (method === 'send_sticker') {
+        T.sentStickers = T.sentStickers || [];
+        var smsg = {
+          schema: 'cubby.chat-message/1',
+          space_id: args.space_id,
+          channel_id: args.channel_id,
+          msg_id: 'm_sticker_' + String(T.sentStickers.length + 1),
+          kind: 'text',
+          author_account: 'acct_owner',
+          author_device: 'dkey_owner',
+          stream_id: 'd'.repeat(32),
+          seq: 50 + T.sentStickers.length,
+          prev_msg_id: '',
+          client_nonce: args.client_nonce,
+          created_at: 1767225800,
+          reply_to: args.reply_to || '',
+          body: '',
+          attachments: [{
+            kind: 'image',
+            name: '__sticker__sent.png',
+            mime: 'image/png',
+            size: 128,
+            sha256: args.sha256
+          }],
+          local: {
+            arrival_seq: 200 + T.sentStickers.length,
+            attachment_states: {}
+          }
+        };
+        smsg.local.attachment_states[args.sha256] = {
+          state: 'cached',
+          bytes_done: 128,
+          total_bytes: 128,
+          url: T.stickerSampleUrl || ''
+        };
+        T.sentStickers.push(smsg);
+        var smk = String(args.space_id || '') + ':' + String(args.channel_id || '');
+        T.messagesByKey[smk] = (T.messagesByKey[smk] || []).concat([smsg]);
+        return Promise.resolve({ success: true, message: smsg, delivered_peers: ['dkey_bob'], failed_peers: [] });
       }
       if (method === 'wait_changed') {
         return new Promise(function () {});
@@ -1102,21 +1192,27 @@ class GroupMeshChatE2ETest(unittest.TestCase):
         self.assertEqual(ep_info['cats'], 7, '应包含 7 大表情分类')
         self.assertGreaterEqual(ep_info['emojiCount'], 200, f'常用 Emoji 应 >= 200 个：{ep_info}')
 
-        # 切换到「表情包」Tab 验证 Telegram 风格骨架与底部表情包组横轨
+        # 切换到「表情包」Tab 验证真实表情包组轨与最右侧 + 导入按钮
         self.driver.execute_script(
             "document.querySelector('#chat-emoji-popover [data-ep-tab=\"stickers\"]').click();"
         )
+        self.assertTrue(wait_until(lambda: len(self._calls('list_sticker_packs')) >= 1),
+                        '切入表情包 Tab 未自动调用 list_sticker_packs')
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var p = document.getElementById('chat-emoji-popover');"
+            "return Boolean(p && p.querySelector('.gm-ep-pack-rail .gm-ep-pack-add'));"
+        )), '表情包 Tab 未渲染底部表情包组轨与最右侧 + 导入按钮')
         sticker_info = self.driver.execute_script(
             "var p = document.getElementById('chat-emoji-popover');"
             "return {"
             "  text: p.textContent,"
             "  hasRail: Boolean(p.querySelector('.gm-ep-pack-rail')),"
-            "  slots: p.querySelectorAll('.gm-ep-pack-slot').length"
+            "  hasAddBtn: Boolean(p.querySelector('.gm-ep-pack-add[data-ep-pack-import]'))"
             "};"
         )
-        self.assertIn('表情包组支持导入本地图片/GIF 文件夹，即将接入', sticker_info['text'])
+        self.assertIn('导入', sticker_info['text'])
         self.assertTrue(sticker_info['hasRail'])
-        self.assertGreater(sticker_info['slots'], 0)
+        self.assertTrue(sticker_info['hasAddBtn'])
 
         # 切回 Emoji Tab，点选底部「符号与物品」分类并点击表情插入
         self.driver.execute_script(
@@ -1438,6 +1534,44 @@ class GroupMeshChatE2ETest(unittest.TestCase):
         self.assertEqual(rate_check['rate'], 1.5)
         self.assertEqual(rate_check['label'], '1.5x')
 
+        # 自绘视频播放器全屏：必须对 .gm-vplayer 容器调用 requestFullscreen，不得对 <video> 调用
+        fs_check = self.driver.execute_script(
+            "var wrap = document.querySelector('[data-attachment-sha=\"" + sha_t2_vid + "\"] .gm-vplayer');"
+            "var v = wrap.querySelector('video');"
+            "var calls = { container: 0, video: 0 };"
+            "wrap.requestFullscreen = function () { calls.container += 1; return Promise.resolve(); };"
+            "v.requestFullscreen = function () { calls.video += 1; return Promise.resolve(); };"
+            "wrap.querySelector('.gm-vp-fs-btn').click();"
+            "var origFsGetter = Object.getOwnPropertyDescriptor(Document.prototype, 'fullscreenElement');"
+            "Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: function () { return wrap; } });"
+            "document.dispatchEvent(new Event('fullscreenchange'));"
+            "var entered = {"
+            "  isFs: wrap.classList.contains('is-fullscreen'),"
+            "  label: wrap.querySelector('.gm-vp-fs-btn').getAttribute('aria-label'),"
+            "  exitVisible: getComputedStyle(wrap.querySelector('.gm-vp-ic-fs-exit')).display !== 'none',"
+            "  enterHidden: getComputedStyle(wrap.querySelector('.gm-vp-ic-fs-enter')).display === 'none',"
+            "  hasExitSvg: Boolean(wrap.querySelector('.gm-vp-ic-fs-exit svg'))"
+            "};"
+            "Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: function () { return null; } });"
+            "document.dispatchEvent(new Event('fullscreenchange'));"
+            "var exited = {"
+            "  isFs: wrap.classList.contains('is-fullscreen'),"
+            "  label: wrap.querySelector('.gm-vp-fs-btn').getAttribute('aria-label')"
+            "};"
+            "if (origFsGetter) { Object.defineProperty(document, 'fullscreenElement', origFsGetter); }"
+            "else { delete document.fullscreenElement; }"
+            "return { calls: calls, entered: entered, exited: exited };"
+        )
+        self.assertEqual(fs_check['calls']['container'], 1, '全屏按钮必须对 .gm-vplayer 容器调用 requestFullscreen')
+        self.assertEqual(fs_check['calls']['video'], 0, '全屏按钮不得回退调用 video.requestFullscreen()')
+        self.assertTrue(fs_check['entered']['isFs'])
+        self.assertEqual(fs_check['entered']['label'], '退出全屏')
+        self.assertTrue(fs_check['entered']['exitVisible'])
+        self.assertTrue(fs_check['entered']['enterHidden'])
+        self.assertTrue(fs_check['entered']['hasExitSvg'])
+        self.assertFalse(fs_check['exited']['isFs'])
+        self.assertEqual(fs_check['exited']['label'], '全屏')
+
         # Tier 3 压缩包下载按钮 -> 完成后显示保存到本地
         self.driver.execute_script(
             "document.querySelector('[data-attachment-sha=\"" + sha_t3_zip + "\"] [data-chat-fetch]').click();"
@@ -1446,6 +1580,152 @@ class GroupMeshChatE2ETest(unittest.TestCase):
             "var z = document.querySelector('[data-attachment-sha=\"" + sha_t3_zip + "\"]');"
             "return Boolean(z && z.querySelector('[data-chat-save]') && z.textContent.indexOf('保存到本地') >= 0);"
         )), '压缩包下载完成后未显示「保存到本地」')
+
+    def test_sticker_packs_send_import_remove_delete_and_chat_collect(self) -> None:
+        sid = 'a' * 32
+        tiny_png = (
+            'data:image/png;base64,'
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+        )
+        sha_fav = '1' * 64
+        sha_custom = '2' * 64
+        sha_chat_sticker = '3' * 64
+        sha_chat_img = '4' * 64
+
+        data = self._base_data(sid)
+        data['stickerSampleUrl'] = tiny_png
+        data['pickedFolder'] = 'C:/Stickers/MyPack'
+        data['stickerPacks'] = [
+            {
+                'pack_id': 'favorites',
+                'name': '收藏',
+                'is_default': True,
+                'cover_sha256': '',
+                'cover_url': '',
+                'count': 1,
+                'items': [
+                    {'sha256': sha_fav, 'name': 'fav1.png', 'mime': 'image/png', 'size': 128, 'url': tiny_png}
+                ],
+            },
+            {
+                'pack_id': 'pack_cat',
+                'name': '猫猫包',
+                'is_default': False,
+                'cover_sha256': sha_custom,
+                'cover_url': tiny_png,
+                'count': 1,
+                'items': [
+                    {'sha256': sha_custom, 'name': 'cat.png', 'mime': 'image/png', 'size': 128, 'url': tiny_png}
+                ],
+            },
+        ]
+        data['fetchBySha'] = {
+            sha_chat_sticker: {'success': True, 'state': 'cached', 'bytes_done': 128, 'total_bytes': 128, 'url': tiny_png},
+            sha_chat_img: {'success': True, 'state': 'cached', 'bytes_done': 128, 'total_bytes': 128, 'url': tiny_png},
+        }
+        data['messagesByKey'][f'{sid}:general'] = [
+            make_message(
+                'm_st_1',
+                'general',
+                '',
+                attachments=[
+                    {'kind': 'image', 'name': '__sticker__cat.png', 'mime': 'image/png', 'size': 128, 'sha256': sha_chat_sticker},
+                    {'kind': 'image', 'name': 'photo.png', 'mime': 'image/png', 'size': 128, 'sha256': sha_chat_img},
+                ],
+                arrival_seq=10,
+            )
+        ]
+        self._open_with_stub(data)
+        self._dispatch_view('chat:general')
+
+        # 聊天消息透明贴纸 148x148 无边框渲染 + 普通小图悬浮收藏按钮
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "return Boolean(document.querySelector('[data-sticker=\"1\"] img.gm-media-sticker')"
+            "  && document.querySelector('[data-attachment-sha=\"" + sha_chat_img + "\"] [data-chat-collect-sticker]'));"
+        )), '贴纸与普通小图未正确渲染及附带收藏按钮')
+        sticker_style = self.driver.execute_script(
+            "var img = document.querySelector('[data-sticker=\"1\"] img.gm-media-sticker');"
+            "var cs = getComputedStyle(img);"
+            "return { w: cs.width, h: cs.height, bw: cs.borderTopWidth, bg: cs.backgroundColor };"
+        )
+        self.assertEqual(sticker_style['w'], '148px')
+        self.assertEqual(sticker_style['h'], '148px')
+        self.assertEqual(sticker_style['bw'], '0px')
+
+        # 一键收藏贴纸 & 普通小图
+        self.driver.execute_script(
+            "document.querySelector('[data-attachment-sha=\"" + sha_chat_sticker + "\"] [data-chat-collect-sticker]').click();"
+            "document.querySelector('[data-attachment-sha=\"" + sha_chat_img + "\"] [data-chat-collect-sticker]').click();"
+        )
+        self.assertTrue(wait_until(lambda: len(self._calls('add_sticker_from_chat')) == 2))
+        collected = [c['args'].get('sha256') for c in self._calls('add_sticker_from_chat')]
+        self.assertEqual(collected, [sha_chat_sticker, sha_chat_img])
+
+        # 打开表情包 Tab，发送贴纸（并关闭面板）
+        self.driver.execute_script(
+            "document.getElementById('btn-chat-emoji').click();"
+            "document.querySelector('#chat-emoji-popover [data-ep-tab=\"stickers\"]').click();"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "return Boolean(document.querySelector('#chat-emoji-popover [data-chat-sticker=\"" + sha_fav + "\"]'));"
+        )), '默认收藏包未渲染表情网格')
+        self.assertIsNone(
+            self.driver.execute_script("return document.querySelector('#chat-emoji-popover [data-ep-pack-delete]');"),
+            '默认收藏包不得显示删除包按钮',
+        )
+        self.driver.execute_script(
+            "document.querySelector('#chat-emoji-popover [data-chat-sticker=\"" + sha_fav + "\"]').click();"
+        )
+        self.assertTrue(wait_until(lambda: len(self._calls('send_sticker')) == 1))
+        send_args = self._calls('send_sticker')[0]['args']
+        self.assertEqual(send_args['space_id'], sid)
+        self.assertEqual(send_args['channel_id'], 'general')
+        self.assertEqual(send_args['sha256'], sha_fav)
+        self.assertRegex(str(send_args.get('client_nonce') or ''), r'^[0-9a-f]{32}$')
+        self.assertTrue(self.driver.execute_script("return document.getElementById('chat-emoji-popover').hidden;"))
+
+        # 重开切到非默认猫猫包 -> 显示包名和删除按钮 -> 移除单张 -> 导入新包 -> 删除猫猫包
+        self.driver.execute_script(
+            "document.getElementById('btn-chat-emoji').click();"
+            "document.querySelector('#chat-emoji-popover [data-ep-tab=\"stickers\"]').click();"
+            "document.querySelector('#chat-emoji-popover [data-ep-pack-select=\"pack_cat\"]').click();"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var p = document.getElementById('chat-emoji-popover');"
+            "return Boolean(p && p.textContent.indexOf('猫猫包') >= 0 && p.querySelector('[data-ep-pack-delete=\"pack_cat\"]'));"
+        )), '切换非默认包后未显示包名与删除按钮')
+        self.driver.execute_script(
+            "document.querySelector('#chat-emoji-popover [data-sticker-remove-sha=\"" + sha_custom + "\"]').click();"
+        )
+        self.assertTrue(wait_until(lambda: len(self._calls('remove_sticker')) == 1))
+        self.assertEqual(self._calls('remove_sticker')[0]['args'], {'pack_id': 'pack_cat', 'sha256': sha_custom})
+
+        # 最右侧 + 导入本地文件夹
+        self.driver.execute_script(
+            "document.querySelector('#chat-emoji-popover .gm-ep-pack-add[data-ep-pack-import]').click();"
+        )
+        self.assertTrue(wait_until(lambda: len(self._calls('import_sticker_folder')) == 1))
+        self.assertEqual(
+            self._calls('import_sticker_folder')[0]['args'],
+            {'folder_path': 'C:/Stickers/MyPack', 'name': 'MyPack'},
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var p = document.getElementById('chat-emoji-popover');"
+            "return Boolean(p && p.textContent.indexOf('MyPack') >= 0);"
+        )), '导入完成后未自动切换到新表情包')
+
+        # 删除猫猫包
+        self.driver.execute_script(
+            "document.querySelector('#chat-emoji-popover [data-ep-pack-select=\"pack_cat\"]').click();"
+            "document.querySelector('#chat-emoji-popover [data-ep-pack-delete=\"pack_cat\"]').click();"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var ok = document.querySelector('.modal.active [data-act=\"ok\"]');"
+            "if (ok) { ok.click(); return true; }"
+            "return false;"
+        )), '删除表情包组未弹出确认框')
+        self.assertTrue(wait_until(lambda: len(self._calls('delete_sticker_pack')) == 1))
+        self.assertEqual(self._calls('delete_sticker_pack')[0]['args'], {'pack_id': 'pack_cat'})
 
 
 if __name__ == '__main__':   # pragma: no cover

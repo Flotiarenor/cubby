@@ -2230,27 +2230,93 @@ html[data-shell-glass="on"] #app .gm-lan-room {
   justify-content: center;
 }
 
+#app .gm-ep-pack-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 4px 6px;
+}
+
+#app .gm-ep-pack-title-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+#app .gm-ep-pack-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#app .gm-ep-pack-count {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+#app .gm-ep-pack-del-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+#app .gm-ep-pack-del-btn:hover {
+  background: var(--gm-danger-soft);
+  color: var(--danger);
+}
+
+#app .gm-ep-pack-del-btn .obx-icon {
+  width: 14px;
+  height: 14px;
+}
+
+#app .gm-ep-sticker-state {
+  min-height: 100%;
+  padding: 18px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+}
+
+#app .gm-ep-sticker-state--compact {
+  min-height: 196px;
+}
+
 #app .gm-ep-sticker-grid {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 8px;
+  gap: 6px;
   width: 100%;
 }
 
-#app .gm-ep-sticker-grid--skeleton {
-  opacity: 0.42;
-  pointer-events: none;
-}
-
-#app .gm-ep-sticker-skeleton {
+#app .gm-ep-sticker-cell {
+  position: relative;
   aspect-ratio: 1 / 1;
-  border-radius: 10px;
-  border: 1px dashed var(--border);
-  background: color-mix(in srgb, var(--bg-hover) 65%, transparent);
 }
 
 #app .gm-ep-sticker-item {
-  aspect-ratio: 1 / 1;
+  width: 100%;
+  height: 100%;
   padding: 4px;
   border: 0;
   border-radius: 10px;
@@ -2271,6 +2337,41 @@ html[data-shell-glass="on"] #app .gm-lan-room {
   width: 100%;
   height: 100%;
   object-fit: contain;
+}
+
+#app .gm-ep-sticker-remove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(15, 23, 42, 0.72);
+  color: #ffffff;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--transition-fast), background var(--transition-fast);
+}
+
+#app .gm-ep-sticker-cell:hover .gm-ep-sticker-remove,
+#app .gm-ep-sticker-cell:focus-within .gm-ep-sticker-remove {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+#app .gm-ep-sticker-remove:hover {
+  background: var(--danger);
+}
+
+#app .gm-ep-sticker-remove .obx-icon {
+  width: 11px;
+  height: 11px;
 }
 
 #app .gm-ep-sticker-notice {
@@ -2326,25 +2427,31 @@ html[data-shell-glass="on"] #app .gm-lan-room {
   background: color-mix(in srgb, var(--bg-surface) 92%, var(--bg-app));
 }
 
-#app .gm-ep-pack-manage {
+#app .gm-ep-pack-add {
   flex-shrink: 0;
   width: 30px;
   height: 30px;
   padding: 0;
-  border: 0;
+  border: 1px dashed var(--border);
   border-radius: 8px;
   background: transparent;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  cursor: default;
-  opacity: 0.65;
+  cursor: pointer;
+  transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
 }
 
-#app .gm-ep-pack-manage .obx-icon {
-  width: 17px;
-  height: 17px;
+#app .gm-ep-pack-add:hover {
+  background: var(--gm-accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+#app .gm-ep-pack-add .obx-icon {
+  width: 16px;
+  height: 16px;
 }
 
 #app .gm-ep-pack-list {
@@ -2520,6 +2627,104 @@ html[data-shell-glass="on"] #app .gm-lan-room {
   align-items: flex-start;
   gap: 5px;
   max-width: 360px;
+}
+
+#app .gm-media-t1-frame {
+  position: relative;
+  display: inline-flex;
+  max-width: 100%;
+}
+
+#app .gm-media-sticker-wrap {
+  position: relative;
+  width: 148px;
+  height: 148px;
+  max-width: 148px;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+
+#app .gm-media-sticker {
+  width: 148px;
+  height: 148px;
+  object-fit: contain;
+  display: block;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+#app .gm-media-sticker-ph {
+  width: 148px;
+  height: 148px;
+  border-radius: 12px;
+  border: 1px dashed var(--border);
+  background: color-mix(in srgb, var(--bg-surface) 45%, transparent);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-family: inherit;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+#app .gm-media-sticker-ph.is-failed {
+  border-color: color-mix(in srgb, var(--danger) 48%, var(--border));
+  color: var(--danger);
+  cursor: pointer;
+}
+
+#app .gm-media-sticker-ph .obx-icon {
+  width: 22px;
+  height: 22px;
+}
+
+#app .gm-media-collect-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 4;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 50%;
+  background: rgba(10, 14, 22, 0.68);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: #fde68a;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--transition-fast), background var(--transition-fast), transform var(--transition-fast);
+}
+
+#app .gm-media-sticker-wrap:hover .gm-media-collect-btn,
+#app .gm-media-sticker-wrap:focus-within .gm-media-collect-btn,
+#app .gm-media-t1-frame:hover .gm-media-collect-btn,
+#app .gm-media-t1-frame:focus-within .gm-media-collect-btn {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+#app .gm-media-collect-btn:hover {
+  background: color-mix(in srgb, var(--accent) 85%, rgba(10, 14, 22, 0.8));
+  color: #ffffff;
+  transform: scale(1.08);
+}
+
+#app .gm-media-collect-btn .obx-icon {
+  width: 14px;
+  height: 14px;
 }
 
 #app .gm-media-img-btn {
@@ -2777,11 +2982,15 @@ html[data-shell-glass="on"] #app .gm-lan-room {
   box-shadow: var(--obx-shadow-1, 0 4px 18px rgba(0, 0, 0, 0.24));
 }
 
+#app .gm-vplayer:fullscreen,
+#app .gm-vplayer:-webkit-full-screen,
 #app .gm-vplayer.is-fullscreen {
   border-radius: 0;
   border: 0;
-  width: 100vw;
-  height: 100vh;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2800,10 +3009,20 @@ html[data-shell-glass="on"] #app .gm-lan-room {
   cursor: pointer;
 }
 
+#app .gm-vplayer:fullscreen .gm-chat-video,
+#app .gm-vplayer:-webkit-full-screen .gm-chat-video,
 #app .gm-vplayer.is-fullscreen .gm-chat-video {
-  max-height: 100vh;
+  width: 100%;
   height: 100%;
+  max-width: 100%;
+  max-height: 100%;
   object-fit: contain;
+}
+
+#app .gm-vplayer:fullscreen .gm-vp-controls,
+#app .gm-vplayer:-webkit-full-screen .gm-vp-controls,
+#app .gm-vplayer.is-fullscreen .gm-vp-controls {
+  padding: 8px 20px 12px;
 }
 
 #app .gm-vp-top-actions {
@@ -3030,8 +3249,17 @@ html[data-shell-glass="on"] #app .gm-lan-room {
 #app .gm-vp-ic-pause,
 #app .gm-vp-ic-replay,
 #app .gm-vp-ic-vol-low,
-#app .gm-vp-ic-vol-mute {
+#app .gm-vp-ic-vol-mute,
+#app .gm-vp-ic-fs-exit {
   display: none;
+}
+
+#app .gm-vplayer.is-fullscreen .gm-vp-ic-fs-enter {
+  display: none;
+}
+
+#app .gm-vplayer.is-fullscreen .gm-vp-ic-fs-exit {
+  display: inline-flex;
 }
 
 #app .gm-vplayer.is-playing .gm-vp-ic-play,

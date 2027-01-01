@@ -21,6 +21,7 @@ _space_api = load_sibling(__file__, 'space_api', 'group_mesh')
 _tun_api = load_sibling(__file__, 'tun_api', 'group_mesh')
 _files_api = load_sibling(__file__, 'files_api', 'group_mesh')
 _chat_api = load_sibling(__file__, 'chat_api', 'group_mesh')
+_stickers_api = load_sibling(__file__, 'stickers_api', 'group_mesh')
 
 
 class GroupMeshPlugin(PluginBase):
@@ -44,6 +45,12 @@ class GroupMeshPlugin(PluginBase):
         self.tun = _tun_api.TunApi(self.coord, rules)
         self.files = _files_api.FilesApi(self.coord, rules, lambda: engine_for(self))
         self.chat = _chat_api.ChatApi(self.coord, rules)
+        self.stickers = _stickers_api.StickersApi(
+            self.coord,
+            rules,
+            chat_api=self.chat,
+            is_protected=self.is_protected_path,
+        )
 
     def register_api(self) -> Dict[str, Callable]:
         return {
@@ -122,6 +129,12 @@ class GroupMeshPlugin(PluginBase):
             'get_chat_attachment_status': self.chat.get_chat_attachment_status,
             'get_chat_attachment_thumb': self.chat.get_chat_attachment_thumb,
             'save_chat_attachment': self.chat.save_chat_attachment,
+            'list_sticker_packs': self.stickers.list_sticker_packs,
+            'import_sticker_folder': self.stickers.import_sticker_folder,
+            'add_sticker_from_chat': self.stickers.add_sticker_from_chat,
+            'remove_sticker': self.stickers.remove_sticker,
+            'delete_sticker_pack': self.stickers.delete_sticker_pack,
+            'send_sticker': self.stickers.send_sticker,
             'list_lan_interfaces': self.tun.list_lan_interfaces,
             'set_local_lan_discovery': self.tun.set_local_lan_discovery,
             'publish_manual_lan_room': self.tun.publish_manual_lan_room,

@@ -59,7 +59,7 @@ if str(PROJECT_ROOT) not in sys.path:
 MODULES: tuple[tuple[str, int], ...] = (
     ('tests.test_shell_browser_e2e', 7),
     ('tests.test_splitter_browser_e2e', 7),
-    ('tests.test_group_mesh_chat_e2e', 9),
+    ('tests.test_group_mesh_chat_e2e', 10),
 )
 
 #: Linux runner 上的浏览器名字（harness 只认 `chrome`，见模块文档）。

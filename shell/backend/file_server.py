@@ -1196,6 +1196,24 @@ def create_app(config: dict, plugin_manager: PluginManager) -> Flask:
             resp.headers['Content-Disposition'] = disposition
         return resp
 
+    @app.route('/api/group-mesh/sticker-blob/<sha256>')
+    def serve_group_mesh_sticker_blob(sha256: str):
+        instance = plugin_manager.get_plugin_instance('group-mesh')
+        stickers_api = getattr(instance, 'stickers', None) if instance is not None else None
+        store = getattr(stickers_api, 'store', None) if stickers_api is not None else None
+        if store is None:
+            abort(404)
+        try:
+            blob_path, mime = store.resolve_blob_for_http(sha256)
+        except Exception:
+            abort(404)
+        if blob_path is None or not blob_path.is_file():
+            abort(404)
+        resp = send_file(blob_path, mimetype=mime, conditional=True)
+        resp.headers['X-Content-Type-Options'] = 'nosniff'
+        resp.headers['Cache-Control'] = 'private, max-age=86400'
+        return resp
+
     @app.route('/file')
     def serve_file_query():
         # 新路径：/file?path=<urlencoded>&plugin=<name>

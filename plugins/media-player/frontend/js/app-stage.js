@@ -403,6 +403,7 @@ Object.assign(MediaPlayerApp.prototype, {
                     if (this.lyrics.isVisible()) this.lyrics.hide();
                     document.getElementById('queue-popup').classList.add('hidden');
                     document.getElementById('eq-panel').classList.add('hidden');
+                    if (typeof this._closeSpeedMenus === 'function') this._closeSpeedMenus();
                     document.querySelectorAll('.mp-modal.active').forEach(m => m.classList.remove('active'));
                     this._closePlaylistMenu();
                     break;
