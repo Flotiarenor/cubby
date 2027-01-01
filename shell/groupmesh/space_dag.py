@@ -40,6 +40,9 @@ VALID_ADMIN_PERMS = frozenset({
     'issue_auto_invite',
 })
 
+_WRITE_LOCKS_GUARD = threading.Lock()
+_WRITE_LOCKS: Dict[str, threading.Lock] = {}
+
 
 def now_ts() -> int:
     return int(time.time())
@@ -57,19 +60,52 @@ def device_id_of(device_key_b64: str) -> str:
     return f'dev_{raw_key_fp_hex(device_key_b64)[:16]}'
 
 
+def _write_lock_for(path: Path) -> threading.Lock:
+    key = os.path.normcase(os.path.abspath(str(path)))
+    with _WRITE_LOCKS_GUARD:
+        lock = _WRITE_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _WRITE_LOCKS[key] = lock
+        return lock
+
+
 def atomic_write_json(path: Path, payload: Any) -> None:
     """Atomically write UTF-8 JSON with fsync before rename; raises `storage_error` on failure."""
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        encoded = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
-        tmp = path.with_name(f'.{path.name}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp')
-        with open(tmp, 'wb') as handle:
-            handle.write(encoded)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, path)
-    except OSError as exc:
-        raise MeshError('storage_error', f'写入存储失败 ({path.name}): {exc}') from exc
+    tmp: Optional[Path] = None
+    with _write_lock_for(path):
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            encoded = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+            tmp = path.with_name(f'.{path.name}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp')
+            with open(tmp, 'wb') as handle:
+                handle.write(encoded)
+                handle.flush()
+                os.fsync(handle.fileno())
+            last_replace_error: Optional[OSError] = None
+            for attempt in range(9):
+                try:
+                    os.replace(tmp, path)
+                    last_replace_error = None
+                    break
+                except OSError as exc:
+                    if os.name != 'nt' or not (
+                        isinstance(exc, PermissionError)
+                        or getattr(exc, 'winerror', None) in (5, 32)
+                    ):
+                        raise
+                    last_replace_error = exc
+                    if attempt < 8:
+                        time.sleep(0.005 * (attempt + 1))
+            if last_replace_error is not None:
+                raise last_replace_error
+        except OSError as exc:
+            if tmp is not None:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise MeshError('storage_error', f'写入存储失败 ({path.name}): {exc}') from exc
 
 
 def read_json_or(path: Path, default: Any) -> Any:
@@ -1496,6 +1532,7 @@ class SpaceStore:
             draft_for_id['writer_device'] = ident['device_key']
 
             ledger: Optional[Dict[str, Any]] = None
+            target_roster_id: Optional[str] = None
             if auto_token_id:
                 ledger = self.reconcile_auto_invite_wal(space_id)
                 rec = ledger['tokens'].get(auto_token_id)
@@ -1546,7 +1583,7 @@ class SpaceStore:
                     new_roster_heads=[new_id],
                 )
             except Exception:
-                if auto_token_id and ledger is not None:
+                if auto_token_id and ledger is not None and target_roster_id is not None:
                     rec = ledger['tokens'].get(auto_token_id)
                     if isinstance(rec, dict):
                         rec['intents'] = [

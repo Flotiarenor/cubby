@@ -149,10 +149,10 @@ class NetworkLocationTest(unittest.TestCase):
             self.assertFalse(result['success'])
             self.assertIn('绝对路径', result['error'])
 
-        # 程序数据与身份目录之内一律拒绝（与 add_share 同一套边界）
+        # 程序数据与身份目录重叠（含子目录与祖先目录）一律拒绝（与 add_share 同一套边界）
         result = raw(Path(self.consumer.data_root) / 'group-mesh' / 'x')
         self.assertFalse(result['success'])
-        self.assertIn('不得位于', result['error'])
+        self.assertIn('不得与程序受保护数据目录重叠', result['error'])
 
 
 

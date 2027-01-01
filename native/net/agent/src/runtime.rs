@@ -181,7 +181,12 @@ impl AgentHandle {
                         .await
                         .mark_rotation_needed(&dev_key, &wg_pub);
                     let peer_key_b64 = BASE64_STANDARD.encode(dev_key);
-                    rotation_agent.inner.p2p_sessions.lock().await.remove(&peer_key_b64);
+                    rotation_agent
+                        .inner
+                        .p2p_sessions
+                        .lock()
+                        .await
+                        .remove(&peer_key_b64);
                     rotation_agent
                         .emit_event(
                             "pq_psk_rotation_due",

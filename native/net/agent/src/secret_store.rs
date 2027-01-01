@@ -318,9 +318,8 @@ fn check_local_file_permissions(path: &Path) -> Result<bool, VaultError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let meta = std::fs::metadata(path).map_err(|e| {
-            VaultError::storage(format!("stat vault {}: {e}", path.display()))
-        })?;
+        let meta = std::fs::metadata(path)
+            .map_err(|e| VaultError::storage(format!("stat vault {}: {e}", path.display())))?;
         let mode = meta.permissions().mode() & 0o777;
         Ok((mode & 0o077) == 0)
     }

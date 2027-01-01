@@ -88,6 +88,7 @@ class MeshCoordinator:
         )
 
         self._listen_lock = threading.Lock()
+        self._join_attempt_lock = threading.RLock()
         self._listen_port: Optional[int] = None
         self._listen_bind: str = '::'
         self._sync_stop = threading.Event()
@@ -855,15 +856,16 @@ class MeshCoordinator:
             'targets_tried': 0,
             'last_error': None,
         }
-        atomic_write_json(sdir / 'join-request.json', join_doc)
-        if not (sdir / 'meta.json').is_file():
-            self.store.save_space_meta(space_id, {'icon': '', 'tun_desired': False})
+        with self._join_attempt_lock:
+            atomic_write_json(sdir / 'join-request.json', join_doc)
+            if not (sdir / 'meta.json').is_file():
+                self.store.save_space_meta(space_id, {'icon': '', 'tun_desired': False})
 
-        meta = self.store.load_account_meta()
-        meta['last_selected_space_id'] = space_id
-        self.store.save_account_meta(meta)
+            meta = self.store.load_account_meta()
+            meta['last_selected_space_id'] = space_id
+            self.store.save_account_meta(meta)
 
-        join_info = self._attempt_join_request(space_id)
+            join_info = self._attempt_join_request(space_id)
         self.notifier.bump()
         return {
             'success': True,
@@ -872,40 +874,42 @@ class MeshCoordinator:
         }
 
     def resend_join_request(self, space_id: str) -> Dict[str, Any]:
-        join_info = self._attempt_join_request(space_id)
+        with self._join_attempt_lock:
+            join_info = self._attempt_join_request(space_id)
         self.notifier.bump()
         return {'success': True, 'space_id': space_id, 'join': join_info}
 
     def request_device_add(self, space_id: str, device_key: str = '') -> Dict[str, Any]:
-        snap = self.store.load_space_snapshot(space_id)
-        regs = self.store.load_registrations(space_id)
-        eps: List[List[Any]] = []
-        for dkey, reg in regs.items():
-            if device_key and dkey != device_key:
-                continue
-            for ep in reg.get('endpoints') or []:
-                if isinstance(ep, list) and len(ep) == 2 and ep not in eps:
-                    eps.append(ep)
-        join_doc = snap.get('join_request') or {
-            'space_id': space_id,
-            'space_name': (snap.get('effective_roster') or {}).get('name') or '',
-            'owner_account_fp': (
-                raw_key_fp_hex(str(snap['policy']['owner_account']))
-                if isinstance(snap.get('policy'), dict)
-                else ''
-            ),
-            'inviter_tls_fp': '',
-            'endpoints': eps,
-            'state': 'pending',
-            'attempts': 0,
-            'last_attempt_at': None,
-            'targets_tried': 0,
-            'last_error': None,
-        }
-        if eps:
-            join_doc['endpoints'] = eps
-        atomic_write_json(self.store.space_dir(space_id) / 'join-request.json', join_doc)
-        join_info = self._attempt_join_request(space_id)
+        with self._join_attempt_lock:
+            snap = self.store.load_space_snapshot(space_id)
+            regs = self.store.load_registrations(space_id)
+            eps: List[List[Any]] = []
+            for dkey, reg in regs.items():
+                if device_key and dkey != device_key:
+                    continue
+                for ep in reg.get('endpoints') or []:
+                    if isinstance(ep, list) and len(ep) == 2 and ep not in eps:
+                        eps.append(ep)
+            join_doc = snap.get('join_request') or {
+                'space_id': space_id,
+                'space_name': (snap.get('effective_roster') or {}).get('name') or '',
+                'owner_account_fp': (
+                    raw_key_fp_hex(str(snap['policy']['owner_account']))
+                    if isinstance(snap.get('policy'), dict)
+                    else ''
+                ),
+                'inviter_tls_fp': '',
+                'endpoints': eps,
+                'state': 'pending',
+                'attempts': 0,
+                'last_attempt_at': None,
+                'targets_tried': 0,
+                'last_error': None,
+            }
+            if eps:
+                join_doc['endpoints'] = eps
+            atomic_write_json(self.store.space_dir(space_id) / 'join-request.json', join_doc)
+            join_info = self._attempt_join_request(space_id)
         self.notifier.bump()
         return {'success': True, 'space_id': space_id, 'join': join_info}
 
@@ -960,6 +964,8 @@ class MeshCoordinator:
             }
             if pinned_tls:
                 rpc_req['pinned_tls_fp'] = pinned_tls
+            approved_bundle: Optional[Dict[str, Any]] = None
+            approved_regs: Any = None
             try:
                 outer, _ = self.agent.call('net.rpc_call', rpc_req)
                 resp = outer.get('response') or {}
@@ -969,26 +975,14 @@ class MeshCoordinator:
                         str(resp.get('error') or '远端拒绝入团申请'),
                     )
                 if resp.get('state') == 'approved' and isinstance(resp.get('bundle'), dict):
-                    self.store.ingest_space_bundle(
-                        space_id,
-                        resp['bundle'],
-                        pinned_owner_account_fp=owner_fp or None,
-                    )
-                    if isinstance(resp.get('registrations'), list):
-                        self.store.merge_registrations(space_id, resp['registrations'])
-                    jdoc['state'] = 'in_roster'
+                    approved_bundle = resp['bundle']
+                    approved_regs = resp.get('registrations')
+                else:
+                    jdoc['state'] = 'pending'
                     jdoc['targets_tried'] = tried
                     jdoc['last_error'] = None
-                    jdoc.pop('auto_token', None)
                     atomic_write_json(jpath, jdoc)
-                    self._wake_sync_and_bump(reconcile_tun=False)
                     return self._join_state_projection(space_id, jdoc)
-
-                jdoc['state'] = 'pending'
-                jdoc['targets_tried'] = tried
-                jdoc['last_error'] = None
-                atomic_write_json(jpath, jdoc)
-                return self._join_state_projection(space_id, jdoc)
             except MeshError as err:
                 if err.code in ('token_expired', 'token_exhausted', 'token_invalid', 'queue_full', 'space_disbanded', 'invalid_proof'):
                     jdoc['state'] = 'failed'
@@ -999,6 +993,38 @@ class MeshCoordinator:
                 last_err = err.message
             except Exception as exc:
                 last_err = str(exc)
+
+            if approved_bundle is not None:
+                try:
+                    self.store.ingest_space_bundle(
+                        space_id,
+                        approved_bundle,
+                        pinned_owner_account_fp=owner_fp or None,
+                    )
+                except MeshError as err:
+                    if err.code in ('token_expired', 'token_exhausted', 'token_invalid', 'queue_full', 'space_disbanded', 'invalid_proof'):
+                        jdoc['state'] = 'failed'
+                        jdoc['targets_tried'] = tried
+                        jdoc['last_error'] = err.message
+                        atomic_write_json(jpath, jdoc)
+                        raise
+                    last_err = err.message
+                    continue
+                except Exception as exc:
+                    last_err = str(exc)
+                    continue
+                if isinstance(approved_regs, list):
+                    try:
+                        self.store.merge_registrations(space_id, approved_regs)
+                    except Exception as exc:
+                        log.debug('[group-mesh] merge join registrations skipped: %s', exc)
+                jdoc['state'] = 'in_roster'
+                jdoc['targets_tried'] = tried
+                jdoc['last_error'] = None
+                jdoc.pop('auto_token', None)
+                atomic_write_json(jpath, jdoc)
+                self._wake_sync_and_bump(reconcile_tun=False)
+                return self._join_state_projection(space_id, jdoc)
 
         jdoc['state'] = 'failed'
         jdoc['targets_tried'] = tried
@@ -1782,12 +1808,15 @@ class MeshCoordinator:
             if isinstance(jdoc, dict) and jdoc.get('state') == 'pending' and (
                 not isinstance(eff, dict) or local_dkey not in _all_devices_map(eff)
             ):
-                try:
-                    jres = self._attempt_join_request(sid)
-                    if jres.get('state') == 'in_roster':
-                        changed_any = True
-                except Exception:
-                    pass
+                if self._join_attempt_lock.acquire(blocking=False):
+                    try:
+                        jres = self._attempt_join_request(sid)
+                        if jres.get('state') == 'in_roster':
+                            changed_any = True
+                    except Exception:
+                        pass
+                    finally:
+                        self._join_attempt_lock.release()
                 continue
 
             if not isinstance(eff, dict):

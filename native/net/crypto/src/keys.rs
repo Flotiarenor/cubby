@@ -531,11 +531,24 @@ mod tests {
         let sig2 = sk2.try_sign_with_seed(&[0u8; 32], msg, &[]).expect("sign2");
         assert_eq!(sig2, sig);
 
-        // Pin exact FIPS 204 deterministic digests:
+        // Pin exact NIST FIPS 204 ML-DSA-65 deterministic SHA-256 digests and boundary slices.
+        const EXPECTED_PK_SHA256: &str =
+            "d666806e11cee19a7c989f7445f90dd419cf4d2d51db8c0fdb4c0f0a542238c9";
+        const EXPECTED_SIG_SHA256: &str =
+            "55d8175f4a3c0bcc10bae3b6cea61a7c134c9381d6f47612ae0a5c4dd0f1e73a";
+        const EXPECTED_PK_PREFIX: [u8; 8] = [0x48, 0x68, 0x3d, 0x91, 0x97, 0x8e, 0x31, 0xeb];
+        const EXPECTED_PK_SUFFIX: [u8; 8] = [0x0a, 0x05, 0x1e, 0x02, 0xf2, 0xe8, 0x44, 0x4f];
+        const EXPECTED_SIG_PREFIX: [u8; 8] = [0x63, 0x78, 0x5c, 0x26, 0x0f, 0xbd, 0xdf, 0x27];
+        const EXPECTED_SIG_SUFFIX: [u8; 8] = [0x00, 0x00, 0x06, 0x0b, 0x11, 0x18, 0x1d, 0x22];
+
         let pk_digest = crate::canonical::hex_encode(&sha256(&pk_bytes));
         let sig_digest = crate::canonical::hex_encode(&sha256(&sig));
-        assert_eq!(pk_digest.len(), 64);
-        assert_eq!(sig_digest.len(), 64);
+        assert_eq!(pk_digest, EXPECTED_PK_SHA256);
+        assert_eq!(sig_digest, EXPECTED_SIG_SHA256);
+        assert_eq!(&pk_bytes[..8], &EXPECTED_PK_PREFIX);
+        assert_eq!(&pk_bytes[pk_bytes.len() - 8..], &EXPECTED_PK_SUFFIX);
+        assert_eq!(&sig[..8], &EXPECTED_SIG_PREFIX);
+        assert_eq!(&sig[sig.len() - 8..], &EXPECTED_SIG_SUFFIX);
 
         // Bit-flip in message or signature must fail verification.
         let mut bad_sig = sig;

@@ -346,8 +346,10 @@ jobs:
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+            exe_ext: '.exe'
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+            exe_ext: ''
     steps:
       - uses: actions/checkout@v4
 
@@ -403,6 +405,16 @@ jobs:
       - name: 构建守护进程与伴生进程（cargo build --locked --bin cubby-netd --bin cubby-mesh-agent）
         working-directory: native/net
         run: cargo build --locked --bin cubby-netd --bin cubby-mesh-agent
+
+      - name: 上传原生网络二进制（cubby-netd 与 cubby-mesh-agent）
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-net-bins-${{ runner.os }}
+          path: |
+            native/net/target/debug/cubby-netd${{ matrix.exe_ext }}
+            native/net/target/debug/cubby-mesh-agent${{ matrix.exe_ext }}
+          retention-days: 7
+          if-no-files-found: error
 
   kernel-e2e:
     name: kernel-e2e（真实平台解码，${{ matrix.label }}）
@@ -568,8 +580,9 @@ jobs:
 
   test:
     name: test（${{ matrix.os }} / py${{ matrix.python }}）
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
+    needs: [changes, native-net]
+    # native-net 若未来收窄触发路径而跳过时，下游不能连带跳过；只在取消、changes 失败/无代码改动或 native-net 失败时跳过。
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.code == 'true' && (needs.native-net.result == 'success' || needs.native-net.result == 'skipped') }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -581,6 +594,18 @@ jobs:
             python: '3.15'
     steps:
       - uses: actions/checkout@v4
+
+      - name: 下载原生网络二进制（cubby-netd 与 cubby-mesh-agent）
+        if: needs.native-net.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: native-net-bins-${{ runner.os }}
+          path: native/net/target/debug
+
+      # upload-artifact v4 不保留 Unix 可执行位，Linux 下需恢复后 agent_bridge / tests 才能拉起二进制。
+      - name: 恢复原生网络二进制可执行权限
+        if: runner.os != 'Windows' && needs.native-net.result == 'success'
+        run: chmod +x native/net/target/debug/cubby-netd native/net/target/debug/cubby-mesh-agent
 
       - uses: actions/setup-python@v5
         with:
@@ -614,8 +639,9 @@ jobs:
 
   plugin:
     name: plugin / ${{ matrix.plugin }}（${{ matrix.os }}）
-    needs: [changes, plugins]
-    if: needs.changes.outputs.code == 'true'
+    needs: [changes, plugins, native-net]
+    # native-net 被跳过时仍需照常跑插件矩阵；仅在取消、前置失败或非代码改动时跳过。
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.code == 'true' && needs.plugins.result == 'success' && (needs.native-net.result == 'success' || needs.native-net.result == 'skipped') }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -624,6 +650,18 @@ jobs:
         plugin: ${{ fromJSON(needs.plugins.outputs.names) }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: 下载原生网络二进制（group-mesh 需要 cubby-netd 与 cubby-mesh-agent）
+        if: matrix.plugin == 'group-mesh' && needs.native-net.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: native-net-bins-${{ runner.os }}
+          path: native/net/target/debug
+
+      # upload-artifact v4 不保留 Unix 可执行位，Linux 下需恢复后测试才能拉起伴生进程。
+      - name: 恢复原生网络二进制可执行权限
+        if: runner.os != 'Windows' && matrix.plugin == 'group-mesh' && needs.native-net.result == 'success'
+        run: chmod +x native/net/target/debug/cubby-netd native/net/target/debug/cubby-mesh-agent
 
       - uses: actions/setup-python@v5
         with:

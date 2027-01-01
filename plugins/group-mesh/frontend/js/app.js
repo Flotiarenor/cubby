@@ -292,7 +292,8 @@
       activeSpace && !activeSpace.disbanded && activeSpace.role !== 'pending'
     );
 
-    chromeClient.chrome({
+    window.ChromeClient.post({
+      type: 'cubby:chrome',
       title: title,
       subtitle: subtitle,
       brand: { title: brandTitle, subtitle: brandSub },

@@ -230,7 +230,7 @@ fn verify_windows_pipe_server(
 ) -> Result<(), (&'static str, String)> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows_sys::Win32::Security::{TOKEN_QUERY};
+    use windows_sys::Win32::Security::TOKEN_QUERY;
     use windows_sys::Win32::System::Pipes::{
         GetNamedPipeServerProcessId, GetNamedPipeServerSessionId,
     };
@@ -366,9 +366,7 @@ async fn exchange_framed(
 }
 
 #[cfg(unix)]
-fn verify_unix_server_cred(
-    sock: &tokio::net::UnixStream,
-) -> Result<(), (&'static str, String)> {
+fn verify_unix_server_cred(sock: &tokio::net::UnixStream) -> Result<(), (&'static str, String)> {
     let cred = sock.peer_cred().map_err(|e| {
         (
             "ipc_unauthorized",

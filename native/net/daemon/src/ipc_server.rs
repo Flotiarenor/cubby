@@ -135,9 +135,8 @@ fn token_has_well_known_sid(token: HANDLE, sid_type: i32) -> bool {
         return false;
     }
     let mut is_member: i32 = 0;
-    let check_ok = unsafe {
-        CheckTokenMembership(token, sid_buf.as_mut_ptr() as PSID, &mut is_member)
-    };
+    let check_ok =
+        unsafe { CheckTokenMembership(token, sid_buf.as_mut_ptr() as PSID, &mut is_member) };
     check_ok != 0 && is_member != 0
 }
 
@@ -174,7 +173,11 @@ fn configured_windows_allowed_sid() -> Option<String> {
     std::env::var("CUBBY_NETD_ALLOWED_SID")
         .ok()
         .map(|s| s.trim().to_owned())
-        .filter(|s| s.starts_with("S-1-") && s.bytes().all(|b| b.is_ascii_digit() || b == b'-' || b == b'S'))
+        .filter(|s| {
+            s.starts_with("S-1-")
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || b == b'-' || b == b'S')
+        })
 }
 
 #[cfg(windows)]
@@ -312,11 +315,9 @@ async fn serve_windows(path: &Path, controller: Arc<dyn ipc::TunnelController>) 
             next_options
                 .create_with_security_attributes_raw(pipe_name.as_os_str(), attributes_ptr)?
         };
-        if let Err(unauth) = check_windows_pipe_client(
-            &connected,
-            server_sid.as_deref(),
-            allowed_sid.as_deref(),
-        ) {
+        if let Err(unauth) =
+            check_windows_pipe_client(&connected, server_sid.as_deref(), allowed_sid.as_deref())
+        {
             let resp = ipc::Response::error(Value::Null, unauth);
             let _ = write_response(&mut connected, &resp, true).await;
             continue;
@@ -369,11 +370,7 @@ fn check_unix_peer_cred(
     } else {
         Err(ipc::IpcError::new(
             ipc::ErrorCode::IpcUnauthorized,
-            format!(
-                "unauthorized caller uid={} gid={}",
-                cred.uid(),
-                cred.gid()
-            ),
+            format!("unauthorized caller uid={} gid={}", cred.uid(), cred.gid()),
         ))
     }
 }
