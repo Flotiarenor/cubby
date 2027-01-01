@@ -75,6 +75,9 @@ Object.assign(MediaPlayerApp.prototype, {
                 const willOpen = menu.hidden;
                 closeSpeedMenus();
                 if (!willOpen) return;
+                if (menu.parentElement !== document.body) {
+                    document.body.appendChild(menu);
+                }
                 menu.hidden = false;
                 btn.setAttribute('aria-expanded', 'true');
                 const rect = btn.getBoundingClientRect();
@@ -84,6 +87,7 @@ Object.assign(MediaPlayerApp.prototype, {
                 const top = Math.max(8, rect.top - mh - 8);
                 menu.style.left = `${Math.round(left)}px`;
                 menu.style.top = `${Math.round(top)}px`;
+                menu.style.zIndex = '9999';
             });
             menu.addEventListener('click', (e) => {
                 const opt = e.target && e.target.closest ? e.target.closest('[data-mp-speed]') : null;

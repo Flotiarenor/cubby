@@ -792,8 +792,8 @@ watch(
 </script>
 
 <template>
-  <div class="app-shell" :class="{ 'native-shell': nativeShell, 'has-titlebar': isDesktopWindow && !nativeShell }">
-    <header v-if="isDesktopWindow && !nativeShell" class="shell-titlebar">
+  <div class="app-shell" :class="{ 'native-shell': nativeShell, 'has-titlebar': isDesktopWindow && !nativeShell && !navHidden }">
+    <header v-if="isDesktopWindow && !nativeShell && !navHidden" class="shell-titlebar">
       <div
         v-if="!isMaximized"
         class="shell-resize-top-left"
@@ -942,6 +942,7 @@ watch(
                 frameborder="0"
                 class="plugin-iframe"
                 allow="fullscreen *"
+                allowfullscreen
                 @load="onFrameLoad($event, p.name)"
               ></iframe>
               <NativePanel
@@ -993,6 +994,7 @@ watch(
                 frameborder="0"
                 class="plugin-iframe"
                 allow="fullscreen *"
+                allowfullscreen
                 @load="onFrameLoad($event, p.name)"
               ></iframe>
               <NativePanel

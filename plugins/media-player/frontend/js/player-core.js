@@ -228,6 +228,7 @@ class MediaPlayerCore {
         this._applyPlaybackRate();
         el.muted = this._muted;
         el.load();
+        this._applyPlaybackRate();
 
         if (autoplay) {
             el.play().catch((e) => console.log('自动播放被阻止:', e));
@@ -373,7 +374,9 @@ class MediaPlayerCore {
 
     _applyPlaybackRate() {
         const rate = this._playbackRate || 1;
+        this.audio.defaultPlaybackRate = rate;
         this.audio.playbackRate = rate;
+        this.video.defaultPlaybackRate = rate;
         this.video.playbackRate = rate;
     }
 

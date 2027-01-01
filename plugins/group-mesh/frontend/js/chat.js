@@ -1506,7 +1506,54 @@
         syncPlayState();
       }
 
-      function toggleFullscreen() {
+      var localFsActive = false;
+
+      function setHostVideoFullscreen(enabled) {
+        try {
+          if (window.parent && window.parent !== window && window.parent.document) {
+            if (enabled) {
+              window.parent.document.documentElement.setAttribute('data-video-fullscreen', 'true');
+            } else {
+              window.parent.document.documentElement.removeAttribute('data-video-fullscreen');
+            }
+          }
+        } catch (_e) { /* 忽略跨域或测试环境 */ }
+        try {
+          var api = window.parent && window.parent.pywebview && window.parent.pywebview.api;
+          if (api && typeof api.system_set_window_fullscreen === 'function') {
+            api.system_set_window_fullscreen(Boolean(enabled));
+          }
+        } catch (_e) { /* 忽略非桌面环境 */ }
+      }
+
+      function applyFullscreenUi(active) {
+        localFsActive = Boolean(active);
+        player.classList.toggle('is-fullscreen', localFsActive);
+        var fsBtn = player.querySelector('.gm-vp-fs-btn');
+        if (fsBtn) {
+          var label = localFsActive ? '退出全屏' : '全屏';
+          fsBtn.title = label;
+          fsBtn.setAttribute('aria-label', label);
+          fsBtn.setAttribute('aria-pressed', localFsActive ? 'true' : 'false');
+        }
+        revealControls();
+      }
+
+      function enterFullscreen() {
+        applyFullscreenUi(true);
+        setHostVideoFullscreen(true);
+        var req = player.requestFullscreen || player.webkitRequestFullscreen;
+        if (typeof req === 'function') {
+          try {
+            var reqRes = req.call(player);
+            if (reqRes && typeof reqRes.catch === 'function') { reqRes.catch(function () {}); }
+          } catch (_e) { /* 忽略不支持原生全屏，已由宿主全屏接管 */ }
+        }
+      }
+
+      function exitFullscreen() {
+        applyFullscreenUi(false);
+        setHostVideoFullscreen(false);
         var fsEl = document.fullscreenElement || document.webkitFullscreenElement;
         if (fsEl === player) {
           var exit = document.exitFullscreen || document.webkitExitFullscreen;
@@ -1516,31 +1563,29 @@
               if (exitRes && typeof exitRes.catch === 'function') { exitRes.catch(function () {}); }
             } catch (_e) { /* 忽略退出全屏失败 */ }
           }
+        }
+      }
+
+      function toggleFullscreen() {
+        var fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+        if (localFsActive || fsEl === player) {
+          exitFullscreen();
         } else {
-          var req = player.requestFullscreen || player.webkitRequestFullscreen;
-          if (typeof req === 'function') {
-            try {
-              var reqRes = req.call(player);
-              if (reqRes && typeof reqRes.catch === 'function') { reqRes.catch(function () {}); }
-            } catch (_e) { /* 忽略不支持全屏 */ }
-          }
+          enterFullscreen();
         }
       }
 
       function syncFullscreenState() {
         var fsEl = document.fullscreenElement || document.webkitFullscreenElement;
-        var active = fsEl === player;
-        player.classList.toggle('is-fullscreen', active);
-        var fsBtn = player.querySelector('.gm-vp-fs-btn');
-        if (fsBtn) {
-          var label = active ? '退出全屏' : '全屏';
-          fsBtn.title = label;
-          fsBtn.setAttribute('aria-label', label);
-          fsBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        if (fsEl === player) {
+          applyFullscreenUi(true);
+        } else if (localFsActive && !fsEl) {
+          applyFullscreenUi(false);
+          setHostVideoFullscreen(false);
         }
-        revealControls();
       }
       player._gmSyncFs = syncFullscreenState;
+      player._gmExitFs = exitFullscreen;
 
       function seekFromClientX(clientX) {
         if (!seekEl || !isFinite(video.duration) || video.duration <= 0) { return; }
@@ -4342,6 +4387,12 @@
     });
     document.addEventListener('keydown', function (ev) {
       if (ev.key === 'Escape') {
+        var activeFsPlayer = document.querySelector('.gm-vplayer.is-fullscreen');
+        if (activeFsPlayer && typeof activeFsPlayer._gmExitFs === 'function') {
+          activeFsPlayer._gmExitFs();
+          ev.stopPropagation();
+          return;
+        }
         if (sharedLightbox && typeof sharedLightbox.isOpen === 'function' && sharedLightbox.isOpen()) {
           return;
         }

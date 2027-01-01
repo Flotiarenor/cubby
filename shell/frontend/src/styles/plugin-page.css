@@ -5,6 +5,13 @@
 
 .hidden { display: none !important; }
 
+html[data-video-fullscreen="true"] .plugin-rail,
+html[data-video-fullscreen="true"] .plugin-chrome-sidebar,
+html[data-video-fullscreen="true"] .plugin-toolbar,
+html[data-video-fullscreen="true"] .obx-splitter {
+  display: none;
+}
+
 .plugin-page {
   position: relative;
   display: flex;
