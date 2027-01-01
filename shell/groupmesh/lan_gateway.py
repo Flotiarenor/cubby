@@ -15,6 +15,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, cast
 
 from .agent_bridge import MeshError
+from .space_dag import device_id_of
 
 LAN_UDP_PORT = 19444
 LAN_ADV_TTL_MS = 6000
@@ -471,7 +472,12 @@ class LanGateway:
     def _lan_host_device(self) -> str:
         acct = self._lan_account()
         dkey = str(acct.get('device_key') or '').strip()
-        return dkey or 'local-device'
+        if not dkey:
+            return 'local-device'
+        try:
+            return device_id_of(dkey)
+        except Exception:
+            return 'local-device'
 
     @staticmethod
     def _lan_devices_map(effective_roster: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
@@ -585,7 +591,7 @@ class LanGateway:
                             local_vip = str(dev_map[local_dkey].get('vip') or '')
                         allowed_peers = [
                             {
-                                'device_key': dkey,
+                                'device_key': device_id_of(dkey),
                                 'vip': str(dev.get('vip') or ''),
                             }
                             for dkey, dev in dev_map.items()

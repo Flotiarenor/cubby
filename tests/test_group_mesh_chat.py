@@ -3242,6 +3242,21 @@ class TunServiceFlowTests(unittest.TestCase):
         self.assertTrue(res['success'], res)
         self.assertEqual(events, ['reconcile'])
 
+    def test_lan_snapshot_uses_short_device_fingerprint(self) -> None:
+        peer = FakeAgent('lanpeer')
+        self.coord.store.approve_member_device(
+            self.sid, peer_cert=peer.device_cert, member_name='lanpeer'
+        )
+        snap = next(
+            item for item in self.coord.lan_gateway_snapshots()
+            if item['space_id'] == self.sid
+        )
+        peer_ids = [item['device_key'] for item in snap['allowed_peers']]
+        self.assertIn(device_id_of(peer.device_key), peer_ids)
+        self.assertNotIn(peer.device_key, peer_ids)
+        for device_id in peer_ids:
+            self.assertLessEqual(len(device_id), 24)
+
     def test_uninstall_service_clears_all_tun_desired_and_notifies_lan(self) -> None:
         second = self.coord.store.create_space(
             name='第二空间', subnet='100.111.51.0/24'

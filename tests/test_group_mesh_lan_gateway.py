@@ -8,6 +8,7 @@ room/proxy quotas.
 
 from __future__ import annotations
 
+import base64
 import importlib.util
 import shutil
 import socket
@@ -26,6 +27,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from shell.groupmesh.agent_bridge import MeshError
+from shell.groupmesh.space_dag import device_id_of
 
 
 def _load_backend_module(name: str, filename: str):
@@ -238,6 +240,17 @@ class LanGatewayApiTests(unittest.TestCase):
         if interface_ipv4:
             payload['interface_ipv4'] = interface_ipv4
         return self.api.set_local_lan_discovery(payload)
+
+    def test_lan_host_device_is_short_fingerprint(self) -> None:
+        long_key = base64.b64encode(b'k' * 1952).decode('ascii')
+        self.coord.get_account = lambda: {
+            'initialized': True,
+            'device_key': long_key,
+            'account_pub': 'acct',
+        }
+        host_device = self.api._lan._lan_host_device()
+        self.assertEqual(host_device, device_id_of(long_key))
+        self.assertLessEqual(len(host_device), 24)
 
     def test_list_lan_interfaces_contract(self) -> None:
         res = self.api.list_lan_interfaces()

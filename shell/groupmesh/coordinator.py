@@ -160,7 +160,7 @@ class MeshCoordinator:
                 local_vip = str(dev_map[local_dkey][1].get('vip') or '')
             allowed_peers = sorted(
                 (
-                    {'device_key': str(dkey), 'vip': str(dev.get('vip') or '')}
+                    {'device_key': device_id_of(dkey), 'vip': str(dev.get('vip') or '')}
                     for dkey, (_acct, dev) in dev_map.items()
                     if dkey != local_dkey and str(dev.get('vip') or '')
                 ),
