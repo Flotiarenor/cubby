@@ -20,6 +20,7 @@ _account_api = load_sibling(__file__, 'account_api', 'group_mesh')
 _space_api = load_sibling(__file__, 'space_api', 'group_mesh')
 _tun_api = load_sibling(__file__, 'tun_api', 'group_mesh')
 _files_api = load_sibling(__file__, 'files_api', 'group_mesh')
+_chat_api = load_sibling(__file__, 'chat_api', 'group_mesh')
 
 
 class GroupMeshPlugin(PluginBase):
@@ -42,6 +43,7 @@ class GroupMeshPlugin(PluginBase):
         self.spaces = _space_api.SpaceApi(self.coord, rules)
         self.tun = _tun_api.TunApi(self.coord, rules)
         self.files = _files_api.FilesApi(self.coord, rules, lambda: engine_for(self))
+        self.chat = _chat_api.ChatApi(self.coord, rules)
 
     def register_api(self) -> Dict[str, Callable]:
         return {
@@ -99,6 +101,24 @@ class GroupMeshPlugin(PluginBase):
             'remote_cache': self.files.remote_cache,
             'clear_remote_cache': self.files.clear_remote_cache,
             'get_node_status': self.coord.get_node_status,
+            'list_channels': self.chat.list_channels,
+            'create_channel': self.chat.create_channel,
+            'update_channel': self.chat.update_channel,
+            'list_messages': self.chat.list_messages,
+            'send_message': self.chat.send_message,
+            'mark_channel_read': self.chat.mark_channel_read,
+            'chat_begin_attachment_upload': self.chat.chat_begin_attachment_upload,
+            'chat_append_attachment_chunk': self.chat.chat_append_attachment_chunk,
+            'chat_finish_attachment_upload': self.chat.chat_finish_attachment_upload,
+            'chat_abort_attachment_upload': self.chat.chat_abort_attachment_upload,
+            'fetch_chat_attachment': self.chat.fetch_chat_attachment,
+            'get_chat_attachment_status': self.chat.get_chat_attachment_status,
+            'save_chat_attachment': self.chat.save_chat_attachment,
+            'list_lan_interfaces': self.tun.list_lan_interfaces,
+            'set_local_lan_discovery': self.tun.set_local_lan_discovery,
+            'publish_manual_lan_room': self.tun.publish_manual_lan_room,
+            'withdraw_lan_room': self.tun.withdraw_lan_room,
+            'get_lan_gateway_status': self.tun.get_lan_gateway_status,
         }
 
     # ── 壳按名调用的钩子 ──────────────────────────────────────────────────
@@ -115,11 +135,26 @@ class GroupMeshPlugin(PluginBase):
 
     def get_protected_paths(self) -> List[Path]:
         base = PluginBase.get_protected_paths(self)
-        return [
+        protected = [
             *base,
             self.coord.store.legacy_identity_dir,
             self.coord.store.account_dir,
         ]
+        spaces_dir = self.coord.store.spaces_dir
+        if spaces_dir.is_dir():
+            for entry in sorted(spaces_dir.iterdir(), key=lambda p: p.name):
+                if not entry.is_dir():
+                    continue
+                name = entry.name
+                if len(name) != 32 or not all(c in '0123456789abcdef' for c in name):
+                    continue
+                protected.extend([
+                    entry / 'auto-invites.json',
+                    entry / 'policies',
+                    entry / 'rosters',
+                    entry / 'chat-blobs' / 'staging',
+                ])
+        return protected
 
     def get_extensions(self) -> List[dict]:
         return [{

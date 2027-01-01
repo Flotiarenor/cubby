@@ -34,6 +34,8 @@ use crate::x509_ed25519::{
 
 pub const EXPORTER_AUTH_BIND: &[u8] = b"EXPORTER-cubby-auth-bind-v1";
 pub const EXPORTER_WG_PSK: &[u8] = b"EXPORTER-cubby-wg-psk-v1";
+pub const M2_AUTH_CAPABILITIES: &[&str] =
+    &["dag.v2", "files.v1", "chat.v1", "lan-gateway.v1"];
 const DOMAIN_AUTH_BIND: &[u8] = b"cubby/auth-bind/v1\0";
 const DOMAIN_PAIR_BIND: &[u8] = b"cubby/pair-bind/v1\0";
 
@@ -282,6 +284,7 @@ pub struct AuthenticatedPeer {
     pub cert: Value,
     pub pq_psk: [u8; 32],
     pub local_is_tls_client: bool,
+    pub peer_capabilities: Vec<String>,
 }
 
 impl AuthenticatedPeer {
@@ -332,6 +335,7 @@ struct VerifiedPeerAuth {
     wg_public: [u8; X25519_KEY_LEN],
     device_name: String,
     cert: Value,
+    peer_capabilities: Vec<String>,
 }
 
 fn verify_peer_auth_frame(
@@ -425,12 +429,44 @@ fn verify_peer_auth_frame(
     verify_mldsa65_domain(&device_key, DOMAIN_AUTH_BIND, &body, &sig_raw)
         .map_err(|e| HandshakeError::InvalidProof(e.to_string()))?;
 
+    let peer_capabilities = match obj.get("capabilities") {
+        None => Vec::new(),
+        Some(Value::Array(items)) => {
+            if items.len() > 32 {
+                return Err(HandshakeError::InvalidProof(
+                    "capabilities exceeds maximum 32 entries".to_owned(),
+                ));
+            }
+            let mut caps = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(cap) = item.as_str() else {
+                    return Err(HandshakeError::InvalidProof(
+                        "capabilities entries must be strings".to_owned(),
+                    ));
+                };
+                if cap.len() > 64 {
+                    return Err(HandshakeError::InvalidProof(
+                        "capability entry exceeds 64 bytes".to_owned(),
+                    ));
+                }
+                caps.push(cap.to_owned());
+            }
+            caps
+        }
+        Some(_) => {
+            return Err(HandshakeError::InvalidProof(
+                "capabilities must be an array of strings".to_owned(),
+            ));
+        }
+    };
+
     Ok(VerifiedPeerAuth {
         account_pub,
         device_key,
         wg_public,
         device_name,
         cert,
+        peer_capabilities,
     })
 }
 
@@ -481,6 +517,7 @@ where
         "role": "client",
         "cert": local_cert,
         "sig_binding": sig_binding,
+        "capabilities": M2_AUTH_CAPABILITIES,
     }));
     write_frame(&mut tls, &auth_frame)
         .await
@@ -511,6 +548,7 @@ where
             cert: verified.cert,
             pq_psk,
             local_is_tls_client: true,
+            peer_capabilities: verified.peer_capabilities,
         },
     ))
 }
@@ -588,6 +626,7 @@ where
         "role": "server",
         "cert": local_cert,
         "sig_binding": sig_binding,
+        "capabilities": M2_AUTH_CAPABILITIES,
     }));
     write_frame(&mut tls, &auth_frame)
         .await
@@ -618,6 +657,7 @@ where
             cert: verified.cert,
             pq_psk,
             local_is_tls_client: false,
+            peer_capabilities: verified.peer_capabilities,
         },
     ))
 }
@@ -1120,6 +1160,16 @@ mod tests {
         )
         .expect("A->B handshake");
         assert_eq!(a_from_ab.pq_psk, b_from_ab.pq_psk);
+        assert_eq!(
+            a_from_ab.peer_capabilities,
+            vec![
+                "dag.v2".to_owned(),
+                "files.v1".to_owned(),
+                "chat.v1".to_owned(),
+                "lan-gateway.v1".to_owned(),
+            ]
+        );
+        assert_eq!(a_from_ab.peer_capabilities, b_from_ab.peer_capabilities);
 
         let ((_, b_from_ba), (_, a_from_ba)) = tokio::try_join!(
             client_handshake_auth(ba_cli, Arc::clone(&cli_cfg_b), &dev_b, &cert_b),

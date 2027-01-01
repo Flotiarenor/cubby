@@ -38,7 +38,39 @@ VALID_ADMIN_PERMS = frozenset({
     'reject_join',
     'remove_member',
     'issue_auto_invite',
+    'manage_channels',
+    'manage_network',
 })
+
+_ADMIN_FIELD_PERMISSIONS: Dict[str, str] = {
+    'announcement': 'announcement',
+    'channels': 'manage_channels',
+    'lan_discovery_enabled': 'manage_network',
+}
+
+_ADMIN_METADATA_FIELDS = frozenset({
+    'schema',
+    'space_id',
+    'roster_id',
+    'version',
+    'parents',
+    'writer_account',
+    'writer_device',
+    'created_at',
+    'resolution',
+    'sig',
+})
+
+
+def default_space_channels(created_at: int) -> List[Dict[str, Any]]:
+    return [{
+        'channel_id': 'general',
+        'kind': 'text',
+        'name': 'general',
+        'topic': '',
+        'archived': False,
+        'created_at': int(created_at),
+    }]
 
 _WRITE_LOCKS_GUARD = threading.Lock()
 _WRITE_LOCKS: Dict[str, threading.Lock] = {}
@@ -204,6 +236,16 @@ def compute_lca_roster_id(
     return max(common, key=rank_key)
 
 
+def _dag_head_ids(rosters_by_id: Dict[str, Dict[str, Any]]) -> Set[str]:
+    referenced: Set[str] = set()
+    for roster in rosters_by_id.values():
+        if not isinstance(roster, dict):
+            continue
+        for parent_id in roster.get('parents') or []:
+            referenced.add(str(parent_id))
+    return {rid for rid in rosters_by_id if rid not in referenced}
+
+
 def _members_by_account(roster: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     result: Dict[str, Dict[str, Any]] = {}
     for entry in roster.get('members') or []:
@@ -348,6 +390,12 @@ class SpaceStore:
         for path in sorted(pdir.glob('*.json')):
             obj = read_json_or(path, None)
             if isinstance(obj, dict):
+                schema = obj.get('schema')
+                if isinstance(schema, str) and schema != 'cubby.space-policy/2':
+                    raise MeshError(
+                        'unsupported_schema',
+                        f'策略 schema 不受支持: {schema}',
+                    )
                 out[path.stem] = obj
         return out
 
@@ -359,6 +407,12 @@ class SpaceStore:
         for path in sorted(rdir.glob('*.json')):
             obj = read_json_or(path, None)
             if isinstance(obj, dict):
+                schema = obj.get('schema')
+                if isinstance(schema, str) and schema != 'cubby.space-roster/2':
+                    raise MeshError(
+                        'unsupported_schema',
+                        f'名单 schema 不受支持: {schema}',
+                    )
                 out[path.stem] = obj
         return out
 
@@ -522,6 +576,19 @@ class SpaceStore:
                 raise MeshError('stale_head', f'缺少父名单记录 {pid[:12]}')
             parent_objs.append(pobj)
 
+        if len(parent_objs) == 1 and roster.get('resolution') is None:
+            base_for_check = parent_objs[0]
+            touches_channels_or_lan = (
+                roster.get('channels') != base_for_check.get('channels')
+                or roster.get('lan_discovery_enabled')
+                != base_for_check.get('lan_discovery_enabled')
+            )
+            if touches_channels_or_lan and len(_dag_head_ids(rosters_by_id)) > 1:
+                raise MeshError(
+                    'space_conflicted',
+                    '空间存在名单分叉冲突，解决冲突前禁止修改频道或局域网发现开关',
+                )
+
         is_owner = writer_account == owner_account
         writer_is_primary = str(writer_cert.get('role') or '') == 'primary'
         admin_map = _admin_perms_map(policy)
@@ -572,15 +639,28 @@ class SpaceStore:
         if len(parent_objs) != 1 or roster.get('resolution') is not None:
             raise MeshError('forbidden_owner_only', '只有群主设备可以合并分叉冲突')
         base = parent_objs[0]
-        for immutable_key in ('name', 'subnet', 'subnet_epoch', 'hub_device_key', 'policy_version', 'policy_hash'):
-            if roster.get(immutable_key) != base.get(immutable_key):
-                raise MeshError('policy_permission_denied', f'管理员无权修改 {immutable_key}')
-
         perms = admin_map[writer_account]
         if not perms:
             raise MeshError('policy_permission_denied', '空权限管理员无权写入任何名单')
-        if roster.get('announcement') != base.get('announcement') and 'announcement' not in perms:
-            raise MeshError('policy_permission_denied', '该管理员未被授予修改空间公告权限')
+
+        # Explicit field -> permission whitelist for admin roster diffs. Metadata that normally
+        # changes on every signed commit is exempt; every other field must be mapped.
+        changed_fields = {
+            key
+            for key in (set(base.keys()) | set(roster.keys()))
+            if base.get(key) != roster.get(key)
+        }
+        for field in sorted(changed_fields):
+            if field in _ADMIN_METADATA_FIELDS or field == 'members':
+                continue
+            required_perm = _ADMIN_FIELD_PERMISSIONS.get(field)
+            if required_perm is None:
+                raise MeshError('policy_permission_denied', f'管理员无权修改 {field}')
+            if required_perm not in perms:
+                raise MeshError(
+                    'policy_permission_denied',
+                    f'该管理员未被授予修改 {field} 的权限 ({required_perm})',
+                )
 
         base_members = _members_by_account(base)
         new_members = _members_by_account(roster)
@@ -644,7 +724,7 @@ class SpaceStore:
         policy_res = self.agent.call_json(
             'crypto.sign_space_policy',
             {
-                'schema': 'cubby.space-policy/1',
+                'schema': 'cubby.space-policy/2',
                 'space_id': space_id,
                 'version': 1,
                 'prev_policy_id': '',
@@ -674,7 +754,7 @@ class SpaceStore:
         roster_res = self.agent.call_json(
             'crypto.sign_space_roster',
             {
-                'schema': 'cubby.space-roster/1',
+                'schema': 'cubby.space-roster/2',
                 'space_id': space_id,
                 'name': clean_name,
                 'subnet': chosen_subnet,
@@ -686,6 +766,8 @@ class SpaceStore:
                 'owner_account': ident['account_pub'],
                 'announcement': '个人多设备专属互联空间' if is_personal else '',
                 'members': members,
+                'lan_discovery_enabled': False,
+                'channels': default_space_channels(ts),
                 'writer_account': ident['account_pub'],
                 'created_at': ts,
             },
@@ -796,8 +878,14 @@ class SpaceStore:
         version: Optional[int] = None,
         resolution: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
+        channels = base.get('channels')
+        if not isinstance(channels, list):
+            raise MeshError('bad_request', '基础名单缺少 channels')
+        lan_discovery_enabled = base.get('lan_discovery_enabled')
+        if not isinstance(lan_discovery_enabled, bool):
+            raise MeshError('bad_request', '基础名单缺少 lan_discovery_enabled')
         draft: Dict[str, Any] = {
-            'schema': 'cubby.space-roster/1',
+            'schema': 'cubby.space-roster/2',
             'space_id': base['space_id'],
             'name': base['name'],
             'subnet': base['subnet'],
@@ -809,6 +897,8 @@ class SpaceStore:
             'owner_account': base['owner_account'],
             'announcement': base.get('announcement') or '',
             'members': base['members'],
+            'lan_discovery_enabled': lan_discovery_enabled,
+            'channels': copy.deepcopy(channels),
             'writer_account': writer_account,
             'created_at': now_ts(),
         }
@@ -859,7 +949,7 @@ class SpaceStore:
             pol_res = self.agent.call_json(
                 'crypto.sign_space_policy',
                 {
-                    'schema': 'cubby.space-policy/1',
+                    'schema': 'cubby.space-policy/2',
                     'space_id': space_id,
                     'version': next_pver,
                     'prev_policy_id': snap['policy_head'],
@@ -907,6 +997,7 @@ class SpaceStore:
         icon: Optional[str] = None,
         name: Optional[str] = None,
         hub_device_key: Optional[str] = None,
+        lan_discovery_enabled: Optional[bool] = None,
         base_head_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         with self.lock_for(space_id):
@@ -914,7 +1005,12 @@ class SpaceStore:
                 meta = self.load_space_meta(space_id)
                 meta['icon'] = str(icon).strip()[:16]
                 self.save_space_meta(space_id, meta)
-                if announcement is None and name is None and hub_device_key is None:
+                if (
+                    announcement is None
+                    and name is None
+                    and hub_device_key is None
+                    and lan_discovery_enabled is None
+                ):
                     return {'success': True, 'space_id': space_id, 'icon': meta['icon']}
 
             snap, base, head_id, ident = self._require_writable_head(space_id, base_head_id)
@@ -938,6 +1034,18 @@ class SpaceStore:
                 if len(announcement) > 2000:
                     raise MeshError('bad_request', '空间公告不能超过 2000 字符')
                 base['announcement'] = announcement
+            if lan_discovery_enabled is not None:
+                if not isinstance(lan_discovery_enabled, bool):
+                    raise MeshError('bad_request', 'lan_discovery_enabled 必须是布尔值')
+                acct = str(ident.get('account_pub') or '')
+                is_owner = acct == str(base.get('owner_account') or '')
+                admin_perms = _admin_perms_map(snap.get('policy') or {}).get(acct, set())
+                if not is_owner and 'manage_network' not in admin_perms:
+                    raise MeshError(
+                        'policy_permission_denied',
+                        '该账号未被授予管理空间局域网发现开关的权限',
+                    )
+                base['lan_discovery_enabled'] = lan_discovery_enabled
 
             draft = self._next_roster_draft(
                 base,
@@ -1183,7 +1291,7 @@ class SpaceStore:
             pol_res = self.agent.call_json(
                 'crypto.sign_space_policy',
                 {
-                    'schema': 'cubby.space-policy/1',
+                    'schema': 'cubby.space-policy/2',
                     'space_id': space_id,
                     'version': next_pver,
                     'prev_policy_id': snap['policy_head'],
@@ -1786,6 +1894,17 @@ class SpaceStore:
                     local_certs,
                     policies_by_id=cand_policies,
                 )
+                if len(snap['roster_heads']) > 1 and len(ros.get('parents') or []) == 1:
+                    parent_obj = local_rosters.get(str((ros.get('parents') or [])[0]))
+                    if isinstance(parent_obj, dict) and (
+                        ros.get('channels') != parent_obj.get('channels')
+                        or ros.get('lan_discovery_enabled')
+                        != parent_obj.get('lan_discovery_enabled')
+                    ):
+                        raise MeshError(
+                            'space_conflicted',
+                            '空间存在名单分叉冲突，解决冲突前禁止修改频道或局域网发现开关',
+                        )
                 if rid not in local_rosters:
                     local_rosters[rid] = ros
                     atomic_write_json(self.space_dir(space_id) / 'rosters' / f'{rid}.json', ros)
@@ -1963,6 +2082,8 @@ class SpaceStore:
             'can_rotate_subnet': False,
             'can_publish_service': False,
             'can_toggle_tun': False,
+            'can_manage_channels': False,
+            'can_manage_network': False,
             'can_pair_devices': bool(ident.get('initialized') and ident.get('primary')),
         }
         policy = snap.get('policy')
@@ -2009,6 +2130,8 @@ class SpaceStore:
                 caps['can_issue_auto'] = True
                 caps['can_rotate_subnet'] = True
                 caps['can_set_admins'] = is_primary
+                caps['can_manage_channels'] = True
+                caps['can_manage_network'] = True
         elif role == 'admin' and not conflicted:
             perms = admin_map.get(acct, set())
             caps['can_approve'] = 'approve_join' in perms
@@ -2016,10 +2139,14 @@ class SpaceStore:
             caps['can_edit_announcement'] = 'announcement' in perms
             caps['can_remove_member'] = 'remove_member' in perms
             caps['can_issue_auto'] = 'issue_auto_invite' in perms
+            caps['can_manage_channels'] = 'manage_channels' in perms
+            caps['can_manage_network'] = 'manage_network' in perms
             caps['can_write_roster'] = any([
                 caps['can_approve'],
                 caps['can_edit_announcement'],
                 caps['can_remove_member'],
+                caps['can_manage_channels'],
+                caps['can_manage_network'],
             ])
 
         return role, caps
@@ -2058,6 +2185,7 @@ class SpaceStore:
                 'tun_effective': False,
                 'hub_device_key': None,
                 'announcement': '',
+                'lan_discovery_enabled': False,
             }
 
         role, caps = self.compute_role_and_capabilities(snap, ident)
@@ -2114,6 +2242,7 @@ class SpaceStore:
             'tun_effective': tun_effective,
             'hub_device_key': eff.get('hub_device_key'),
             'announcement': str(eff.get('announcement') or ''),
+            'lan_discovery_enabled': bool(eff.get('lan_discovery_enabled')),
         }
 
 

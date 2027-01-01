@@ -96,6 +96,13 @@ class MeshCoordinator:
         self._sync_thread: Optional[threading.Thread] = None
         self._started = False
 
+        self._lan_gateway_hook: Optional[Callable[[List[Dict[str, Any]]], None]] = None
+        self._lan_local_opt_in_provider: Optional[Callable[[str], bool]] = None
+        self._lan_local_opt_in: Dict[str, bool] = {}
+        self._chat_rpc_handler: Optional[
+            Callable[[str, str, str, Dict[str, Any], bytes], Tuple[Dict[str, Any], bytes]]
+        ] = None
+
     def setting(self, key: str, default: Any = None) -> Any:
         if callable(self._setting_getter):
             try:
@@ -104,6 +111,103 @@ class MeshCoordinator:
             except Exception:
                 return default
         return default
+
+    # ── LAN gateway hooks: authoritative snapshots & local opt-in ──────────
+
+    def set_lan_gateway_hook(
+        self,
+        hook: Optional[Callable[[List[Dict[str, Any]]], None]],
+    ) -> None:
+        self._lan_gateway_hook = hook
+
+    def set_local_lan_opt_in_provider(
+        self,
+        provider: Optional[Callable[[str], bool]],
+    ) -> None:
+        self._lan_local_opt_in_provider = provider
+
+    def set_local_lan_opt_in(self, space_id: str, enabled: bool) -> None:
+        self._lan_local_opt_in[str(space_id)] = bool(enabled)
+        self.notifier.bump()
+
+    def is_local_lan_opted_in(self, space_id: str) -> bool:
+        provider = self._lan_local_opt_in_provider
+        if provider is not None:
+            try:
+                return bool(provider(str(space_id)))
+            except Exception:
+                return False
+        return bool(self._lan_local_opt_in.get(str(space_id)))
+
+    def lan_gateway_snapshots(self) -> List[Dict[str, Any]]:
+        """Authoritative per-space LAN snapshot derived from effective (LCA) rosters."""
+        acct = self.get_account() if self.agent.available else {}
+        local_dkey = str(acct.get('device_key') or '')
+        snapshots: List[Dict[str, Any]] = []
+        for sid in self.store.list_space_ids():
+            try:
+                snap = self.store.load_space_snapshot(sid)
+            except Exception:
+                continue
+            eff = snap.get('effective_roster')
+            if not isinstance(eff, dict):
+                continue
+            dev_map = _all_devices_map(eff)
+            local_vip = ''
+            if local_dkey and local_dkey in dev_map:
+                local_vip = str(dev_map[local_dkey][1].get('vip') or '')
+            allowed_peer_vips = sorted({
+                str(dev.get('vip') or '')
+                for dkey, (_acct, dev) in dev_map.items()
+                if dkey != local_dkey and str(dev.get('vip') or '')
+            })
+            snapshots.append({
+                'space_id': sid,
+                'local_vip': local_vip,
+                'lan_discovery_enabled': bool(eff.get('lan_discovery_enabled')),
+                'allowed_peer_vips': allowed_peer_vips,
+            })
+        return snapshots
+
+    def authoritative_lan_snapshot(self) -> List[Dict[str, Any]]:
+        return self.lan_gateway_snapshots()
+
+    def lan_gateway_snapshot(self, space_id: str) -> Optional[Dict[str, Any]]:
+        for item in self.lan_gateway_snapshots():
+            if item.get('space_id') == space_id:
+                return item
+        return None
+
+    def lan_snapshots(self) -> List[Dict[str, Any]]:
+        return self.lan_gateway_snapshots()
+
+    def _notify_lan_gateway(self) -> None:
+        hook = self._lan_gateway_hook
+        if hook is None:
+            return
+        try:
+            hook(self.lan_gateway_snapshots())
+        except Exception as exc:
+            log.debug('[group-mesh] lan_gateway hook skipped: %s', exc)
+
+    def notify_lan_gateway(self) -> None:
+        self._notify_lan_gateway()
+
+    def set_chat_rpc_handler(
+        self,
+        handler: Optional[
+            Callable[[str, str, str, Dict[str, Any], bytes], Tuple[Dict[str, Any], bytes]]
+        ],
+    ) -> None:
+        self._chat_rpc_handler = handler
+
+    def set_chat_handler(
+        self,
+        handler: Optional[
+            Callable[[str, str, str, Dict[str, Any], bytes], Tuple[Dict[str, Any], bytes]]
+        ],
+    ) -> None:
+        self._chat_rpc_handler = handler
 
     # ── Lifecycle (`start` / `stop` / `on_settings_changed`) ───────────────
 
@@ -243,8 +347,12 @@ class MeshCoordinator:
         if op == 'account.sync_personal_space':
             if peer_acct != str(ident.get('account_pub') or ''):
                 raise MeshError('forbidden_writer_device', '仅同账号设备可同步个人默认空间')
-            if ident.get('primary') and isinstance(peer_cert, dict):
-                self.store.auto_enroll_subordinate_in_personal_space(peer_cert)
+            if (
+                ident.get('primary')
+                and isinstance(peer_cert, dict)
+                and self.store.auto_enroll_subordinate_in_personal_space(peer_cert)
+            ):
+                self._notify_lan_gateway()
             acct_meta = self.store.load_account_meta()
             personal_id = acct_meta.get('personal_space_id')
             bundles: List[Dict[str, Any]] = []
@@ -356,6 +464,17 @@ class MeshCoordinator:
         if op.startswith('file.'):
             return self.files.handle_inbound_file_op(op, space_id, peer_dkey, params, payload)
 
+        if op in ('chat.push', 'chat.sync', 'chat.fetch_blob'):
+            handler = self._chat_rpc_handler
+            if handler is None:
+                raise MeshError('unsupported', f'聊天 P2P 操作尚未启用: {op}')
+            result, raw = handler(op, space_id, peer_dkey, params, payload)
+            if isinstance(result, dict) and (
+                result.get('accepted') is True or bool(result.get('messages'))
+            ):
+                self.notifier.bump()
+            return result, raw
+
         raise MeshError('unsupported', f'未知的 P2P RPC 操作: {op}')
 
     def _handle_inbound_join_request(
@@ -453,6 +572,7 @@ class MeshCoordinator:
             'last_selected_space_id': personal_id,
         })
         self._publish_space_registration(personal_id)
+        self._notify_lan_gateway()
         self.notifier.bump()
         return {
             'success': True,
@@ -547,6 +667,7 @@ class MeshCoordinator:
         )
         self.ensure_listener()
         self._ensure_personal_space_after_recovery()
+        self._notify_lan_gateway()
         self.notifier.bump()
         return {'success': True, 'account': self.get_account()}
 
@@ -601,6 +722,7 @@ class MeshCoordinator:
                     except Exception:
                         continue
         self._ensure_personal_space_after_recovery()
+        self._notify_lan_gateway()
         self.notifier.bump()
         return {
             'success': True,
@@ -812,6 +934,7 @@ class MeshCoordinator:
         meta['last_selected_space_id'] = sid
         self.store.save_account_meta(meta)
         self._publish_space_registration(sid)
+        self._notify_lan_gateway()
         self.notifier.bump()
         return {'success': True, **created}
 
@@ -1132,7 +1255,9 @@ class MeshCoordinator:
 
     def update_space_meta(self, space_id: str, **kwargs: Any) -> Dict[str, Any]:
         res = self.store.update_space_meta(space_id, **kwargs)
-        self._wake_sync_and_bump(reconcile_tun='hub_device_key' in kwargs)
+        self._wake_sync_and_bump(
+            reconcile_tun='hub_device_key' in kwargs or 'lan_discovery_enabled' in kwargs
+        )
         return res
 
     def leave_space(self, space_id: str) -> Dict[str, Any]:
@@ -1375,12 +1500,18 @@ class MeshCoordinator:
                 local_vip = str(dev_map[local_dkey][1].get('vip') or '')
                 hub_dkey = str(eff.get('hub_device_key') or '')
                 hub_forwarding = is_hub_role or (hub_dkey == local_dkey)
+                lan_raw_reflect = (
+                    bool(eff.get('lan_discovery_enabled'))
+                    and bool(local_vip)
+                    and self.is_local_lan_opted_in(sid)
+                )
                 virtual_spaces.append({
                     'space_id': sid,
                     'subnet': subnet_str,
                     'local_vip': local_vip,
                     'enabled': True,
                     'hub_forwarding': hub_forwarding,
+                    'lan_raw_reflect': lan_raw_reflect,
                 })
 
                 regs = self.store.load_registrations(sid)
@@ -1426,6 +1557,12 @@ class MeshCoordinator:
         }
 
     def reconcile_tun(self, *, ignore_unavailable: bool = False) -> Dict[str, Any]:
+        try:
+            return self._reconcile_tun_once(ignore_unavailable=ignore_unavailable)
+        finally:
+            self._notify_lan_gateway()
+
+    def _reconcile_tun_once(self, *, ignore_unavailable: bool = False) -> Dict[str, Any]:
         if not self.agent.available:
             return {'applied': False}
         acct = self.get_account()
@@ -1557,6 +1694,7 @@ class MeshCoordinator:
             self.agent.call_json('tun.stop')
         except Exception:
             pass
+        self._notify_lan_gateway()
         rc = int(self._service_runner(binary, ['--uninstall-service']))
         if rc <= 32:
             raise MeshError('cancelled', '用户取消了管理员提权请求')
@@ -1632,6 +1770,8 @@ class MeshCoordinator:
             'can_rotate_subnet': False,
             'can_publish_service': False,
             'can_toggle_tun': False,
+            'can_manage_channels': False,
+            'can_manage_network': False,
             'can_pair_devices': bool(acct.get('initialized') and acct.get('primary')),
         }
 
@@ -1751,6 +1891,8 @@ class MeshCoordinator:
                 self.reconcile_tun(ignore_unavailable=True)
             except Exception as exc:
                 log.debug('[group-mesh] background TUN reconcile skipped: %s', exc)
+        else:
+            self._notify_lan_gateway()
         self.notifier.bump()
         self._sync_wake.set()
 

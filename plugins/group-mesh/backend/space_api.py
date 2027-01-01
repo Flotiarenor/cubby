@@ -176,7 +176,14 @@ class SpaceApi:
         def _act() -> Dict[str, Any]:
             sid = self._rules.require_space_id(o, space_id)
             allowed = {}
-            for k in ('announcement', 'icon', 'name', 'hub_device_key', 'base_head_id'):
+            for k in (
+                'announcement',
+                'icon',
+                'name',
+                'hub_device_key',
+                'lan_discovery_enabled',
+                'base_head_id',
+            ):
                 if k in o:
                     allowed[k] = o[k]
             return self._coord.update_space_meta(sid, **allowed)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
+from shell.groupmesh.agent_bridge import MeshError
 from shell.groupmesh.coordinator import MeshCoordinator
 
 
@@ -45,3 +46,24 @@ class TunApi:
         o = self._rules.opts(opts)
         timeout = float(o.get('poll_timeout') or 8.0)
         return self._rules.run(lambda: self._coord.uninstall_tun_service(poll_timeout=timeout))
+
+    def _lan_not_implemented(self) -> Dict[str, Any]:
+        def _act() -> Dict[str, Any]:
+            raise MeshError('unsupported', 'M2 LAN 网关能力尚未接入')
+
+        return self._rules.run(_act)
+
+    def list_lan_interfaces(self, opts: Any = None) -> Dict[str, Any]:
+        return self._lan_not_implemented()
+
+    def set_local_lan_discovery(self, opts: Any = None) -> Dict[str, Any]:
+        return self._lan_not_implemented()
+
+    def publish_manual_lan_room(self, opts: Any = None) -> Dict[str, Any]:
+        return self._lan_not_implemented()
+
+    def withdraw_lan_room(self, opts: Any = None) -> Dict[str, Any]:
+        return self._lan_not_implemented()
+
+    def get_lan_gateway_status(self, opts: Any = None) -> Dict[str, Any]:
+        return self._lan_not_implemented()

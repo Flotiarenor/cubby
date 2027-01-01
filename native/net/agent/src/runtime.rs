@@ -23,10 +23,10 @@ use cubby_net_crypto::keys::{
     export_recovery_kit, import_recovery_kit, random_bytes,
 };
 use cubby_net_crypto::records::{
-    compute_policy_id, compute_roster_id, sign_auto_token, sign_device_cert,
-    sign_device_registration, sign_space_policy, sign_space_roster, verify_auto_token,
-    verify_device_cert, verify_device_registration, verify_space_policy,
-    verify_space_roster_signature,
+    compute_chat_message_id, compute_policy_id, compute_roster_id, sign_auto_token,
+    sign_chat_message, sign_device_cert, sign_device_registration, sign_space_policy,
+    sign_space_roster, verify_auto_token, verify_chat_message, verify_device_cert,
+    verify_device_registration, verify_space_policy, verify_space_roster_signature,
 };
 use cubby_net_crypto::tls::{
     AuthenticatedPeer, ClientPairClaim, PqPskTable, accept_pq_tls_server, build_client_config,
@@ -41,6 +41,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex, Semaphore, oneshot};
 use tokio::task::JoinHandle;
 
+use crate::lan_gateway::LanGateway;
 use crate::netd_client::{
     TunnelPlan, assemble_tunnel_v3_snapshot, call_netd, default_netd_ipc_path,
 };
@@ -114,6 +115,7 @@ struct AgentInner {
     inbound_waiters: Mutex<InboundWaiterMap>,
     inbound_sem: Arc<Semaphore>,
     next_rpc_id: AtomicU64,
+    lan_gateway: LanGateway,
 }
 
 #[derive(Clone)]
@@ -140,6 +142,7 @@ impl AgentHandle {
                 inbound_waiters: Mutex::new(HashMap::new()),
                 inbound_sem: Arc::new(Semaphore::new(MAX_INFLIGHT_RPCS)),
                 next_rpc_id: AtomicU64::new(1),
+                lan_gateway: LanGateway::new(),
             }),
         })
     }
@@ -382,6 +385,20 @@ impl AgentHandle {
                 .cmd_sign_space_roster(&body)
                 .await
                 .map(|v| (v, Vec::new())),
+            "crypto.compute_chat_message_id" => {
+                let msg_id =
+                    compute_chat_message_id(&body).map_err(|e| (e.code(), e.to_string()))?;
+                Ok((json!({ "msg_id": msg_id }), Vec::new()))
+            }
+            "crypto.sign_chat_message" => self
+                .cmd_sign_chat_message(&body)
+                .await
+                .map(|v| (v, Vec::new())),
+            "crypto.verify_chat_message" => {
+                let msg_id =
+                    verify_chat_message(&body).map_err(|e| (e.code(), e.to_string()))?;
+                Ok((json!({ "valid": true, "msg_id": msg_id }), Vec::new()))
+            }
             "crypto.verify_space_roster" => {
                 let roster_id =
                     verify_space_roster_signature(&body).map_err(|e| (e.code(), e.to_string()))?;
@@ -435,6 +452,12 @@ impl AgentHandle {
                 .map(|v| (v, Vec::new())),
             "tun.status" => self.cmd_tun_status(&body).await.map(|v| (v, Vec::new())),
             "tun.stop" => self.cmd_tun_stop(&body).await.map(|v| (v, Vec::new())),
+            other if other.starts_with("lan.") => {
+                self.inner
+                    .lan_gateway
+                    .dispatch(other, body, raw_payload)
+                    .await
+            }
             other => Err((
                 "bad_request",
                 format!("unknown or forbidden agent method: {other}"),
@@ -840,6 +863,21 @@ impl AgentHandle {
         let (roster, roster_id) =
             sign_space_roster(dev, draft).map_err(|e| (e.code(), e.to_string()))?;
         Ok(json!({ "roster": roster, "roster_id": roster_id }))
+    }
+
+    async fn cmd_sign_chat_message(&self, draft: &Value) -> Result<Value, (&'static str, String)> {
+        let id = self.inner.identity.lock().await;
+        let dev = id
+            .device
+            .as_ref()
+            .ok_or_else(|| ("not_initialized", "device not initialized".to_owned()))?;
+        let message = sign_chat_message(dev, draft).map_err(|e| (e.code(), e.to_string()))?;
+        let msg_id = message
+            .get("msg_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        Ok(json!({ "message": message, "msg_id": msg_id }))
     }
 
     async fn cmd_sign_registration(&self, draft: &Value) -> Result<Value, (&'static str, String)> {
@@ -1458,6 +1496,7 @@ impl AgentHandle {
                 "peer_wg_public": BASE64_STANDARD.encode(peer.wg_public),
                 "peer_device_name": peer.device_name,
                 "peer_cert": peer.cert,
+                "peer_capabilities": peer.peer_capabilities,
                 "space_id": space_id,
                 "params": params,
             }
@@ -1614,6 +1653,7 @@ impl AgentHandle {
                 "peer_account_pub": BASE64_STANDARD.encode(session.peer_info.account_pub),
                 "peer_wg_public": BASE64_STANDARD.encode(session.peer_info.wg_public),
                 "peer_cert": session.peer_info.cert,
+                "peer_capabilities": session.peer_info.peer_capabilities,
                 "response": resp_body,
             }),
             resp_frame.payload,
