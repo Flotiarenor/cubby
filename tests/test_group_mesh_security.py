@@ -285,9 +285,18 @@ class GroupMeshSecurityRegressionTests(unittest.TestCase):
         for r in (owner_root, attacker_root, recover_root):
             r.mkdir(parents=True, exist_ok=True)
 
-        owner_coord = MeshCoordinator(owner_root / 'group-mesh', owner_root, agent_binary=agent_bin)
-        attacker_coord = MeshCoordinator(attacker_root / 'group-mesh', attacker_root, agent_binary=agent_bin)
-        recover_coord = MeshCoordinator(recover_root / 'group-mesh', recover_root, agent_binary=agent_bin)
+        def setting_getter(key, default=None):
+            return {'bind': '127.0.0.1', 'port': 0}.get(key, default)
+
+        owner_coord = MeshCoordinator(
+            owner_root / 'group-mesh', owner_root, setting_getter=setting_getter, agent_binary=agent_bin
+        )
+        attacker_coord = MeshCoordinator(
+            attacker_root / 'group-mesh', attacker_root, setting_getter=setting_getter, agent_binary=agent_bin
+        )
+        recover_coord = MeshCoordinator(
+            recover_root / 'group-mesh', recover_root, setting_getter=setting_getter, agent_binary=agent_bin
+        )
         try:
             owner_coord.create_account('Owner', 'Owner-PC')
             attacker_coord.create_account('Attacker', 'Attacker-PC')
