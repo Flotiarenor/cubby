@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, cast
@@ -33,28 +34,46 @@ from .space_dag import (
 log = logging.getLogger(__name__)
 
 CHUNK_SIZE = 256 * 1024
-MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024
-MAX_STAGING_BYTES = 64 * 1024 * 1024
+MAX_ATTACHMENT_BYTES = 256 * 1024 * 1024
+_DEFAULT_STAGING_TOTAL_BYTES = 512 * 1024 * 1024
+MAX_STAGING_TOTAL_BYTES = _DEFAULT_STAGING_TOTAL_BYTES
+MAX_STAGING_BYTES = MAX_STAGING_TOTAL_BYTES
 MAX_CONCURRENT_UPLOADS = 8
 ORPHAN_TTL_SECONDS = 10 * 60
-MAX_CACHE_BYTES = 256 * 1024 * 1024
+MAX_CACHE_BYTES = 1024 * 1024 * 1024
 MAX_CONCURRENT_FETCH_TASKS = 8
+MAX_THUMB_BYTES = 32 * 1024
+MAX_DURATION_MS = 86_400_000
 INLINE_IMAGE_MIME_WHITELIST = frozenset({
     'image/png',
     'image/jpeg',
     'image/webp',
     'image/gif',
 })
+INLINE_VIDEO_MIME_WHITELIST = frozenset({
+    'video/mp4',
+    'video/webm',
+})
+INLINE_PREVIEW_MIME_WHITELIST = INLINE_IMAGE_MIME_WHITELIST | INLINE_VIDEO_MIME_WHITELIST
+THUMB_MIME_WHITELIST = frozenset({
+    'image/png',
+    'image/jpeg',
+    'image/webp',
+})
 INLINE_IMAGE_MIMES = INLINE_IMAGE_MIME_WHITELIST
 ALLOWED_INLINE_IMAGE_MIMES = INLINE_IMAGE_MIME_WHITELIST
 
 
-def is_inline_preview_mime(mime: Any) -> bool:
+def is_inline_image_mime(mime: Any) -> bool:
     return isinstance(mime, str) and mime.strip().lower() in INLINE_IMAGE_MIME_WHITELIST
 
 
-def is_inline_image_mime(mime: Any) -> bool:
-    return is_inline_preview_mime(mime)
+def is_inline_video_mime(mime: Any) -> bool:
+    return isinstance(mime, str) and mime.strip().lower() in INLINE_VIDEO_MIME_WHITELIST
+
+
+def is_inline_preview_mime(mime: Any) -> bool:
+    return is_inline_image_mime(mime) or is_inline_video_mime(mime)
 
 
 def _safe_header_filename(name: str) -> str:
@@ -75,7 +94,7 @@ def response_headers_for_attachment(name: str, mime: str) -> Dict[str, str]:
 
 
 def attachment_kind_for_mime(mime: str) -> str:
-    return 'image' if is_inline_preview_mime(mime) else 'file'
+    return 'image' if is_inline_image_mime(mime) else 'file'
 
 
 def _inside_or_equal(child: Path, parent: Path) -> bool:
@@ -100,6 +119,57 @@ def _file_sha256(path: Path) -> str:
                 break
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _detect_thumb_image_mime(data: bytes) -> str:
+    if data.startswith(b'\x89PNG\r\n\x1a\n'):
+        return 'image/png'
+    if data.startswith(b'\xff\xd8\xff'):
+        return 'image/jpeg'
+    if len(data) >= 12 and data[:4] == b'RIFF' and data[8:12] == b'WEBP':
+        return 'image/webp'
+    return ''
+
+
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    tmp: Optional[Path] = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f'.{path.name}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp')
+        with open(tmp, 'wb') as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        last_error: Optional[OSError] = None
+        for attempt in range(9):
+            try:
+                os.replace(tmp, path)
+                last_error = None
+                break
+            except OSError as exc:
+                if os.name != 'nt' or not (
+                    isinstance(exc, PermissionError)
+                    or getattr(exc, 'winerror', None) in (5, 32)
+                ):
+                    raise
+                last_error = exc
+                if attempt < 8:
+                    time.sleep(0.005 * (attempt + 1))
+        if last_error is not None:
+            raise last_error
+    except OSError as exc:
+        if tmp is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise MeshError('chat_storage_full', f'写入附件缩略图失败: {exc}') from exc
+
+
+def _staging_limit_bytes() -> int:
+    if MAX_STAGING_TOTAL_BYTES != _DEFAULT_STAGING_TOTAL_BYTES:
+        return MAX_STAGING_TOTAL_BYTES
+    return MAX_STAGING_BYTES
 
 
 class ChatBlobStore:
@@ -157,6 +227,15 @@ class ChatBlobStore:
 
     def cache_root(self, space_id: str) -> Path:
         return self.blobs_root(space_id) / 'cache'
+
+    def thumbs_root(self, space_id: str) -> Path:
+        return self.blobs_root(space_id) / 'thumbs'
+
+    def thumb_path(self, space_id: str, sha256: str) -> Path:
+        return self.thumbs_root(space_id) / sha256
+
+    def thumb_meta_path(self, space_id: str, sha256: str) -> Path:
+        return self.thumbs_root(space_id) / f'{sha256}.json'
 
     def attachment_index_path(self, space_id: str) -> Path:
         return self.blobs_root(space_id) / 'attachment-index.json'
@@ -285,6 +364,97 @@ class ChatBlobStore:
         except Exception as exc:
             raise MeshError('chat_storage_full', f'写入上传状态失败: {exc}') from exc
 
+    def _validate_thumb_input(
+        self,
+        thumb_b64: Any,
+        thumb_mime: Any,
+    ) -> Optional[Tuple[str, bytes]]:
+        if thumb_b64 is None or thumb_b64 == '':
+            return None
+        if not isinstance(thumb_b64, str):
+            raise MeshError('bad_request', 'thumb_b64 必须是字符串')
+        try:
+            raw = base64.b64decode(thumb_b64, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise MeshError('bad_request', 'thumb_b64 不是合法 Base64') from exc
+        if not raw:
+            raise MeshError('bad_request', '缩略图内容不能为空')
+        if len(raw) > MAX_THUMB_BYTES:
+            raise MeshError('size_exceeded', '缩略图大小不能超过 32 KiB')
+        if not isinstance(thumb_mime, str):
+            raise MeshError('bad_request', 'thumb_mime 必须是字符串')
+        mime = thumb_mime.strip().lower()
+        if mime not in THUMB_MIME_WHITELIST:
+            raise MeshError('bad_request', '缩略图 MIME 仅支持 image/png / image/jpeg / image/webp')
+        detected = _detect_thumb_image_mime(raw)
+        if not detected or detected != mime:
+            raise MeshError('bad_request', '缩略图文件魔数与 MIME 不匹配')
+        return mime, raw
+
+    @staticmethod
+    def _validate_duration_ms(duration_ms: Any) -> Optional[int]:
+        if duration_ms is None:
+            return None
+        if not _is_strict_int(duration_ms):
+            raise MeshError('bad_request', 'duration_ms 必须是非负整数')
+        value = int(duration_ms)
+        if value < 0 or value > MAX_DURATION_MS:
+            raise MeshError('bad_request', 'duration_ms 超出允许范围')
+        return value
+
+    def _write_thumb_artifacts_from_meta(
+        self,
+        space_id: str,
+        sha256: str,
+        meta: Dict[str, Any],
+    ) -> None:
+        thumb: Optional[Tuple[str, bytes]] = None
+        thumb_b64 = meta.get('thumb_b64')
+        if isinstance(thumb_b64, str) and thumb_b64:
+            thumb = self._validate_thumb_input(thumb_b64, meta.get('thumb_mime'))
+        duration_raw = meta.get('duration_ms')
+        duration: Optional[int] = None
+        if _is_strict_int(duration_raw) and 0 <= int(duration_raw) <= MAX_DURATION_MS:
+            duration = int(duration_raw)
+        if thumb is None and duration is None:
+            return
+        if thumb is not None:
+            _atomic_write_bytes(self.thumb_path(space_id, sha256), thumb[1])
+        payload = {
+            'mime': thumb[0] if thumb is not None else '',
+            'duration_ms': duration,
+        }
+        try:
+            atomic_write_json(self.thumb_meta_path(space_id, sha256), payload)
+        except MeshError as exc:
+            raise MeshError('chat_storage_full', f'保存附件缩略图元数据失败: {exc.message}') from exc
+        except Exception as exc:
+            raise MeshError('chat_storage_full', f'保存附件缩略图元数据失败: {exc}') from exc
+
+    def attachment_thumb_meta(self, space_id: str, sha256: str) -> Optional[Dict[str, Any]]:
+        if len(sha256) != 64 or not all(ch in '0123456789abcdef' for ch in sha256):
+            return None
+        has_thumb = self.thumb_path(space_id, sha256).is_file()
+        raw_meta = read_json_or(self.thumb_meta_path(space_id, sha256), {})
+        meta: Dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
+        duration_raw = meta.get('duration_ms')
+        duration = (
+            int(duration_raw)
+            if _is_strict_int(duration_raw) and 0 <= int(duration_raw) <= MAX_DURATION_MS
+            else None
+        )
+        if not has_thumb and duration is None:
+            return None
+        raw_mime = meta.get('mime')
+        mime = raw_mime.strip().lower() if isinstance(raw_mime, str) else ''
+        if mime not in THUMB_MIME_WHITELIST:
+            mime = ''
+        return {
+            'has_thumb': has_thumb,
+            'mime': mime,
+            'duration_ms': duration,
+        }
+
     def _remove_upload_files(self, space_id: str, upload_id: str, *, remove_meta: bool = True) -> None:
         paths = [
             self.part_path(space_id, upload_id),
@@ -382,6 +552,9 @@ class ChatBlobStore:
         mime: Any,
         total_size: Any,
         expected_sha256: Any,
+        thumb_b64: Any = None,
+        thumb_mime: Any = None,
+        duration_ms: Any = None,
     ) -> Dict[str, Any]:
         self.store.space_dir(space_id)
         self._require_space_roster(space_id)
@@ -390,15 +563,21 @@ class ChatBlobStore:
         if not _is_strict_int(total_size) or int(total_size) < 1:
             raise MeshError('bad_request', 'total_size 必须是正整数')
         if int(total_size) > MAX_ATTACHMENT_BYTES:
-            raise MeshError('size_exceeded', '单个附件不能超过 8 MiB')
+            raise MeshError('size_exceeded', '单个附件不能超过 256 MiB')
         expected = validate_sha256(expected_sha256, field='expected_sha256')
+        thumb = self._validate_thumb_input(thumb_b64, thumb_mime)
+        clean_duration = self._validate_duration_ms(duration_ms)
         self.cleanup_orphans(space_id)
         used_bytes, active_uploads = self._staging_usage(space_id)
         if active_uploads >= MAX_CONCURRENT_UPLOADS:
             raise MeshError('rate_limited', '并发附件上传数量超过上限')
-        if used_bytes + int(total_size) > MAX_STAGING_BYTES:
+        if used_bytes + int(total_size) > _staging_limit_bytes():
             raise MeshError('chat_storage_full', '附件暂存空间已满')
         upload_id = uuid.uuid4().hex
+        thumb_mime_clean = thumb[0] if thumb is not None else None
+        thumb_b64_clean = (
+            base64.b64encode(thumb[1]).decode('ascii') if thumb is not None else None
+        )
         meta = {
             'upload_id': upload_id,
             'space_id': space_id,
@@ -413,6 +592,9 @@ class ChatBlobStore:
             'updated_at': now_ts(),
             'finished_at': None,
             'attachment_ref': None,
+            'thumb_mime': thumb_mime_clean,
+            'thumb_b64': thumb_b64_clean,
+            'duration_ms': clean_duration,
         }
         with self._upload_lock(space_id, upload_id):
             self._save_upload_meta(space_id, upload_id, meta)
@@ -537,6 +719,7 @@ class ChatBlobStore:
                     and ready_size == total_size
                     and ready_sha == expected_sha
                 ):
+                    self._write_thumb_artifacts_from_meta(space_id, expected_sha, meta)
                     ref = {
                         'upload_id': uid,
                         'kind': attachment_kind_for_mime(str(meta.get('mime') or '')),
@@ -578,6 +761,7 @@ class ChatBlobStore:
                 os.utime(ready, None)
             except OSError as exc:
                 raise MeshError('chat_storage_full', f'保存附件就绪文件失败: {exc}') from exc
+            self._write_thumb_artifacts_from_meta(space_id, digest, meta)
             ref = {
                 'upload_id': uid,
                 'kind': attachment_kind_for_mime(str(meta.get('mime') or '')),
@@ -963,6 +1147,110 @@ class ChatBlobStore:
                         return meta
         return None
 
+    def _is_attachment_referenced(self, space_id: str, sha256: str) -> bool:
+        checker = getattr(self.chat_store, 'message_references_sha', None)
+        if callable(checker):
+            try:
+                return bool(checker(space_id, sha256))
+            except Exception:
+                return False
+        cdir = self.store.space_dir(space_id) / 'chat'
+        if not cdir.is_dir():
+            return False
+        for path in sorted(cdir.glob('*.messages.jsonl')):
+            try:
+                lines = path.read_bytes().splitlines()
+            except OSError:
+                continue
+            for raw_line in lines:
+                if not raw_line.strip():
+                    continue
+                try:
+                    record = json.loads(raw_line.decode('utf-8'))
+                except (UnicodeDecodeError, ValueError):
+                    continue
+                message = record.get('message') if isinstance(record, dict) else None
+                if not isinstance(message, dict):
+                    continue
+                for att in message.get('attachments') or []:
+                    if isinstance(att, dict) and att.get('sha256') == sha256:
+                        return True
+        return False
+
+    def get_attachment_thumb(self, space_id: str, sha256: Any) -> Dict[str, Any]:
+        self.store.space_dir(space_id)
+        self._require_space_roster(space_id)
+        if not isinstance(sha256, str) or len(sha256) != 64 or not all(
+            ch in '0123456789abcdef' for ch in sha256
+        ):
+            return {'success': False, 'code': 'bad_request', 'error': 'sha256 必须是 64 位小写十六进制'}
+        sha = sha256
+        if not self._is_attachment_referenced(space_id, sha):
+            return {'success': False, 'code': 'not_found', 'error': '附件未被本空间消息引用'}
+        thumb = self.thumb_path(space_id, sha)
+        if not thumb.is_file():
+            return {'success': False, 'code': 'not_found', 'error': '缩略图不存在'}
+        try:
+            if int(thumb.stat().st_size) > MAX_THUMB_BYTES:
+                return {'success': False, 'code': 'not_found', 'error': '缩略图不存在'}
+            raw = thumb.read_bytes()
+        except OSError:
+            return {'success': False, 'code': 'not_found', 'error': '缩略图不可读'}
+        raw_meta = read_json_or(self.thumb_meta_path(space_id, sha), {})
+        meta: Dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
+        raw_mime = meta.get('mime')
+        mime = raw_mime.strip().lower() if isinstance(raw_mime, str) else ''
+        if mime not in THUMB_MIME_WHITELIST:
+            mime = _detect_thumb_image_mime(raw)
+        if mime not in THUMB_MIME_WHITELIST:
+            return {'success': False, 'code': 'not_found', 'error': '缩略图不存在'}
+        result: Dict[str, Any] = {
+            'success': True,
+            'sha256': sha,
+            'mime': mime,
+            'data_b64': base64.b64encode(raw).decode('ascii'),
+        }
+        duration_raw = meta.get('duration_ms')
+        if _is_strict_int(duration_raw) and 0 <= int(duration_raw) <= MAX_DURATION_MS:
+            result['duration_ms'] = int(duration_raw)
+        return result
+
+    def get_attachment_preview_info(self, space_id: str, sha256: Any) -> Dict[str, Any]:
+        self.store.space_dir(space_id)
+        self._require_space_roster(space_id)
+        if not isinstance(sha256, str) or len(sha256) != 64 or not all(
+            ch in '0123456789abcdef' for ch in sha256
+        ):
+            return {'success': False, 'code': 'bad_request', 'error': 'sha256 必须是 64 位小写十六进制'}
+        sha = sha256
+        meta = self._scan_message_meta(space_id, sha)
+        if meta is None or not self._is_attachment_referenced(space_id, sha):
+            return {'success': False, 'code': 'not_found', 'error': '附件未被本空间消息引用'}
+        name = str(meta.get('name') or '')
+        mime = str(meta.get('mime') or '')
+        inline_image = is_inline_image_mime(mime)
+        inline_video = is_inline_video_mime(mime)
+        inline = inline_image or inline_video
+        thumb_info = self.attachment_thumb_meta(space_id, sha) or {}
+        return {
+            'success': True,
+            'space_id': space_id,
+            'sha256': sha,
+            'name': name,
+            'kind': str(meta.get('kind') or attachment_kind_for_mime(mime)),
+            'mime': mime,
+            'size': int(meta.get('size') or 0),
+            'state': self.attachment_state(space_id, sha),
+            'inline': inline,
+            'inline_preview': inline,
+            'inline_image': inline_image,
+            'inline_video': inline_video,
+            'preview_type': 'image' if inline_image else ('video' if inline_video else ''),
+            'has_thumb': bool(thumb_info.get('has_thumb')),
+            'duration_ms': thumb_info.get('duration_ms'),
+            'headers': response_headers_for_attachment(name, mime),
+        }
+
     def _peer_candidates(
         self,
         space_id: str,
@@ -1317,6 +1605,8 @@ class ChatBlobStore:
 
     get_chat_attachment_status = attachment_status
     fetch_chat_attachment = fetch_attachment
+    get_chat_attachment_thumb = get_attachment_thumb
+    get_chat_attachment_preview_info = get_attachment_preview_info
 
     # ── safe attachment export ────────────────────────────────────────────
 
@@ -1489,6 +1779,14 @@ class ChatBlobStore:
     @staticmethod
     def is_inline_preview_mime(mime: Any) -> bool:
         return is_inline_preview_mime(mime)
+
+    @staticmethod
+    def is_inline_image_mime(mime: Any) -> bool:
+        return is_inline_image_mime(mime)
+
+    @staticmethod
+    def is_inline_video_mime(mime: Any) -> bool:
+        return is_inline_video_mime(mime)
 
     @staticmethod
     def preview_headers(name: str, mime: str) -> Dict[str, str]:

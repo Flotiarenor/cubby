@@ -87,7 +87,7 @@
                      data-title="文字频道"
                      data-sub="私密频道">
               <div class="gm-chat-stage">
-                <div class="gm-chat-surface">
+                <div class="gm-chat-surface" id="chat-surface">
                   <div class="gm-sr-only" aria-hidden="true">
                     <h2 id="chat-channel-name">综合</h2>
                     <div id="chat-channel-topic"></div>
@@ -98,14 +98,31 @@
                   </div>
                   <div id="chat-notices" class="gm-chat-notices" role="status" aria-live="polite" hidden></div>
                   <div id="chat-messages" class="gm-chat-messages obx-scroll" aria-live="polite"></div>
+                  <div id="chat-drop-overlay" class="gm-chat-drop-overlay" hidden>
+                    <div class="gm-chat-drop-card">
+                      <svg class="obx-icon gm-chat-drop-icon" aria-hidden="true"><use href="#images"></use></svg>
+                      <span>松开即可添加附件</span>
+                    </div>
+                  </div>
                   <div id="chat-compose" class="gm-chat-compose">
                     <div id="chat-reply-bar" class="gm-chat-reply-bar" hidden></div>
                     <div id="chat-attachment-bar" class="gm-chat-attachment-bar" hidden></div>
-                    <div class="gm-chat-input-tray">
+                    <div class="gm-chat-input-tray" id="chat-input-tray">
                       <input type="file" id="chat-file-input" multiple hidden>
-                      <button type="button" class="btn btn-sm gm-chat-attach-btn" id="btn-chat-attach" title="添加附件" aria-label="添加附件">+</button>
+                      <input type="file" id="chat-media-input" accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm" multiple hidden>
+                      <input type="file" id="chat-doc-input" accept=".zip,.7z,.rar,.tar,.gz,.bz2,.xz,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.md,.txt,.csv,.json,.mp3,.wav,.flac,.ogg,.m4a,.opus,*/*" multiple hidden>
                       <textarea id="chat-input" rows="1" placeholder="输入消息，Enter 发送，Shift+Enter 换行" aria-label="消息输入"></textarea>
-                      <button type="button" class="btn btn-sm btn-primary gm-chat-send-btn" id="btn-chat-send">发送</button>
+                      <div class="gm-chat-input-actions">
+                        <button type="button" class="gm-chat-icon-btn gm-chat-send-btn" id="btn-chat-send" title="发送 (Enter)" aria-label="发送">
+                          <svg class="obx-icon" aria-hidden="true"><use href="#corner-down-left"></use></svg>
+                        </button>
+                        <button type="button" class="gm-chat-icon-btn" id="btn-chat-emoji" title="表情" aria-label="表情" aria-haspopup="dialog" aria-expanded="false">
+                          <svg class="obx-icon" aria-hidden="true"><use href="#smile"></use></svg>
+                        </button>
+                        <button type="button" class="gm-chat-icon-btn gm-chat-attach-btn" id="btn-chat-attach" title="添加附件" aria-label="添加附件" aria-haspopup="menu" aria-expanded="false">
+                          <svg class="obx-icon" aria-hidden="true"><use href="#plus"></use></svg>
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -241,8 +258,43 @@
     <!-- OOPZ 风格成员资料浮卡（由 JS 定位与填充） -->
     <div id="profile-popover" class="gm-profile-popover" role="dialog" aria-label="成员资料" hidden></div>
 
-    <!-- 快捷表情回应弹层（由 JS 定位与填充） -->
-    <div id="chat-emoji-popover" class="gm-emoji-popover" role="dialog" aria-label="选择表情回应" hidden></div>
+    <!-- 快捷表情回应 / 输入栏表情插入弹层（由 JS 定位与填充） -->
+    <div id="chat-emoji-popover" class="gm-emoji-popover" role="dialog" aria-label="选择表情" hidden></div>
+
+    <!-- 附件分类菜单（图片或视频 / 文件与压缩包） -->
+    <div id="chat-attach-menu" class="gm-attach-menu" role="menu" aria-label="添加附件" hidden>
+      <button type="button" class="gm-attach-menu-item" role="menuitem" data-attach-pick="media">
+        <svg class="obx-icon" aria-hidden="true"><use href="#images"></use></svg>
+        <span>图片或视频</span>
+      </button>
+      <button type="button" class="gm-attach-menu-item" role="menuitem" data-attach-pick="file">
+        <svg class="obx-icon" aria-hidden="true"><use href="#file-archive"></use></svg>
+        <span>文件与压缩包</span>
+      </button>
+    </div>
+
+    <!-- 内置全屏大图查看器（支持 Esc / 点击遮罩关闭与保存原图） -->
+    <div id="chat-lightbox" class="gm-lightbox" role="dialog" aria-modal="true" aria-label="图片预览" hidden>
+      <div class="gm-lightbox-backdrop" data-lightbox-close="true"></div>
+      <div class="gm-lightbox-toolbar">
+        <div class="gm-lightbox-meta">
+          <span id="chat-lightbox-name" class="gm-lightbox-name"></span>
+          <span id="chat-lightbox-size" class="gm-lightbox-size"></span>
+        </div>
+        <div class="gm-lightbox-actions">
+          <button type="button" class="gm-lightbox-btn" id="btn-chat-lightbox-save" title="保存到本地" aria-label="保存到本地">
+            <svg class="obx-icon" aria-hidden="true"><use href="#download"></use></svg>
+            <span>保存原图</span>
+          </button>
+          <button type="button" class="gm-lightbox-btn gm-lightbox-close" id="btn-chat-lightbox-close" title="关闭 (Esc)" aria-label="关闭">
+            <svg class="obx-icon" aria-hidden="true"><use href="#x"></use></svg>
+          </button>
+        </div>
+      </div>
+      <div class="gm-lightbox-stage" data-lightbox-close="true">
+        <img id="chat-lightbox-img" class="gm-lightbox-img" src="" alt="">
+      </div>
+    </div>
 
     <!-- 弹窗 1：创建或加入空间（由左侧空间图标轨底部 + 按钮触发） -->
     <div id="space-hub-modal" class="modal">

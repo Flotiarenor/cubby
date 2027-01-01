@@ -902,9 +902,9 @@ fn validate_chat_attachment(entry: &Value) -> Result<(), CryptoError> {
         )));
     }
     let size = require_int(attachment, "size")?;
-    if !(1..=8_388_608).contains(&size) {
+    if !(1..=268_435_456).contains(&size) {
         return Err(CryptoError::BadRequest(
-            "attachment size must be 1..=8388608".to_owned(),
+            "attachment size must be 1..=268435456".to_owned(),
         ));
     }
     let sha256 = require_str(attachment, "sha256")?;

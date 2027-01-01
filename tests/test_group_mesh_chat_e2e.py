@@ -67,7 +67,7 @@ def shell_injection() -> str:
         path = SHELL_PUBLIC / name
         if path.is_file():
             parts.append(f'<style>\n{path.read_text(encoding="utf-8")}\n</style>')
-    for js_name in ('toast.js', 'chrome-client.js'):
+    for js_name in ('icons.generated.js', 'toast.js', 'chrome-client.js'):
         path = SHELL_PUBLIC / js_name
         if path.is_file():
             parts.append(f'<script>\n{path.read_text(encoding="utf-8")}\n</script>')
@@ -379,7 +379,53 @@ STUB_JS = r"""
         return Promise.resolve({ success: true, roster_id: 'r_lan', version: 6 });
       }
       if (method === 'get_chat_attachment_status') {
+        var stMap = T.attachmentStatusBySha || {};
+        var stRes = stMap[String(args.sha256 || '')];
+        if (stRes) {
+          return Promise.resolve(JSON.parse(JSON.stringify(stRes)));
+        }
         return Promise.resolve({ success: true, state: 'cached', bytes_done: 10, total_bytes: 10 });
+      }
+      if (method === 'fetch_chat_attachment') {
+        var fMap = T.fetchBySha || {};
+        var fRes = fMap[String(args.sha256 || '')];
+        if (fRes) {
+          return Promise.resolve(JSON.parse(JSON.stringify(fRes)));
+        }
+        return Promise.resolve({ success: true, state: 'cached', bytes_done: 10, total_bytes: 10 });
+      }
+      if (method === 'get_chat_attachment_thumb') {
+        var thMap = T.thumbBySha || {};
+        var thRes = thMap[String(args.sha256 || '')];
+        if (thRes) {
+          return Promise.resolve(JSON.parse(JSON.stringify(thRes)));
+        }
+        return Promise.resolve({ success: false, code: 'not_found' });
+      }
+      if (method === 'save_chat_attachment') {
+        return Promise.resolve({
+          success: true,
+          local_path: 'C:/Downloads/' + String(args.sha256 || '').slice(0, 8) + '.bin'
+        });
+      }
+      if (method === 'chat_begin_attachment_upload') {
+        return Promise.resolve({
+          success: true,
+          upload_id: 'up_' + String(window.__CALLS.length),
+          chunk_size: 262144
+        });
+      }
+      if (method === 'chat_append_attachment_chunk') {
+        return Promise.resolve({ success: true });
+      }
+      if (method === 'chat_finish_attachment_upload') {
+        return Promise.resolve({
+          success: true,
+          attachment_ref: {
+            upload_id: args.upload_id,
+            sha256: 'f'.repeat(64)
+          }
+        });
       }
       if (method === 'wait_changed') {
         return new Promise(function () {});
@@ -989,6 +1035,248 @@ class GroupMeshChatE2ETest(unittest.TestCase):
             "var diag = document.getElementById('lan-diag-body');"
             "return Boolean(diag && diag.textContent.indexOf('公告可见范围') >= 0);"
         ), '诊断面板应显示真实局域网网关状态')
+
+    def test_composer_icon_bar_emoji_insert_and_attach_menu(self) -> None:
+        sid = 'a' * 32
+        data = self._base_data(sid)
+        self._open_with_stub(data)
+        self._dispatch_view('chat:general')
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "return Boolean(document.getElementById('btn-chat-send'));"
+        )))
+
+        info = self.driver.execute_script(
+            "var send = document.getElementById('btn-chat-send');"
+            "var emoji = document.getElementById('btn-chat-emoji');"
+            "var attach = document.getElementById('btn-chat-attach');"
+            "return {"
+            "  sendText: send.textContent.trim(),"
+            "  sendTitle: send.getAttribute('title'),"
+            "  sendAria: send.getAttribute('aria-label'),"
+            "  sendHasSvg: Boolean(send.querySelector('svg use')),"
+            "  emojiHasSvg: Boolean(emoji && emoji.querySelector('svg use')),"
+            "  attachHasSvg: Boolean(attach && attach.querySelector('svg use'))"
+            "};"
+        )
+        self.assertEqual(info['sendText'], '', '发送按钮不得再显示文字「发送」')
+        self.assertEqual(info['sendTitle'], '发送 (Enter)')
+        self.assertEqual(info['sendAria'], '发送')
+        self.assertTrue(info['sendHasSvg'])
+        self.assertTrue(info['emojiHasSvg'])
+        self.assertTrue(info['attachHasSvg'])
+
+        # 表情按钮打开弹层并在光标处插入 Emoji
+        self.driver.execute_script(
+            "var input = document.getElementById('chat-input');"
+            "input.value = '你好世界';"
+            "input.setSelectionRange(2, 2);"
+            "document.getElementById('btn-chat-emoji').click();"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var p = document.getElementById('chat-emoji-popover');"
+            "return Boolean(p && !p.hidden && p.querySelector('[data-chat-insert-emoji]'));"
+        )), '点击表情按钮未打开插入表情弹层')
+        self.driver.execute_script(
+            "document.querySelector('#chat-emoji-popover [data-chat-insert-emoji]').click();"
+        )
+        val = self.driver.execute_script("return document.getElementById('chat-input').value;")
+        self.assertTrue(val.startswith('你好') and val.endswith('世界') and len(val) > 4,
+                        f'Emoji 未正确插入到光标处：{val!r}')
+        self.assertTrue(self.driver.execute_script(
+            "return document.getElementById('chat-send-btn') ? false : "
+            "document.getElementById('btn-chat-send').classList.contains('has-content');"
+        ))
+
+        # + 按钮打开轻量分类菜单（图片或视频 / 文件与压缩包）
+        self.driver.execute_script("document.getElementById('btn-chat-attach').click();")
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var m = document.getElementById('chat-attach-menu');"
+            "return Boolean(m && !m.hidden);"
+        )), '点击 + 未打开附件分类菜单')
+        menu_text = self.driver.execute_script(
+            "return document.getElementById('chat-attach-menu').textContent;"
+        )
+        self.assertIn('图片或视频', menu_text)
+        self.assertIn('文件与压缩包', menu_text)
+        # Esc 关闭分类菜单
+        self.driver.execute_script(
+            "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));"
+        )
+        self.assertTrue(self.driver.execute_script(
+            "return document.getElementById('chat-attach-menu').hidden;"
+        ))
+
+    def test_pending_attachment_thumbnail_preview_and_revoke(self) -> None:
+        sid = 'a' * 32
+        data = self._base_data(sid)
+        self._open_with_stub(data)
+        self._dispatch_view('chat:general')
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "return Boolean(document.getElementById('chat-file-input'));"
+        )))
+
+        self.driver.execute_script(
+            "window.__REVOKED = [];"
+            "var origRevoke = URL.revokeObjectURL.bind(URL);"
+            "URL.revokeObjectURL = function (u) { window.__REVOKED.push(u); return origRevoke(u); };"
+            "var input = document.getElementById('chat-file-input');"
+            "var dt = new DataTransfer();"
+            "var pngBytes = new Uint8Array([137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82]);"
+            "dt.items.add(new File([pngBytes], 'demo.png', {type: 'image/png'}));"
+            "dt.items.add(new File([new Uint8Array([80,75,3,4,1,2,3])], 'pack.zip', {type: 'application/zip'}));"
+            "input.files = dt.files;"
+            "input.dispatchEvent(new Event('change', {bubbles: true}));"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var bar = document.getElementById('chat-attachment-bar');"
+            "return Boolean(bar && !bar.hidden && bar.querySelectorAll('[data-chat-remove-attachment]').length === 2);"
+        )), '待发送附件预览卡片未完成渲染')
+
+        cards = self.driver.execute_script(
+            "var bar = document.getElementById('chat-attachment-bar');"
+            "return {"
+            "  hasImgThumb: Boolean(bar.querySelector('.gm-pending-card--image img.gm-pending-thumb[src^=\"blob:\"]')),"
+            "  hasArchiveCard: Boolean(bar.querySelector('.gm-pending-card--archive')),"
+            "  text: bar.textContent"
+            "};"
+        )
+        self.assertTrue(cards['hasImgThumb'], '图片待发送卡片应渲染 blob: 缩略图')
+        self.assertTrue(cards['hasArchiveCard'], '压缩包待发送卡片应使用 archive 分类样式')
+        self.assertNotIn('· 待发送', cards['text'], '不应再出现旧版纯文字条「· 待发送」')
+
+        # 移除图片卡片应调用 URL.revokeObjectURL 释放内存
+        self.driver.execute_script(
+            "document.querySelector('.gm-pending-card--image [data-chat-remove-attachment]').click();"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "return window.__REVOKED.some(function (u) { return String(u).indexOf('blob:') === 0; });"
+        )), '移除待发送图片后未调用 URL.revokeObjectURL')
+
+    def test_three_tier_media_auto_fetch_lazy_thumb_manual_download_and_lightbox(self) -> None:
+        sid = 'a' * 32
+        tiny_png = (
+            'data:image/png;base64,'
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+        )
+        sha_t1 = '1' * 64
+        sha_t2_vid = '2' * 64
+        sha_t2_big = '3' * 64
+        sha_t3_zip = '4' * 64
+        sha_svg = '5' * 64
+
+        data = self._base_data(sid)
+        data['fetchBySha'] = {
+            sha_t1: {'success': True, 'state': 'cached', 'bytes_done': 1024, 'total_bytes': 1024, 'url': tiny_png},
+            sha_t2_vid: {
+                'success': True,
+                'state': 'cached',
+                'bytes_done': 50000000,
+                'total_bytes': 50000000,
+                'url': 'https://example.com/clip.mp4',
+            },
+            sha_t3_zip: {'success': True, 'state': 'cached', 'bytes_done': 2048, 'total_bytes': 2048},
+        }
+        data['thumbBySha'] = {
+            sha_t2_vid: {'success': True, 'data_url': tiny_png},
+        }
+        data['messagesByKey'][f'{sid}:general'] = [
+            make_message(
+                'm_tiers',
+                'general',
+                '三级展示测试',
+                attachments=[
+                    {'kind': 'image', 'name': 'small.png', 'mime': 'image/png', 'size': 1024, 'sha256': sha_t1},
+                    {
+                        'kind': 'video',
+                        'name': 'raid.mp4',
+                        'mime': 'video/mp4',
+                        'size': 256800000,
+                        'sha256': sha_t2_vid,
+                        'has_thumb': True,
+                        'duration_ms': 196000,
+                    },
+                    {
+                        'kind': 'image',
+                        'name': 'huge.png',
+                        'mime': 'image/png',
+                        'size': 15 * 1024 * 1024,
+                        'sha256': sha_t2_big,
+                    },
+                    {'kind': 'file', 'name': 'mods.zip', 'mime': 'application/zip', 'size': 4096, 'sha256': sha_t3_zip},
+                    {'kind': 'file', 'name': 'evil.svg', 'mime': 'image/svg+xml', 'size': 120, 'sha256': sha_svg},
+                ],
+                arrival_seq=5,
+            )
+        ]
+        self._open_with_stub(data)
+        self._dispatch_view('chat:general')
+
+        # Tier 1 自动拉取并渲染内联图；Tier 2 视频按 has_thumb 懒加载缩略图
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "return Boolean(document.querySelector('[data-attachment-sha=\"" + sha_t1 + "\"] img.gm-media-img'));"
+        )), 'Tier 1 小图未自动拉取并渲染内联图')
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "return Boolean(document.querySelector('[data-attachment-sha=\"" + sha_t2_vid + "\"] img.gm-media-thumb-bg'));"
+        )), 'Tier 2 视频未懒加载缩略图')
+
+        fetched = [c['args'].get('sha256') for c in self._calls('fetch_chat_attachment')]
+        self.assertIn(sha_t1, fetched, 'Tier 1 小图应自动触发 fetch_chat_attachment')
+        self.assertNotIn(sha_t2_vid, fetched, 'Tier 2 视频绝不得自动下载原文件')
+        self.assertNotIn(sha_t2_big, fetched, 'Tier 2 大图绝不得自动下载原文件')
+        self.assertNotIn(sha_t3_zip, fetched, 'Tier 3 压缩包绝不得自动下载')
+        self.assertNotIn(sha_svg, fetched, 'SVG 必须落入 Tier 3 绝不得自动下载')
+
+        # 验证 TG 风格视频卡片（时长 03:16 + 大小 + 播放按钮）与压缩包卡片（压缩包徽标）与 SVG 无 <img>
+        card_check = self.driver.execute_script(
+            "var vid = document.querySelector('[data-attachment-sha=\"" + sha_t2_vid + "\"]');"
+            "var zip = document.querySelector('[data-attachment-sha=\"" + sha_t3_zip + "\"]');"
+            "var svg = document.querySelector('[data-attachment-sha=\"" + sha_svg + "\"]');"
+            "return {"
+            "  vidText: vid ? vid.textContent : '',"
+            "  vidHasPlay: Boolean(vid && vid.querySelector('.gm-media-center-btn')),"
+            "  zipIsArchive: Boolean(zip && zip.classList.contains('gm-file-card--archive')),"
+            "  zipText: zip ? zip.textContent : '',"
+            "  svgTier: svg ? svg.getAttribute('data-tier') : '',"
+            "  svgImgCount: svg ? svg.querySelectorAll('img').length : -1"
+            "};"
+        )
+        self.assertIn('03:16', card_check['vidText'])
+        self.assertTrue(card_check['vidHasPlay'])
+        self.assertTrue(card_check['zipIsArchive'])
+        self.assertIn('压缩包', card_check['zipText'])
+        self.assertEqual(card_check['svgTier'], '3')
+        self.assertEqual(card_check['svgImgCount'], 0, 'SVG 不得渲染为 <img>')
+
+        # 点击 Tier 1 图片打开灯箱，按 Esc 关闭
+        self.driver.execute_script(
+            "document.querySelector('[data-chat-lightbox=\"" + sha_t1 + "\"]').click();"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "return !document.getElementById('chat-lightbox').hidden;"
+        )), '点击内联图片未打开灯箱查看器')
+        self.driver.execute_script(
+            "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));"
+        )
+        self.assertTrue(self.driver.execute_script(
+            "return document.getElementById('chat-lightbox').hidden;"
+        ), '按 Esc 未关闭灯箱查看器')
+
+        # 点击 Tier 2 视频卡片触发手动下载并渲染原生 <video controls>
+        self.driver.execute_script(
+            "document.querySelector('[data-attachment-sha=\"" + sha_t2_vid + "\"] .gm-media-card').click();"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "return Boolean(document.querySelector('[data-attachment-sha=\"" + sha_t2_vid + "\"] video[controls]'));"
+        )), '点击视频卡片缓存完成后未渲染原生 <video controls>')
+
+        # 点击 Tier 3 压缩包下载按钮 -> 完成后显示保存到本地
+        self.driver.execute_script(
+            "document.querySelector('[data-attachment-sha=\"" + sha_t3_zip + "\"] [data-chat-fetch]').click();"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "var z = document.querySelector('[data-attachment-sha=\"" + sha_t3_zip + "\"]');"
+            "return Boolean(z && z.querySelector('[data-chat-save]') && z.textContent.indexOf('保存到本地') >= 0);"
+        )), '压缩包下载完成后未显示「保存到本地」')
 
 
 if __name__ == '__main__':   # pragma: no cover

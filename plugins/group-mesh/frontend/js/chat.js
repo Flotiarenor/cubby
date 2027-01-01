@@ -21,8 +21,28 @@
     'image/webp': true,
     'image/gif': true
   };
+  var VIDEO_MIME_WHITELIST = {
+    'video/mp4': true,
+    'video/webm': true
+  };
+  var ARCHIVE_EXTS = {
+    '.zip': true, '.7z': true, '.rar': true, '.tar': true, '.gz': true,
+    '.bz2': true, '.xz': true, '.tgz': true, '.tbz2': true, '.txz': true
+  };
+  var DOC_EXTS = {
+    '.pdf': true, '.doc': true, '.docx': true, '.xls': true, '.xlsx': true,
+    '.ppt': true, '.pptx': true, '.md': true, '.txt': true, '.csv': true,
+    '.json': true, '.rtf': true, '.odt': true
+  };
+  var AUDIO_EXTS = {
+    '.mp3': true, '.wav': true, '.flac': true, '.ogg': true, '.m4a': true,
+    '.opus': true, '.aac': true, '.wma': true
+  };
+  var TIER1_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
+  var THUMB_MAX_DIM = 320;
+  var THUMB_MAX_BYTES = 24 * 1024;
+  var VIDEO_META_TIMEOUT_MS = 6000;
   var MAX_ATTACHMENTS = 4;
-  var MAX_ATTACHMENT_BYTES = 8388608;
   var MAX_BODY_CHARS = 4000;
   var MAX_BODY_BYTES = 16384;
   var DEFAULT_CHUNK_SIZE = 262144;
@@ -40,6 +60,9 @@
   var deps = null;
   var bound = false;
   var emojiPopoverMsgId = '';
+  var emojiPopoverMode = 'react';
+  var dragCounter = 0;
+  var lightboxSha = '';
   var state = {
     spaceId: '',
     channels: [],
@@ -59,6 +82,9 @@
     pendingAttachments: [],
     uploads: [],
     attachmentStates: {},
+    thumbUrls: {},
+    thumbRequested: {},
+    autoFetchedShas: {},
     savedPaths: {},
     fetchTimers: {},
     noticeItems: [],
@@ -92,6 +118,13 @@
     return value;
   }
 
+  function iconSvg(name, extraClass) {
+    var clean = String(name || '').replace(/^icon:/, '');
+    if (!clean) { return ''; }
+    var cls = extraClass ? ('obx-icon ' + escapeHtml(extraClass)) : 'obx-icon';
+    return '<svg class="' + cls + '" aria-hidden="true"><use href="#' + escapeHtml(clean) + '"></use></svg>';
+  }
+
   function sanitizePreviewUrl(raw) {
     if (typeof raw !== 'string') { return ''; }
     var value = raw.trim();
@@ -105,6 +138,29 @@
     }
     if (/^https?:\/\//i.test(value)) { return value; }
     return '';
+  }
+
+  function sanitizeMediaUrl(raw) {
+    if (typeof raw !== 'string') { return ''; }
+    var value = raw.trim();
+    if (!value) { return ''; }
+    if (/[\u0000-\u001f\u007f]/.test(value)) { return ''; }
+    if (/^data:video\/(mp4|webm);base64,[A-Za-z0-9+/=]+$/i.test(value)) {
+      return value;
+    }
+    if (value.charAt(0) === '/') {
+      return value.charAt(1) === '/' ? '' : value;
+    }
+    if (/^https?:\/\//i.test(value)) { return value; }
+    return '';
+  }
+
+  function sanitizeLocalObjectUrl(raw) {
+    if (typeof raw !== 'string') { return ''; }
+    var value = raw.trim();
+    if (!value || /[\u0000-\u001f\u007f]/.test(value)) { return ''; }
+    if (/^blob:/i.test(value)) { return value; }
+    return sanitizePreviewUrl(value);
   }
 
   function sanitizeColor(raw) {
@@ -343,6 +399,58 @@
     return Object.prototype.hasOwnProperty.call(IMAGE_MIME_WHITELIST, String(mime || '').toLowerCase());
   }
 
+  function isVideoPreviewMime(mime) {
+    return Object.prototype.hasOwnProperty.call(VIDEO_MIME_WHITELIST, String(mime || '').toLowerCase());
+  }
+
+  function extractFileExt(name) {
+    var base = String(name || '').trim().toLowerCase();
+    var slash = Math.max(base.lastIndexOf('/'), base.lastIndexOf('\\'));
+    if (slash >= 0) { base = base.slice(slash + 1); }
+    var dot = base.lastIndexOf('.');
+    if (dot <= 0 || dot === base.length - 1) { return ''; }
+    return base.slice(dot);
+  }
+
+  function formatDuration(ms) {
+    var value = Number(ms);
+    if (!isFinite(value) || value <= 0) { return ''; }
+    var totalSec = Math.max(1, Math.round(value / 1000));
+    var hours = Math.floor(totalSec / 3600);
+    var mins = Math.floor((totalSec % 3600) / 60);
+    var secs = totalSec % 60;
+    if (hours > 0) {
+      return hours + ':' + pad2(mins) + ':' + pad2(secs);
+    }
+    return pad2(mins) + ':' + pad2(secs);
+  }
+
+  function classifyAttachment(att) {
+    var mime = String(att && att.mime ? att.mime : '').toLowerCase().split(';')[0].trim();
+    var name = String(att && att.name ? att.name : '');
+    var ext = extractFileExt(name);
+    var size = Number(att && att.size ? att.size : 0);
+    if (isImagePreviewMime(mime)) {
+      if (size > TIER1_IMAGE_MAX_BYTES) {
+        return { tier: 2, category: 'large-image', ext: ext, icon: 'images', badge: '大图' };
+      }
+      return { tier: 1, category: 'image', ext: ext, icon: 'images', badge: '' };
+    }
+    if (isVideoPreviewMime(mime)) {
+      return { tier: 2, category: 'video', ext: ext, icon: 'film', badge: '视频' };
+    }
+    if (ARCHIVE_EXTS[ext] || /(zip|x-rar|x-7z|x-tar|gzip|x-bzip|x-xz|compressed)/.test(mime)) {
+      return { tier: 3, category: 'archive', ext: ext, icon: 'file-archive', badge: '压缩包' };
+    }
+    if (AUDIO_EXTS[ext] || /^audio\//.test(mime)) {
+      return { tier: 3, category: 'audio', ext: ext, icon: 'music', badge: '音频' };
+    }
+    if (DOC_EXTS[ext] || (mime !== 'text/html' && /^text\//.test(mime)) || mime === 'application/pdf' || mime === 'application/json') {
+      return { tier: 3, category: 'doc', ext: ext, icon: 'file-text', badge: ext ? ext.slice(1).toUpperCase() : '文档' };
+    }
+    return { tier: 3, category: 'file', ext: ext, icon: 'file', badge: ext ? ext.slice(1).toUpperCase() : '文件' };
+  }
+
   function attachmentStateOf(message, attachment, stateMap) {
     var sha = attachment && attachment.sha256 ? String(attachment.sha256) : '';
     if (sha && stateMap && stateMap[sha]) {
@@ -361,18 +469,24 @@
     return { state: 'remote_only' };
   }
 
-  function attachmentStateLabel(entry) {
+  function attachmentProgressPct(entry, fallbackTotal) {
+    var done = Number(entry && entry.bytes_done ? entry.bytes_done : 0);
+    var total = Number(entry && entry.total_bytes ? entry.total_bytes : fallbackTotal || 0);
+    if (total <= 0) { return -1; }
+    return Math.max(0, Math.min(100, Math.round(done * 100 / total)));
+  }
+
+  function attachmentStateLabel(entry, fallbackTotal) {
     var code = entry && entry.state ? String(entry.state) : 'remote_only';
     if (code === 'cached') { return '已缓存'; }
     if (code === 'fetching') {
-      var done = Number(entry.bytes_done || 0);
-      var total = Number(entry.total_bytes || 0);
-      if (total > 0) {
-        return '拉取中 ' + Math.min(100, Math.round(done * 100 / total)) + '%';
+      var pct = attachmentProgressPct(entry, fallbackTotal);
+      if (pct >= 0) {
+        return '已下载 ' + pct + '%';
       }
-      return '拉取中…';
+      return '下载中…';
     }
-    if (code === 'failed') { return '拉取失败'; }
+    if (code === 'failed') { return '下载失败'; }
     if (code === 'evicted') { return '缓存已清理'; }
     if (code === 'ready') { return '待发送'; }
     if (code === 'uploading') { return '上传中'; }
@@ -383,54 +497,210 @@
     var opts = options || {};
     var sha = attachment && attachment.sha256 ? String(attachment.sha256) : '';
     var name = attachment && attachment.name ? String(attachment.name) : '附件';
-    var mime = attachment && attachment.mime ? String(attachment.mime) : 'application/octet-stream';
     var size = Number(attachment && attachment.size ? attachment.size : 0);
+    var sizeText = formatSize(size);
+    var durationText = formatDuration(attachment && attachment.duration_ms);
+    var info = classifyAttachment(attachment);
     var entry = attachmentStateOf(message, attachment, opts.stateMap);
     var code = entry && entry.state ? String(entry.state) : 'remote_only';
-    var previewAllowed = isImagePreviewMime(mime);
-    var actions = [];
+    var saved = sha && opts.savedPaths ? opts.savedPaths[sha] : '';
+    var thumbUrl = (sha && opts.thumbMap && opts.thumbMap[sha])
+      ? sanitizePreviewUrl(opts.thumbMap[sha])
+      : sanitizePreviewUrl(entry && entry.thumb_url);
+    var pct = attachmentProgressPct(entry, size);
+
+    // Tier 1：小图片 / GIF（<= 10 MiB）
+    if (info.tier === 1) {
+      var inlineUrl = code === 'cached' ? sanitizePreviewUrl(entry && entry.url) : '';
+      if (inlineUrl) {
+        return (
+          '<div class="gm-media-tier1" data-attachment-sha="' + escapeHtml(sha) + '" data-tier="1">' +
+            '<button type="button" class="gm-media-img-btn" data-chat-lightbox="' + escapeHtml(sha) + '"' +
+              ' title="查看大图：' + escapeHtml(name) + '">' +
+              '<img class="gm-chat-preview gm-media-img" src="' + escapeHtml(inlineUrl) +
+                '" alt="' + escapeHtml(name) + '" loading="lazy">' +
+            '</button>' +
+            (saved
+              ? '<div class="gm-chat-saved-path">已保存到：<code>' + escapeHtml(saved) + '</code></div>'
+              : '') +
+          '</div>'
+        );
+      }
+      if (code === 'failed') {
+        return (
+          '<div class="gm-media-tier1 gm-media-placeholder is-failed" data-attachment-sha="' + escapeHtml(sha) + '" data-tier="1">' +
+            '<div class="gm-media-ph-icon">' + iconSvg('images') + '</div>' +
+            '<div class="gm-media-ph-text">' +
+              '<span class="gm-chat-attachment-name">' + escapeHtml(name) + '</span>' +
+              '<span class="gm-chat-att-error">' + escapeHtml(String(entry.error || '图片加载失败')) + '</span>' +
+            '</div>' +
+            (sha
+              ? '<button type="button" class="btn btn-sm" data-chat-fetch="' + escapeHtml(sha) + '">重试</button>'
+              : '') +
+          '</div>'
+        );
+      }
+      return (
+        '<div class="gm-media-tier1 gm-media-placeholder" data-attachment-sha="' + escapeHtml(sha) + '" data-tier="1">' +
+          '<div class="gm-media-ph-icon">' + iconSvg('images') + '</div>' +
+          '<div class="gm-media-ph-text">' +
+            '<span class="gm-chat-attachment-name">' + escapeHtml(name) + '</span>' +
+            '<span class="gm-hint-inline">' + escapeHtml(sizeText) + ' · ' +
+              '<span class="gm-chat-att-state" data-state="' + escapeHtml(code) + '">' +
+                escapeHtml(code === 'fetching' ? attachmentStateLabel(entry, size) : '正在加载图片…') +
+              '</span></span>' +
+          '</div>' +
+          (code === 'fetching' && pct >= 0
+            ? '<div class="gm-media-bar"><div class="gm-media-bar-fill" style="width:' + pct + '%"></div></div>'
+            : '') +
+        '</div>'
+      );
+    }
+
+    // Tier 2：大图（> 10 MiB）与视频（mp4 / webm）
+    if (info.tier === 2) {
+      if (code === 'cached') {
+        if (info.category === 'video') {
+          var videoUrl = sanitizeMediaUrl(entry && entry.url);
+          if (videoUrl) {
+            return (
+              '<div class="gm-media-tier2 is-cached" data-attachment-sha="' + escapeHtml(sha) + '" data-tier="2">' +
+                '<div class="gm-media-video-wrap">' +
+                  '<video class="gm-chat-video" controls playsinline preload="metadata"' +
+                    ' src="' + escapeHtml(videoUrl) + '"' +
+                    (thumbUrl ? (' poster="' + escapeHtml(thumbUrl) + '"') : '') + '></video>' +
+                '</div>' +
+                '<div class="gm-media-caption">' +
+                  '<span class="gm-media-caption-name">' + escapeHtml(name) + '</span>' +
+                  '<span class="gm-hint-inline">' +
+                    (durationText ? (escapeHtml(durationText) + ' · ') : '') +
+                    escapeHtml(sizeText) +
+                  '</span>' +
+                  (sha
+                    ? '<button type="button" class="gm-media-save-btn" data-chat-save="' + escapeHtml(sha) + '">' +
+                        iconSvg('download') + '<span>保存到本地</span></button>'
+                    : '') +
+                '</div>' +
+                (saved ? '<div class="gm-chat-saved-path">已保存到：<code>' + escapeHtml(saved) + '</code></div>' : '') +
+              '</div>'
+            );
+          }
+        } else {
+          var largeImgUrl = sanitizePreviewUrl(entry && entry.url);
+          if (largeImgUrl) {
+            return (
+              '<div class="gm-media-tier2 is-cached" data-attachment-sha="' + escapeHtml(sha) + '" data-tier="2">' +
+                '<button type="button" class="gm-media-img-btn" data-chat-lightbox="' + escapeHtml(sha) + '"' +
+                  ' title="查看大图：' + escapeHtml(name) + '">' +
+                  '<img class="gm-chat-preview gm-media-img" src="' + escapeHtml(largeImgUrl) +
+                    '" alt="' + escapeHtml(name) + '" loading="lazy">' +
+                '</button>' +
+                '<div class="gm-media-caption">' +
+                  '<span class="gm-media-caption-name">' + escapeHtml(name) + '</span>' +
+                  '<span class="gm-hint-inline">' + escapeHtml(sizeText) + '</span>' +
+                  (sha
+                    ? '<button type="button" class="gm-media-save-btn" data-chat-save="' + escapeHtml(sha) + '">' +
+                        iconSvg('download') + '<span>保存到本地</span></button>'
+                    : '') +
+                '</div>' +
+                (saved ? '<div class="gm-chat-saved-path">已保存到：<code>' + escapeHtml(saved) + '</code></div>' : '') +
+              '</div>'
+            );
+          }
+        }
+      }
+
+      var isFetching = code === 'fetching';
+      var isFailed = code === 'failed';
+      var centerIcon = isFetching
+        ? iconSvg('loader', 'gm-spin')
+        : (info.category === 'video' ? iconSvg('play', 'gm-media-play-glyph') : iconSvg('download'));
+      var topLine = isFetching
+        ? (pct >= 0 ? ('已下载 ' + pct + '%') : '下载中…')
+        : (durationText || info.badge);
+      var subLine = isFailed ? '点击重试' : sizeText;
+      var cardClasses = 'gm-media-card' +
+        (isFetching ? ' is-fetching' : '') +
+        (isFailed ? ' is-failed' : '') +
+        (thumbUrl ? ' has-thumb' : '');
+
+      return (
+        '<div class="gm-media-tier2" data-attachment-sha="' + escapeHtml(sha) + '" data-tier="2">' +
+          '<button type="button" class="' + cardClasses + '"' +
+            (sha && !isFetching ? (' data-chat-fetch="' + escapeHtml(sha) + '"') : '') +
+            (isFetching ? ' disabled' : '') +
+            ' aria-label="' + escapeHtml((info.category === 'video' ? '下载视频：' : '下载大图：') + name + ' ' + sizeText) + '">' +
+            (thumbUrl
+              ? '<img class="gm-media-thumb-bg" src="' + escapeHtml(thumbUrl) + '" alt="" loading="lazy">'
+              : '<span class="gm-media-thumb-fallback" aria-hidden="true">' + iconSvg(info.icon) + '</span>') +
+            '<span class="gm-media-pill-tl">' +
+              iconSvg(isFetching ? 'loader' : 'download', isFetching ? 'gm-spin' : '') +
+              '<span class="gm-media-pill-lines">' +
+                '<span class="gm-media-pill-top">' + escapeHtml(topLine) + '</span>' +
+                '<span class="gm-media-pill-sub">' + escapeHtml(subLine) + '</span>' +
+              '</span>' +
+            '</span>' +
+            '<span class="gm-media-center-btn">' + centerIcon + '</span>' +
+            '<span class="gm-media-pill-bl">' +
+              '<span class="gm-media-pill-name">' + escapeHtml(name) + '</span>' +
+              (isFailed && entry.error
+                ? '<span class="gm-media-pill-err">' + escapeHtml(String(entry.error)) + '</span>'
+                : '') +
+            '</span>' +
+            (isFetching && pct >= 0
+              ? '<span class="gm-media-bar"><span class="gm-media-bar-fill" style="width:' + pct + '%"></span></span>'
+              : '') +
+          '</button>' +
+        '</div>'
+      );
+    }
+
+    // Tier 3：压缩包 / 文档 / 音频 / 通用文件（含 SVG / HTML，绝不自动下载或内联渲染）
+    var actionHtml = '';
     if (sha) {
       if (code === 'cached') {
-        actions.push('<button type="button" class="btn btn-sm" data-chat-save="' + escapeHtml(sha) +
-          '">保存到下载</button>');
+        actionHtml = '<button type="button" class="btn btn-sm gm-file-action-btn" data-chat-save="' +
+          escapeHtml(sha) + '">' + iconSvg('download') + '<span>保存到本地</span></button>';
       } else if (code === 'fetching') {
-        actions.push('<span class="gm-hint-inline">后台拉取中，可继续浏览其他消息</span>');
+        actionHtml = '<span class="gm-file-pct-pill">' +
+          escapeHtml(pct >= 0 ? (pct + '%') : '下载中…') + '</span>';
       } else if (code === 'failed') {
-        actions.push('<button type="button" class="btn btn-sm" data-chat-fetch="' + escapeHtml(sha) +
-          '">重试拉取</button>');
+        actionHtml = '<button type="button" class="btn btn-sm gm-file-action-btn" data-chat-fetch="' +
+          escapeHtml(sha) + '">重试</button>';
       } else {
-        actions.push('<button type="button" class="btn btn-sm" data-chat-fetch="' + escapeHtml(sha) +
-          '">拉取附件</button>');
+        actionHtml = '<button type="button" class="btn btn-sm gm-file-action-btn" data-chat-fetch="' +
+          escapeHtml(sha) + '">' + iconSvg('download') + '<span>下载</span></button>';
       }
     }
-    var html =
-      '<div class="gm-chat-attachment" data-attachment-sha="' + escapeHtml(sha) + '">' +
-        '<div class="gm-chat-attachment-info">' +
-          '<span class="gm-chat-attachment-name">' + escapeHtml(name) + '</span>' +
-          '<span class="gm-hint-inline">' + escapeHtml(mime) + ' · ' + escapeHtml(formatSize(size)) +
-            ' · <span class="gm-chat-att-state" data-state="' + escapeHtml(code) + '">' +
-              escapeHtml(attachmentStateLabel(entry)) +
-            '</span></span>' +
+
+    return (
+      '<div class="gm-chat-attachment gm-file-card gm-file-card--' + escapeHtml(info.category) + '"' +
+        ' data-attachment-sha="' + escapeHtml(sha) + '" data-tier="3">' +
+        '<div class="gm-file-card-main">' +
+          '<div class="gm-file-card-icon" aria-hidden="true">' + iconSvg(info.icon) + '</div>' +
+          '<div class="gm-file-card-body">' +
+            '<div class="gm-file-card-name" title="' + escapeHtml(name) + '">' + escapeHtml(name) + '</div>' +
+            '<div class="gm-file-card-meta">' +
+              (info.badge ? '<span class="gm-file-badge">' + escapeHtml(info.badge) + '</span>' : '') +
+              '<span>' + escapeHtml(sizeText) + '</span>' +
+              '<span class="gm-chat-att-state" data-state="' + escapeHtml(code) + '">' +
+                escapeHtml(attachmentStateLabel(entry, size)) +
+              '</span>' +
+            '</div>' +
+          '</div>' +
+          '<div class="gm-file-card-actions">' + actionHtml + '</div>' +
         '</div>' +
-        '<div class="gm-actions">' + actions.join('') + '</div>';
-    if (entry && entry.error) {
-      html += '<div class="gm-chat-att-error">' + escapeHtml(String(entry.error)) + '</div>';
-    }
-    var saved = sha && opts.savedPaths ? opts.savedPaths[sha] : '';
-    if (saved) {
-      html += '<div class="gm-chat-saved-path">已保存到：<code>' + escapeHtml(saved) + '</code></div>';
-    }
-    if (previewAllowed) {
-      var previewUrl = code === 'cached' ? sanitizePreviewUrl(entry && entry.url) : '';
-      if (previewUrl) {
-        html += '<img class="gm-chat-preview" src="' + escapeHtml(previewUrl) +
-          '" alt="' + escapeHtml(name) + '" loading="lazy">';
-      } else {
-        html += '<div class="gm-hint-inline gm-chat-preview-hint">仅 PNG / JPEG / WebP / GIF 在缓存后内联预览；SVG / HTML 一律按普通文件处理。</div>';
-      }
-    }
-    html += '</div>';
-    return html;
+        (code === 'fetching' && pct >= 0
+          ? '<div class="gm-file-progress"><div class="gm-file-progress-fill" style="width:' + pct + '%"></div></div>'
+          : '') +
+        (entry && entry.error
+          ? '<div class="gm-chat-att-error">' + escapeHtml(String(entry.error)) + '</div>'
+          : '') +
+        (saved
+          ? '<div class="gm-chat-saved-path">已保存到：<code>' + escapeHtml(saved) + '</code></div>'
+          : '') +
+      '</div>'
+    );
   }
 
   /**
@@ -577,7 +847,7 @@
       invalid_offset: '上传分块顺序不正确，请重新上传。',
       upload_not_found: '上传任务已不存在，请重新选择附件。',
       blob_mismatch: '附件校验失败（内容与摘要不一致），请重新上传。',
-      size_exceeded: '附件超过大小限制（单文件 ≤ 8 MiB）。',
+      size_exceeded: '附件超过大小限制。',
       not_found: '未找到对应内容。',
       file_exists: '目标位置已有同名文件，请改名后重试。',
       bad_request: '请求参数不正确。',
@@ -657,6 +927,7 @@
     var archivedBtn = el('btn-chat-archived');
     var input = el('chat-input');
     var sendBtn = el('btn-chat-send');
+    var emojiBtn = el('btn-chat-emoji');
     var attachBtn = el('btn-chat-attach');
     var ch = findChannel(state.activeChannelId);
     var displayName = ch
@@ -686,7 +957,9 @@
           : '输入消息，Enter 发送，Shift+Enter 换行');
     }
     if (sendBtn) { sendBtn.disabled = archived || state.channelsUnsupported; }
+    if (emojiBtn) { emojiBtn.disabled = archived || state.channelsUnsupported; }
     if (attachBtn) { attachBtn.disabled = archived || state.channelsUnsupported; }
+    syncSendButtonState();
     var panel = el('panel-chat');
     if (panel) {
       panel.setAttribute('data-title', displayName || '文字频道');
@@ -840,6 +1113,7 @@
         avatarUrl: meta.avatarUrl,
         avatarSha: meta.avatarSha,
         stateMap: state.attachmentStates,
+        thumbMap: state.thumbUrls,
         savedPaths: state.savedPaths,
         replyText: replyTextFor(msg, byId),
         replyAuthor: replyAuthor,
@@ -850,6 +1124,7 @@
     });
     parts.push('</div>');
     box.innerHTML = parts.join('');
+    scheduleMediaTasks();
   }
 
   function scrollToBottom() {
@@ -887,9 +1162,128 @@
     return Math.max(0, Math.min(100, Math.round(done * 100 / total)));
   }
 
+  function revokeUrlSafe(url) {
+    if (!url || typeof url !== 'string' || !/^blob:/i.test(url)) { return; }
+    try {
+      if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(url);
+      }
+    } catch (_e) { /* 忽略已释放对象 URL */ }
+  }
+
+  function revokeItemUrls(item) {
+    if (!item) { return; }
+    if (item.previewUrl) {
+      revokeUrlSafe(item.previewUrl);
+      item.previewUrl = '';
+    }
+  }
+
+  function syncSendButtonState() {
+    var btn = el('btn-chat-send');
+    if (!btn) { return; }
+    var input = el('chat-input');
+    var hasText = Boolean(input && String(input.value || '').trim());
+    var hasAtts = state.pendingAttachments.length > 0;
+    btn.classList.toggle('has-content', hasText || hasAtts);
+  }
+
+  function renderPendingCard(item, opts) {
+    var isUpload = Boolean(opts && opts.isUpload);
+    var name = String(item.name || '附件');
+    var size = Number(item.size || 0);
+    var sizeText = formatSize(size);
+    var info = classifyAttachment({ name: name, mime: item.mime, size: size });
+    var pct = isUpload ? uploadPercent(item) : 100;
+    var failed = isUpload && item.state === 'failed';
+    var reading = isUpload && item.state === 'reading';
+    var removeAttr = isUpload
+      ? ('data-chat-cancel-upload="' + escapeHtml(item.id) + '"')
+      : ('data-chat-remove-attachment="' + escapeHtml(String(opts.index)) + '"');
+    var removeLabel = isUpload ? (failed ? '移除上传' : '取消上传') : '移除附件';
+    var titleAttr = name + (size > 0 ? (' (' + sizeText + ')') : '');
+    var durationText = formatDuration(item.durationMs || item.duration_ms);
+    var thumbSrc = sanitizeLocalObjectUrl(item.thumbDataUrl || item.previewUrl || '');
+
+    // 图片 / GIF：72×72 圆角缩略图卡
+    if (info.category === 'image' || info.category === 'large-image') {
+      return (
+        '<div class="gm-pending-card gm-pending-card--image' + (failed ? ' is-failed' : '') + '"' +
+          ' data-pending-kind="image" title="' + escapeHtml(titleAttr) + '">' +
+          (thumbSrc
+            ? '<img class="gm-pending-thumb" src="' + escapeHtml(thumbSrc) + '" alt="' + escapeHtml(name) + '">'
+            : '<div class="gm-pending-thumb-ph">' + iconSvg('images') + '</div>') +
+          (info.category === 'large-image'
+            ? '<span class="gm-pending-badge">' + escapeHtml(sizeText) + '</span>'
+            : '') +
+          (isUpload && !failed
+            ? '<div class="gm-pending-progress"><div class="gm-pending-progress-fill" style="width:' + (reading ? 18 : pct) + '%"></div></div>'
+            : '') +
+          (failed
+            ? '<span class="gm-pending-err-tag">失败</span>'
+            : '') +
+          '<button type="button" class="gm-pending-remove" ' + removeAttr + ' aria-label="' + escapeHtml(removeLabel) + '">' +
+            iconSvg('x') +
+          '</button>' +
+        '</div>'
+      );
+    }
+
+    // 视频：首帧缩略图 + 左下角时长小标
+    if (info.category === 'video') {
+      var videoThumb = sanitizeLocalObjectUrl(item.thumbDataUrl || '');
+      return (
+        '<div class="gm-pending-card gm-pending-card--video' + (failed ? ' is-failed' : '') + '"' +
+          ' data-pending-kind="video" title="' + escapeHtml(titleAttr) + '">' +
+          (videoThumb
+            ? '<img class="gm-pending-thumb" src="' + escapeHtml(videoThumb) + '" alt="' + escapeHtml(name) + '">'
+            : '<div class="gm-pending-thumb-ph">' + iconSvg('film') + '</div>') +
+          '<span class="gm-pending-badge">' +
+            iconSvg('film') +
+            '<span>' + escapeHtml(durationText || sizeText) + '</span>' +
+          '</span>' +
+          (isUpload && !failed
+            ? '<div class="gm-pending-progress"><div class="gm-pending-progress-fill" style="width:' + (reading ? 18 : pct) + '%"></div></div>'
+            : '') +
+          (failed
+            ? '<span class="gm-pending-err-tag">失败</span>'
+            : '') +
+          '<button type="button" class="gm-pending-remove" ' + removeAttr + ' aria-label="' + escapeHtml(removeLabel) + '">' +
+            iconSvg('x') +
+          '</button>' +
+        '</div>'
+      );
+    }
+
+    // 压缩包 / 文档 / 音频 / 通用文件：紧凑文件预览卡
+    var metaText = failed
+      ? ('失败：' + (item.error || '未知错误'))
+      : (reading
+        ? '校验中…'
+        : (isUpload ? ('上传 ' + pct + '%') : sizeText));
+    return (
+      '<div class="gm-pending-card gm-pending-card--file gm-pending-card--' + escapeHtml(info.category) +
+        (failed ? ' is-failed' : '') + '" data-pending-kind="' + escapeHtml(info.category) + '"' +
+        ' title="' + escapeHtml(titleAttr) + '">' +
+        '<div class="gm-pending-file-icon" aria-hidden="true">' + iconSvg(info.icon) + '</div>' +
+        '<div class="gm-pending-file-meta">' +
+          '<span class="gm-pending-file-name">' + escapeHtml(name) + '</span>' +
+          '<span class="gm-pending-file-sub">' + escapeHtml(metaText) + '</span>' +
+        '</div>' +
+        (isUpload && !failed
+          ? '<div class="gm-pending-progress"><div class="gm-pending-progress-fill" style="width:' + (reading ? 18 : pct) + '%"></div></div>'
+          : '') +
+        '<button type="button" class="gm-pending-remove" ' + removeAttr + ' aria-label="' + escapeHtml(removeLabel) + '">' +
+          iconSvg('x') +
+        '</button>' +
+      '</div>'
+    );
+  }
+
   function renderAttachmentBar() {
     var bar = el('chat-attachment-bar');
     if (!bar) { return; }
+    syncSendButtonState();
     if (!state.pendingAttachments.length && !state.uploads.length) {
       bar.hidden = true;
       bar.innerHTML = '';
@@ -898,28 +1292,10 @@
     bar.hidden = false;
     var parts = [];
     state.pendingAttachments.forEach(function (ref, index) {
-      parts.push(
-        '<span class="gm-chat-pending-att">' +
-          '<span>' + escapeHtml(ref.name || '附件') + ' · 待发送</span>' +
-          '<button type="button" class="btn btn-sm" data-chat-remove-attachment="' + index + '"' +
-            ' aria-label="移除附件">移除</button>' +
-        '</span>'
-      );
+      parts.push(renderPendingCard(ref, { isUpload: false, index: index }));
     });
     state.uploads.forEach(function (task) {
-      var label = task.state === 'failed'
-        ? '上传失败：' + (task.error || '未知错误')
-        : (task.state === 'reading'
-          ? '正在计算摘要…'
-          : '正在上传 ' + uploadPercent(task) + '%');
-      parts.push(
-        '<span class="gm-chat-upload-task" data-state="' + escapeHtml(task.state || '') + '">' +
-          '<span>' + escapeHtml(task.name || '附件') + ' · ' + escapeHtml(label) + '</span>' +
-          '<button type="button" class="btn btn-sm" data-chat-cancel-upload="' + escapeHtml(task.id) + '">' +
-            (task.state === 'failed' ? '移除' : '取消') +
-          '</button>' +
-        '</span>'
-      );
+      parts.push(renderPendingCard(task, { isUpload: true }));
     });
     bar.innerHTML = parts.join('');
   }
@@ -986,6 +1362,14 @@
 
   function resetSpaceState(spaceId) {
     stopAllFetchTimers();
+    closeLightbox();
+    closeAttachMenu();
+    hideEmojiPopover();
+    state.pendingAttachments.forEach(revokeItemUrls);
+    state.uploads.forEach(function (task) {
+      task.aborted = true;
+      revokeItemUrls(task);
+    });
     // 切空间时保留当前频道 id 作为候选，由新空间的频道目录决定沿用还是回退。
     var keepActiveChannel = spaceId ? state.activeChannelId : '';
     state.spaceId = spaceId || '';
@@ -1006,6 +1390,9 @@
     state.pendingAttachments = [];
     state.uploads = [];
     state.attachmentStates = {};
+    state.thumbUrls = {};
+    state.thumbRequested = {};
+    state.autoFetchedShas = {};
     state.savedPaths = {};
     state.noticeItems = [];
     state.equivocations = [];
@@ -1354,13 +1741,18 @@
 
   function clearDraft() {
     var input = el('chat-input');
-    if (input) { input.value = ''; }
+    if (input) {
+      input.value = '';
+      input.style.height = 'auto';
+    }
+    state.pendingAttachments.forEach(revokeItemUrls);
     state.replyTo = '';
     state.pendingAttachments = [];
     state.inputNonce = '';
     state.inputNonceKey = '';
     renderReplyBar();
     renderAttachmentBar();
+    syncSendButtonState();
   }
 
   function sendCurrent() {
@@ -1479,18 +1871,38 @@
 
   function hideEmojiPopover() {
     emojiPopoverMsgId = '';
+    emojiPopoverMode = 'react';
     var pop = el('chat-emoji-popover');
     if (pop) { pop.hidden = true; }
+    var btn = el('btn-chat-emoji');
+    if (btn) { btn.setAttribute('aria-expanded', 'false'); }
+  }
+
+  function positionPopoverNear(pop, anchorEl, estWidth, estHeight) {
+    if (!pop || !anchorEl || typeof anchorEl.getBoundingClientRect !== 'function') { return; }
+    var rect = anchorEl.getBoundingClientRect();
+    var pw = pop.offsetWidth || estWidth || 248;
+    var ph = pop.offsetHeight || estHeight || 168;
+    var left = Math.min(window.innerWidth - pw - 12, Math.max(12, rect.right - pw));
+    var top = rect.bottom + 6;
+    if (top + ph > window.innerHeight - 12) {
+      top = Math.max(12, rect.top - ph - 6);
+    }
+    pop.style.left = Math.round(left) + 'px';
+    pop.style.top = Math.round(top) + 'px';
   }
 
   function openEmojiPopover(msgId, anchorEl) {
+    closeAttachMenu();
     var pop = el('chat-emoji-popover');
     if (!pop) { return; }
-    if (!pop.hidden && emojiPopoverMsgId === msgId) {
+    if (!pop.hidden && emojiPopoverMode === 'react' && emojiPopoverMsgId === msgId) {
       hideEmojiPopover();
       return;
     }
+    emojiPopoverMode = 'react';
     emojiPopoverMsgId = msgId;
+    pop.setAttribute('aria-label', '选择表情回应');
     pop.innerHTML = EMOJI_PALETTE.map(function (emoji) {
       return '<button type="button" class="gm-emoji-pick-btn"' +
         ' data-chat-react="' + escapeHtml(emoji) + '"' +
@@ -1500,18 +1912,114 @@
       '</button>';
     }).join('');
     pop.hidden = false;
-    if (anchorEl && typeof anchorEl.getBoundingClientRect === 'function') {
-      var rect = anchorEl.getBoundingClientRect();
-      var pw = pop.offsetWidth || 248;
-      var ph = pop.offsetHeight || 168;
-      var left = Math.min(window.innerWidth - pw - 12, Math.max(12, rect.right - pw));
-      var top = rect.bottom + 6;
-      if (top + ph > window.innerHeight - 12) {
-        top = Math.max(12, rect.top - ph - 6);
-      }
-      pop.style.left = Math.round(left) + 'px';
-      pop.style.top = Math.round(top) + 'px';
+    positionPopoverNear(pop, anchorEl, 248, 168);
+  }
+
+  function openComposerEmojiPopover(anchorEl) {
+    closeAttachMenu();
+    var pop = el('chat-emoji-popover');
+    if (!pop) { return; }
+    if (!pop.hidden && emojiPopoverMode === 'insert') {
+      hideEmojiPopover();
+      return;
     }
+    emojiPopoverMode = 'insert';
+    emojiPopoverMsgId = '';
+    pop.setAttribute('aria-label', '插入表情');
+    pop.innerHTML = EMOJI_PALETTE.map(function (emoji) {
+      return '<button type="button" class="gm-emoji-pick-btn"' +
+        ' data-chat-insert-emoji="' + escapeHtml(emoji) + '"' +
+        ' aria-label="插入 ' + escapeHtml(emoji) + '">' +
+        escapeHtml(emoji) +
+      '</button>';
+    }).join('');
+    pop.hidden = false;
+    var btn = el('btn-chat-emoji');
+    if (btn) { btn.setAttribute('aria-expanded', 'true'); }
+    positionPopoverNear(pop, anchorEl, 248, 168);
+  }
+
+  function insertEmojiAtCursor(emoji) {
+    var input = el('chat-input');
+    if (!input || input.disabled || !emoji) { return; }
+    var value = String(input.value || '');
+    var start = typeof input.selectionStart === 'number' ? input.selectionStart : value.length;
+    var end = typeof input.selectionEnd === 'number' ? input.selectionEnd : value.length;
+    input.value = value.slice(0, start) + emoji + value.slice(end);
+    var nextPos = start + emoji.length;
+    if (typeof input.focus === 'function') { input.focus(); }
+    if (typeof input.setSelectionRange === 'function') {
+      try { input.setSelectionRange(nextPos, nextPos); } catch (_e) { /* 忽略光标设置失败 */ }
+    }
+    input.style.height = 'auto';
+    input.style.height = Math.min(160, Math.max(24, input.scrollHeight)) + 'px';
+    syncSendButtonState();
+    hideEmojiPopover();
+  }
+
+  function closeAttachMenu() {
+    var menu = el('chat-attach-menu');
+    if (menu) { menu.hidden = true; }
+    var btn = el('btn-chat-attach');
+    if (btn) { btn.setAttribute('aria-expanded', 'false'); }
+  }
+
+  function toggleAttachMenu(anchorEl) {
+    hideEmojiPopover();
+    var menu = el('chat-attach-menu');
+    if (!menu) { return; }
+    var willOpen = menu.hidden;
+    if (!willOpen) {
+      closeAttachMenu();
+      return;
+    }
+    menu.hidden = false;
+    var btn = el('btn-chat-attach');
+    if (btn) { btn.setAttribute('aria-expanded', 'true'); }
+    positionPopoverNear(menu, anchorEl, 180, 96);
+  }
+
+  function findAttachmentMeta(sha) {
+    var target = String(sha || '');
+    if (!target) { return null; }
+    for (var i = 0; i < state.messages.length; i += 1) {
+      var atts = state.messages[i] && state.messages[i].attachments;
+      if (!Array.isArray(atts)) { continue; }
+      for (var j = 0; j < atts.length; j += 1) {
+        if (atts[j] && String(atts[j].sha256 || '') === target) {
+          return atts[j];
+        }
+      }
+    }
+    return null;
+  }
+
+  function openLightbox(sha) {
+    var target = String(sha || '');
+    if (!target) { return; }
+    var entry = state.attachmentStates[target];
+    var url = entry ? sanitizePreviewUrl(entry.url) : '';
+    if (!url) { return; }
+    var att = findAttachmentMeta(target);
+    var box = el('chat-lightbox');
+    var img = el('chat-lightbox-img');
+    var nameEl = el('chat-lightbox-name');
+    var sizeEl = el('chat-lightbox-size');
+    if (!box || !img) { return; }
+    lightboxSha = target;
+    img.src = url;
+    img.alt = att && att.name ? String(att.name) : '图片预览';
+    if (nameEl) { nameEl.textContent = att && att.name ? String(att.name) : '图片'; }
+    if (sizeEl) { sizeEl.textContent = att && att.size ? formatSize(att.size) : ''; }
+    box.hidden = false;
+  }
+
+  function closeLightbox() {
+    lightboxSha = '';
+    var box = el('chat-lightbox');
+    var img = el('chat-lightbox-img');
+    if (box) { box.hidden = true; }
+    if (img) { img.removeAttribute('src'); }
   }
 
   function applyOptimisticReaction(msg, emoji, me) {
@@ -1639,35 +2147,102 @@
     state.fetchTimers[sha] = setTimeout(tick, 600);
   }
 
+  function extractThumbUrlFromApi(res) {
+    if (!res || res.success === false) { return ''; }
+    if (res.data_url) {
+      var safeData = sanitizePreviewUrl(String(res.data_url));
+      if (safeData) { return safeData; }
+    }
+    if (res.url) {
+      var safeUrl = sanitizePreviewUrl(String(res.url));
+      if (safeUrl) { return safeUrl; }
+    }
+    var b64 = String(res.thumb_b64 || res.data_b64 || '').trim();
+    var mime = String(res.thumb_mime || res.mime || 'image/webp').toLowerCase().trim();
+    if (!b64 || !isImagePreviewMime(mime)) { return ''; }
+    return sanitizePreviewUrl('data:' + mime + ';base64,' + b64.replace(/\s+/g, ''));
+  }
+
+  function requestAttachmentThumb(sha) {
+    var target = String(sha || '');
+    if (!state.spaceId || !target || state.thumbRequested[target] || state.thumbUrls[target]) { return; }
+    state.thumbRequested[target] = true;
+    var sid = state.spaceId;
+    call('get_chat_attachment_thumb', { space_id: sid, sha256: target }).then(function (res) {
+      if (state.disposed || state.spaceId !== sid) { return; }
+      var url = extractThumbUrlFromApi(res);
+      if (!url) { return; }
+      state.thumbUrls[target] = url;
+      renderMessages();
+    }).catch(function () {
+      /* 缩略图拉取失败时保留优雅占位，不阻断交互 */
+    });
+  }
+
+  function scheduleMediaTasks() {
+    if (!state.spaceId || state.disposed) { return; }
+    state.messages.forEach(function (msg) {
+      if (!msg || !Array.isArray(msg.attachments)) { return; }
+      msg.attachments.forEach(function (att) {
+        if (!att || !att.sha256) { return; }
+        var sha = String(att.sha256);
+        var info = classifyAttachment(att);
+        var entry = attachmentStateOf(msg, att, state.attachmentStates);
+        var code = entry && entry.state ? String(entry.state) : 'remote_only';
+        if (info.tier === 1 && code === 'remote_only' && !state.autoFetchedShas[sha]) {
+          state.autoFetchedShas[sha] = true;
+          fetchAttachment(sha, { silent: true });
+        } else if (info.tier === 2 && att.has_thumb && !state.thumbUrls[sha] && !state.thumbRequested[sha]) {
+          requestAttachmentThumb(sha);
+        }
+      });
+    });
+  }
+
   function updateAttachmentFromApi(sha, res) {
+    var prev = state.attachmentStates[sha] || {};
+    var safeImgUrl = sanitizePreviewUrl(res.url || '');
+    var safeVidUrl = sanitizeMediaUrl(res.url || '');
+    var safeThumb = sanitizePreviewUrl(res.thumb_url || '');
+    if (!safeThumb && res.thumb_b64) {
+      safeThumb = extractThumbUrlFromApi(res);
+    }
+    if (safeThumb && !state.thumbUrls[sha]) {
+      state.thumbUrls[sha] = safeThumb;
+    }
     state.attachmentStates[sha] = {
       state: String(res.state || 'fetching'),
       bytes_done: Number(res.bytes_done || 0),
-      total_bytes: Number(res.total_bytes || 0),
-      url: sanitizePreviewUrl(res.url || ''),
+      total_bytes: Number(res.total_bytes || prev.total_bytes || 0),
+      url: safeImgUrl || safeVidUrl || '',
+      thumb_url: safeThumb || state.thumbUrls[sha] || '',
       error: res.error ? String(res.error) : ''
     };
   }
 
-  function fetchAttachment(sha) {
+  function fetchAttachment(sha, options) {
     var target = String(sha || '');
+    var opts = options || {};
     if (!state.spaceId || !target) { return; }
+    var att = findAttachmentMeta(target);
     state.attachmentStates[target] = {
       state: 'fetching',
       bytes_done: 0,
-      total_bytes: 0,
+      total_bytes: Number(att && att.size ? att.size : 0),
       url: '',
+      thumb_url: state.thumbUrls[target] || '',
       error: ''
     };
-    renderMessages();
+    if (!opts.silent) { renderMessages(); }
     call('fetch_chat_attachment', { space_id: state.spaceId, sha256: target }).then(function (res) {
       if (!res || res.success === false) {
         state.attachmentStates[target] = {
           state: 'failed',
           bytes_done: 0,
-          total_bytes: 0,
+          total_bytes: Number(att && att.size ? att.size : 0),
           url: '',
-          error: errorText(res, '拉取附件失败')
+          thumb_url: state.thumbUrls[target] || '',
+          error: errorText(res, '下载附件失败')
         };
         renderMessages();
         return;
@@ -1679,8 +2254,9 @@
       state.attachmentStates[target] = {
         state: 'failed',
         bytes_done: 0,
-        total_bytes: 0,
+        total_bytes: Number(att && att.size ? att.size : 0),
         url: '',
+        thumb_url: state.thumbUrls[target] || '',
         error: String(err && err.message ? err.message : err)
       };
       renderMessages();
@@ -1732,22 +2308,187 @@
     });
   }
 
+  function dataUrlByteSize(dataUrl) {
+    var idx = String(dataUrl || '').indexOf(',');
+    if (idx < 0) { return Infinity; }
+    var b64 = dataUrl.slice(idx + 1);
+    var padding = b64.endsWith('==') ? 2 : (b64.endsWith('=') ? 1 : 0);
+    return Math.floor(b64.length * 3 / 4) - padding;
+  }
+
+  function splitDataUrl(dataUrl) {
+    var match = /^data:(image\/(?:webp|jpeg));base64,([A-Za-z0-9+/=]+)$/i.exec(String(dataUrl || ''));
+    if (!match) { return null; }
+    return {
+      thumb_mime: match[1].toLowerCase(),
+      thumb_b64: match[2],
+      data_url: dataUrl
+    };
+  }
+
+  function encodeCanvasThumb(canvas) {
+    var mimes = ['image/webp', 'image/jpeg'];
+    var qualities = [0.78, 0.62, 0.46, 0.34, 0.24];
+    for (var m = 0; m < mimes.length; m += 1) {
+      var mime = mimes[m];
+      for (var q = 0; q < qualities.length; q += 1) {
+        try {
+          var url = canvas.toDataURL(mime, qualities[q]);
+          if (url && url.indexOf('data:' + mime + ';base64,') === 0 && dataUrlByteSize(url) < THUMB_MAX_BYTES) {
+            return splitDataUrl(url);
+          }
+        } catch (_e) { /* 该格式不可用时回退 */ }
+      }
+    }
+    return null;
+  }
+
+  function drawScaledToCanvas(source, width, height) {
+    var w = Number(width || 0);
+    var h = Number(height || 0);
+    if (w <= 0 || h <= 0 || typeof document === 'undefined') { return null; }
+    var scale = Math.min(1, THUMB_MAX_DIM / Math.max(w, h));
+    var tw = Math.max(1, Math.round(w * scale));
+    var th = Math.max(1, Math.round(h * scale));
+    var canvas = document.createElement('canvas');
+    canvas.width = tw;
+    canvas.height = th;
+    var ctx = canvas.getContext && canvas.getContext('2d');
+    if (!ctx) { return null; }
+    ctx.drawImage(source, 0, 0, tw, th);
+    return canvas;
+  }
+
+  function generateImageThumb(objectUrl) {
+    return new Promise(function (resolve) {
+      if (!objectUrl || typeof Image === 'undefined') { resolve(null); return; }
+      var img = new Image();
+      var done = false;
+      var finish = function (val) {
+        if (done) { return; }
+        done = true;
+        resolve(val);
+      };
+      var timer = setTimeout(function () { finish(null); }, VIDEO_META_TIMEOUT_MS);
+      img.onload = function () {
+        clearTimeout(timer);
+        try {
+          var canvas = drawScaledToCanvas(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
+          finish(canvas ? encodeCanvasThumb(canvas) : null);
+        } catch (_e) {
+          finish(null);
+        }
+      };
+      img.onerror = function () {
+        clearTimeout(timer);
+        finish(null);
+      };
+      img.src = objectUrl;
+    });
+  }
+
+  function generateVideoThumbAndDuration(objectUrl) {
+    return new Promise(function (resolve) {
+      if (!objectUrl || typeof document === 'undefined') { resolve(null); return; }
+      var video = document.createElement('video');
+      video.muted = true;
+      video.playsInline = true;
+      video.preload = 'metadata';
+      var done = false;
+      var durationMs = 0;
+      var timer = null;
+      var cleanup = function () {
+        if (timer) { clearTimeout(timer); timer = null; }
+        video.onloadedmetadata = null;
+        video.onseeked = null;
+        video.onerror = null;
+        try {
+          video.pause();
+          video.removeAttribute('src');
+          video.load();
+        } catch (_e) { /* 忽略清理失败 */ }
+      };
+      var finish = function (result) {
+        if (done) { return; }
+        done = true;
+        cleanup();
+        resolve(result);
+      };
+      timer = setTimeout(function () {
+        finish(durationMs > 0 ? { duration_ms: durationMs, thumb: null } : null);
+      }, VIDEO_META_TIMEOUT_MS);
+      var capture = function () {
+        var thumb = null;
+        try {
+          var canvas = drawScaledToCanvas(video, video.videoWidth, video.videoHeight);
+          if (canvas) { thumb = encodeCanvasThumb(canvas); }
+        } catch (_e) {
+          thumb = null;
+        }
+        finish({ duration_ms: durationMs, thumb: thumb });
+      };
+      video.onloadedmetadata = function () {
+        if (isFinite(video.duration) && video.duration > 0) {
+          durationMs = Math.round(video.duration * 1000);
+        }
+        try {
+          var targetSec = (isFinite(video.duration) && video.duration > 0.2)
+            ? Math.min(0.1, video.duration / 2)
+            : 0;
+          video.currentTime = targetSec;
+        } catch (_e) {
+          capture();
+        }
+      };
+      video.onseeked = capture;
+      video.onerror = function () {
+        finish(durationMs > 0 ? { duration_ms: durationMs, thumb: null } : null);
+      };
+      video.src = objectUrl;
+    });
+  }
+
+  function extractUploadMetadata(file, previewUrl) {
+    var mime = String(file && file.type ? file.type : '').toLowerCase().split(';')[0].trim();
+    var size = Number(file && file.size ? file.size : 0);
+    if (isVideoPreviewMime(mime) && previewUrl) {
+      return generateVideoThumbAndDuration(previewUrl);
+    }
+    if (isImagePreviewMime(mime) && size > TIER1_IMAGE_MAX_BYTES && previewUrl) {
+      return generateImageThumb(previewUrl).then(function (thumb) {
+        return thumb ? { duration_ms: 0, thumb: thumb } : null;
+      });
+    }
+    return Promise.resolve(null);
+  }
+
   function startUpload(file) {
     if (!state.spaceId || !file) { return; }
     if (state.pendingAttachments.length + state.uploads.length >= MAX_ATTACHMENTS) {
       showError('每条消息最多 4 个附件。');
       return;
     }
-    if (!file.size || file.size > MAX_ATTACHMENT_BYTES) {
-      showError('附件大小必须在 1 B 到 8 MiB 之间：' + (file.name || ''));
+    if (!file.size) {
+      showError('不能上传空文件：' + (file.name || ''));
       return;
+    }
+    var mime = String(file.type || 'application/octet-stream');
+    var previewUrl = '';
+    if ((isImagePreviewMime(mime) || isVideoPreviewMime(mime)) &&
+        typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      try { previewUrl = URL.createObjectURL(file); } catch (_e) { previewUrl = ''; }
     }
     var task = {
       id: 'u' + Date.now() + Math.floor(Math.random() * 100000),
       file: file,
       name: String(file.name || '附件'),
-      mime: String(file.type || 'application/octet-stream'),
+      mime: mime,
       size: Number(file.size || 0),
+      previewUrl: previewUrl,
+      thumbDataUrl: '',
+      thumbB64: '',
+      thumbMime: '',
+      durationMs: 0,
       sha256: '',
       upload_id: '',
       chunk_size: DEFAULT_CHUNK_SIZE,
@@ -1759,16 +2500,36 @@
     };
     state.uploads.push(task);
     renderAttachmentBar();
-    readFileBuffer(file).then(function (buffer) {
+    var metaPromise = extractUploadMetadata(file, previewUrl).then(function (meta) {
+      if (!meta || task.aborted) { return meta; }
+      if (meta.duration_ms > 0) { task.durationMs = meta.duration_ms; }
+      if (meta.thumb) {
+        task.thumbB64 = meta.thumb.thumb_b64;
+        task.thumbMime = meta.thumb.thumb_mime;
+        task.thumbDataUrl = meta.thumb.data_url;
+      }
+      renderAttachmentBar();
+      return meta;
+    }).catch(function () { return null; });
+    Promise.all([readFileBuffer(file), metaPromise]).then(function (pair) {
+      var buffer = pair[0];
       return digestSha256Hex(buffer).then(function (sha) {
         task.sha256 = sha;
-        return call('chat_begin_attachment_upload', {
+        var beginArgs = {
           space_id: state.spaceId,
           name: task.name,
           mime: task.mime,
           total_size: task.size,
           expected_sha256: sha
-        }).then(function (res) {
+        };
+        if (task.thumbB64 && task.thumbMime) {
+          beginArgs.thumb_b64 = task.thumbB64;
+          beginArgs.thumb_mime = task.thumbMime;
+        }
+        if (task.durationMs > 0) {
+          beginArgs.duration_ms = task.durationMs;
+        }
+        return call('chat_begin_attachment_upload', beginArgs).then(function (res) {
           if (!res || res.success === false) { throw res; }
           task.upload_id = String(res.upload_id || '');
           task.chunk_size = Number(res.chunk_size || DEFAULT_CHUNK_SIZE);
@@ -1785,12 +2546,21 @@
       ref.name = ref.name || task.name;
       ref.mime = ref.mime || task.mime;
       ref.size = ref.size || task.size;
-      if (!ref.kind) { ref.kind = isImagePreviewMime(ref.mime) ? 'image' : 'file'; }
+      if (task.previewUrl) { ref.previewUrl = task.previewUrl; }
+      if (task.thumbDataUrl) { ref.thumbDataUrl = task.thumbDataUrl; }
+      if (task.durationMs > 0 && !ref.duration_ms) { ref.duration_ms = task.durationMs; }
+      if (task.thumbB64 && ref.has_thumb === undefined) { ref.has_thumb = true; }
+      if (!ref.kind) {
+        ref.kind = isImagePreviewMime(ref.mime)
+          ? 'image'
+          : (isVideoPreviewMime(ref.mime) ? 'video' : 'file');
+      }
       state.uploads = state.uploads.filter(function (item) { return item.id !== task.id; });
       state.pendingAttachments.push(ref);
       renderAttachmentBar();
     }).catch(function (err) {
       if (task.aborted || (err && err.code === 'aborted')) {
+        revokeItemUrls(task);
         state.uploads = state.uploads.filter(function (item) { return item.id !== task.id; });
         renderAttachmentBar();
         return;
@@ -1813,6 +2583,7 @@
       var task = state.uploads[i];
       if (task.id !== taskId) { continue; }
       task.aborted = true;
+      revokeItemUrls(task);
       state.uploads.splice(i, 1);
       if (task.upload_id) {
         call('chat_abort_attachment_upload', {
@@ -1828,8 +2599,10 @@
   function handleFiles(fileList) {
     var files = Array.prototype.slice.call(fileList || []);
     files.forEach(function (file) { startUpload(file); });
-    var input = el('chat-file-input');
-    if (input) { input.value = ''; }
+    ['chat-file-input', 'chat-media-input', 'chat-doc-input'].forEach(function (id) {
+      var input = el(id);
+      if (input) { input.value = ''; }
+    });
   }
 
   // ── 频道管理弹窗 ──────────────────────────────────────────────────────
@@ -1991,6 +2764,7 @@
       var resizeInput = function () {
         input.style.height = 'auto';
         input.style.height = Math.min(160, Math.max(24, input.scrollHeight)) + 'px';
+        syncSendButtonState();
       };
       input.addEventListener('compositionstart', function () { state.isComposing = true; });
       input.addEventListener('compositionend', function () { state.isComposing = false; });
@@ -2000,16 +2774,106 @@
           ev.preventDefault();
           sendCurrent();
           input.style.height = 'auto';
+          syncSendButtonState();
+        }
+      });
+      input.addEventListener('paste', function (ev) {
+        var dt = ev.clipboardData;
+        if (!dt || !dt.items || !state.spaceId || input.disabled) { return; }
+        var files = [];
+        for (var i = 0; i < dt.items.length; i += 1) {
+          var item = dt.items[i];
+          if (item && item.kind === 'file') {
+            var file = item.getAsFile && item.getAsFile();
+            if (file) { files.push(file); }
+          }
+        }
+        if (files.length) {
+          ev.preventDefault();
+          handleFiles(files);
         }
       });
     }
     var sendBtn = el('btn-chat-send');
     if (sendBtn) { sendBtn.addEventListener('click', sendCurrent); }
+    var emojiBtn = el('btn-chat-emoji');
+    if (emojiBtn) {
+      emojiBtn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        if (emojiBtn.disabled) { return; }
+        openComposerEmojiPopover(emojiBtn);
+      });
+    }
     var attachBtn = el('btn-chat-attach');
     var fileInput = el('chat-file-input');
-    if (attachBtn && fileInput) {
-      attachBtn.addEventListener('click', function () { fileInput.click(); });
+    var mediaInput = el('chat-media-input');
+    var docInput = el('chat-doc-input');
+    if (attachBtn) {
+      attachBtn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        if (attachBtn.disabled) { return; }
+        toggleAttachMenu(attachBtn);
+      });
+    }
+    if (fileInput) {
       fileInput.addEventListener('change', function () { handleFiles(fileInput.files); });
+    }
+    if (mediaInput) {
+      mediaInput.addEventListener('change', function () { handleFiles(mediaInput.files); });
+    }
+    if (docInput) {
+      docInput.addEventListener('change', function () { handleFiles(docInput.files); });
+    }
+    var attachMenu = el('chat-attach-menu');
+    if (attachMenu) {
+      attachMenu.addEventListener('click', function (ev) {
+        var target = ev.target;
+        if (!target || typeof target.closest !== 'function') { return; }
+        var item = target.closest('[data-attach-pick]');
+        if (!item) { return; }
+        var pick = item.getAttribute('data-attach-pick');
+        closeAttachMenu();
+        if (pick === 'media' && mediaInput) {
+          mediaInput.click();
+        } else if (pick === 'file' && docInput) {
+          docInput.click();
+        }
+      });
+    }
+    var chatSurface = el('chat-surface');
+    var dropOverlay = el('chat-drop-overlay');
+    if (chatSurface && dropOverlay) {
+      var hasFilesDrag = function (ev) {
+        var types = ev.dataTransfer && ev.dataTransfer.types;
+        if (!types) { return false; }
+        return Array.prototype.indexOf.call(types, 'Files') >= 0;
+      };
+      chatSurface.addEventListener('dragenter', function (ev) {
+        if (!hasFilesDrag(ev) || !state.spaceId) { return; }
+        ev.preventDefault();
+        dragCounter += 1;
+        dropOverlay.hidden = false;
+      });
+      chatSurface.addEventListener('dragover', function (ev) {
+        if (!hasFilesDrag(ev) || !state.spaceId) { return; }
+        ev.preventDefault();
+      });
+      chatSurface.addEventListener('dragleave', function (ev) {
+        if (!hasFilesDrag(ev)) { return; }
+        dragCounter = Math.max(0, dragCounter - 1);
+        if (dragCounter === 0) { dropOverlay.hidden = true; }
+      });
+      chatSurface.addEventListener('drop', function (ev) {
+        if (!hasFilesDrag(ev) || !state.spaceId) { return; }
+        ev.preventDefault();
+        dragCounter = 0;
+        dropOverlay.hidden = true;
+        var ch = findChannel(state.activeChannelId);
+        if (ch && ch.archived) { return; }
+        if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length) {
+          handleFiles(ev.dataTransfer.files);
+        }
+      });
     }
     var manageBtn = el('btn-chat-manage');
     if (manageBtn) {
@@ -2057,6 +2921,11 @@
           setReplyTo(replyBtn.getAttribute('data-chat-reply') || '');
           return;
         }
+        var lightboxBtn = target.closest('[data-chat-lightbox]');
+        if (lightboxBtn) {
+          openLightbox(lightboxBtn.getAttribute('data-chat-lightbox') || '');
+          return;
+        }
         var fetchBtn = target.closest('[data-chat-fetch]');
         if (fetchBtn) {
           fetchAttachment(fetchBtn.getAttribute('data-chat-fetch') || '');
@@ -2077,6 +2946,11 @@
       emojiPop.addEventListener('click', function (ev) {
         var target = ev.target;
         if (!target || typeof target.closest !== 'function') { return; }
+        var insertBtn = target.closest('[data-chat-insert-emoji]');
+        if (insertBtn) {
+          insertEmojiAtCursor(insertBtn.getAttribute('data-chat-insert-emoji') || '');
+          return;
+        }
         var reactBtn = target.closest('[data-chat-react]');
         if (reactBtn) {
           toggleReaction(
@@ -2086,18 +2960,50 @@
         }
       });
     }
-    document.addEventListener('click', function (ev) {
-      var pop = el('chat-emoji-popover');
-      if (!pop || pop.hidden) { return; }
-      if (ev.target && typeof ev.target.closest === 'function') {
-        if (ev.target.closest('#chat-emoji-popover') || ev.target.closest('[data-chat-emoji-menu]')) {
+    var lightbox = el('chat-lightbox');
+    if (lightbox) {
+      lightbox.addEventListener('click', function (ev) {
+        var target = ev.target;
+        if (!target || typeof target.closest !== 'function') { return; }
+        if (target.closest('#btn-chat-lightbox-save')) {
+          if (lightboxSha) { saveAttachment(lightboxSha); }
           return;
         }
+        if (target.closest('#btn-chat-lightbox-close') || target.getAttribute('data-lightbox-close') === 'true') {
+          closeLightbox();
+        }
+      });
+    }
+    document.addEventListener('click', function (ev) {
+      var target = ev.target;
+      var pop = el('chat-emoji-popover');
+      if (pop && !pop.hidden) {
+        var insideEmoji = target && typeof target.closest === 'function' && (
+          target.closest('#chat-emoji-popover') ||
+          target.closest('[data-chat-emoji-menu]') ||
+          target.closest('#btn-chat-emoji')
+        );
+        if (!insideEmoji) { hideEmojiPopover(); }
       }
-      hideEmojiPopover();
+      var menu = el('chat-attach-menu');
+      if (menu && !menu.hidden) {
+        var insideMenu = target && typeof target.closest === 'function' && (
+          target.closest('#chat-attach-menu') ||
+          target.closest('#btn-chat-attach')
+        );
+        if (!insideMenu) { closeAttachMenu(); }
+      }
     });
     document.addEventListener('keydown', function (ev) {
-      if (ev.key === 'Escape') { hideEmojiPopover(); }
+      if (ev.key === 'Escape') {
+        if (lightboxSha) {
+          closeLightbox();
+          ev.stopPropagation();
+          return;
+        }
+        hideEmojiPopover();
+        closeAttachMenu();
+      }
     });
     var replyBar = el('chat-reply-bar');
     if (replyBar) {
@@ -2123,6 +3029,7 @@
         if (removeBtn) {
           var index = Number(removeBtn.getAttribute('data-chat-remove-attachment'));
           if (isFinite(index) && index >= 0 && index < state.pendingAttachments.length) {
+            revokeItemUrls(state.pendingAttachments[index]);
             state.pendingAttachments.splice(index, 1);
             renderAttachmentBar();
           }
@@ -2194,17 +3101,28 @@
     },
     stopPolling: function () {
       stopAllFetchTimers();
-      state.uploads.forEach(function (task) { task.aborted = true; });
+      closeLightbox();
+      closeAttachMenu();
+      hideEmojiPopover();
+      state.pendingAttachments.forEach(revokeItemUrls);
+      state.uploads.forEach(function (task) {
+        task.aborted = true;
+        revokeItemUrls(task);
+      });
     },
     escapeHtml: escapeHtml,
     sanitizeUrl: sanitizeUrl,
     safeUrl: sanitizeUrl,
     sanitizePreviewUrl: sanitizePreviewUrl,
+    sanitizeMediaUrl: sanitizeMediaUrl,
+    classifyAttachment: classifyAttachment,
+    formatDuration: formatDuration,
     renderMessageBody: renderMessageBody,
     renderMessageBodyHtml: renderMessageBody,
     renderBodyHtml: renderMessageBody,
     renderMessage: renderMessage,
     renderMessageHtml: renderMessage,
-    isImagePreviewMime: isImagePreviewMime
+    isImagePreviewMime: isImagePreviewMime,
+    isVideoPreviewMime: isVideoPreviewMime
   };
 })();

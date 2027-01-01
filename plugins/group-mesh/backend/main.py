@@ -120,6 +120,7 @@ class GroupMeshPlugin(PluginBase):
             'chat_abort_attachment_upload': self.chat.chat_abort_attachment_upload,
             'fetch_chat_attachment': self.chat.fetch_chat_attachment,
             'get_chat_attachment_status': self.chat.get_chat_attachment_status,
+            'get_chat_attachment_thumb': self.chat.get_chat_attachment_thumb,
             'save_chat_attachment': self.chat.save_chat_attachment,
             'list_lan_interfaces': self.tun.list_lan_interfaces,
             'set_local_lan_discovery': self.tun.set_local_lan_discovery,

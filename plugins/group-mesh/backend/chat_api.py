@@ -193,6 +193,9 @@ class ChatApi:
                 mime=o.get('mime'),
                 total_size=o.get('total_size'),
                 expected_sha256=o.get('expected_sha256'),
+                thumb_b64=o.get('thumb_b64'),
+                thumb_mime=o.get('thumb_mime'),
+                duration_ms=o.get('duration_ms'),
             )
 
         return self._rules.run(_act)
@@ -245,6 +248,15 @@ class ChatApi:
         def _act() -> Dict[str, Any]:
             sid = self._rules.require_space_id(o)
             return self.blobs.attachment_status(sid, o.get('sha256'))
+
+        return self._rules.run(_act)
+
+    def get_chat_attachment_thumb(self, opts: Any = None) -> Dict[str, Any]:
+        o = self._rules.opts(opts)
+
+        def _act() -> Dict[str, Any]:
+            sid = self._rules.require_space_id(o)
+            return self.blobs.get_attachment_thumb(sid, o.get('sha256'))
 
         return self._rules.run(_act)
 

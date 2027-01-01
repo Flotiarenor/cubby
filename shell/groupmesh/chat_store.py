@@ -38,6 +38,7 @@ MAX_SYNC_BYTES = 512 * 1024
 MAX_AVAILABLE_STREAMS = 256
 CLOCK_SKEW_SECONDS = 300
 MAX_CHAT_FETCH_BYTES = 256 * 1024
+MAX_ATTACHMENT_BYTES = 256 * 1024 * 1024
 MAX_CHANNEL_COUNT = 16
 SEND_RATE_LIMIT_PER_MINUTE = 10000
 PUSH_RATE_LIMIT_PER_MINUTE = 1000
@@ -1503,7 +1504,7 @@ class ChatStore:
             except MeshError as exc:
                 raise MeshError('bad_request', exc.message) from exc
             att_size = att.get('size')
-            if not _is_strict_int(att_size) or not (1 <= int(att_size) <= 8_388_608):
+            if not _is_strict_int(att_size) or not (1 <= int(att_size) <= MAX_ATTACHMENT_BYTES):
                 raise MeshError('bad_request', '消息附件 size 非法')
         if created_at > now_ts() + CLOCK_SKEW_SECONDS:
             raise MeshError('clock_skew', '对端消息时间超前本机超过 300 秒，请校准本机时钟')
@@ -2478,6 +2479,34 @@ class ChatStore:
             return 'cached'
         return 'missing'
 
+    def _attachment_thumb_info(self, space_id: str, sha256: str) -> Tuple[bool, Optional[int]]:
+        blobs = self._blobs
+        introspector = getattr(blobs, 'attachment_thumb_meta', None) if blobs is not None else None
+        if callable(introspector):
+            try:
+                info = introspector(space_id, sha256)
+            except Exception:
+                info = None
+            if isinstance(info, dict):
+                duration_raw = info.get('duration_ms')
+                duration = (
+                    int(duration_raw)
+                    if _is_strict_int(duration_raw) and int(duration_raw) >= 0
+                    else None
+                )
+                return bool(info.get('has_thumb')), duration
+        base = self.store.space_dir(space_id) / 'chat-blobs' / 'thumbs'
+        has_thumb = (base / sha256).is_file()
+        raw_meta = read_json_or(base / f'{sha256}.json', {})
+        meta: Dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
+        duration_raw = meta.get('duration_ms')
+        duration = (
+            int(duration_raw)
+            if _is_strict_int(duration_raw) and int(duration_raw) >= 0
+            else None
+        )
+        return has_thumb, duration
+
     def _parse_cursor(self, before_cursor: Any) -> Tuple[int, str]:
         if not isinstance(before_cursor, str):
             raise MeshError('bad_request', 'before_cursor 必须是字符串')
@@ -2573,6 +2602,7 @@ class ChatStore:
         except Exception:
             reactions_map = {}
         items: List[Dict[str, Any]] = []
+        thumb_info_cache: Dict[str, Tuple[bool, Optional[int]]] = {}
         for record in records:
             message = record.get('message')
             if not isinstance(message, dict):
@@ -2581,12 +2611,26 @@ class ChatStore:
             msg_id = str(wire.get('msg_id') or '')
             wire['reactions'] = copy.deepcopy(reactions_map.get(msg_id, []))
             attachment_states: Dict[str, str] = {}
+            attachment_states_detailed: Dict[str, Dict[str, Any]] = {}
             for att in wire.get('attachments') or []:
                 if isinstance(att, dict) and isinstance(att.get('sha256'), str):
-                    attachment_states[att['sha256']] = self._attachment_state(space_id, att['sha256'])
+                    sha = att['sha256']
+                    state = self._attachment_state(space_id, sha)
+                    attachment_states[sha] = state
+                    if sha not in thumb_info_cache:
+                        thumb_info_cache[sha] = self._attachment_thumb_info(space_id, sha)
+                    has_thumb, duration_ms = thumb_info_cache[sha]
+                    att['has_thumb'] = has_thumb
+                    att['duration_ms'] = duration_ms
+                    attachment_states_detailed[sha] = {
+                        'state': state,
+                        'has_thumb': has_thumb,
+                        'duration_ms': duration_ms,
+                    }
             wire['local'] = {
                 'arrival_seq': int(record.get('arrival_seq') or 0),
                 'attachment_state': attachment_states,
+                'attachment_states': attachment_states_detailed,
             }
             items.append(wire)
         items.sort(key=lambda msg: (_message_created_at(msg), str(msg.get('msg_id') or '')))

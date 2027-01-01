@@ -90,6 +90,11 @@
       "source": "lucide-static v1.47.0 - ISC",
       "viewBox": "0 0 24 24"
     },
+    "corner-down-left": {
+      "inner": "<polyline points=\"9 10 4 15 9 20\" /> <path d=\"M20 4v7a4 4 0 0 1-4 4H4\" />",
+      "source": "lucide-static v1.47.0 - ISC",
+      "viewBox": "0 0 24 24"
+    },
     "disc": {
       "inner": "<circle cx=\"12\" cy=\"12\" r=\"10\" /> <circle cx=\"12\" cy=\"12\" r=\"2\" />",
       "source": "lucide-static v1.47.0 - ISC",
@@ -112,6 +117,16 @@
     },
     "eye-off": {
       "inner": "<path d=\"M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49\" /> <path d=\"M14.084 14.158a3 3 0 0 1-4.242-4.242\" /> <path d=\"M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143\" /> <path d=\"m2 2 20 20\" />",
+      "source": "lucide-static v1.47.0 - ISC",
+      "viewBox": "0 0 24 24"
+    },
+    "file": {
+      "inner": "<path d=\"M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z\" /> <path d=\"M14 2v4a2 2 0 0 0 2 2h4\" />",
+      "source": "lucide-static v1.47.0 - ISC",
+      "viewBox": "0 0 24 24"
+    },
+    "file-archive": {
+      "inner": "<path d=\"M10 12v-1\" /> <path d=\"M10 18v-2\" /> <path d=\"M10 7V6\" /> <path d=\"M14 2v4a2 2 0 0 0 2 2h4\" /> <path d=\"M15.5 22H18a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v16a2 2 0 0 0 .274 1.01\" /> <circle cx=\"10\" cy=\"20\" r=\"2\" />",
       "source": "lucide-static v1.47.0 - ISC",
       "viewBox": "0 0 24 24"
     },
@@ -340,6 +355,11 @@
       "source": "lucide-static v1.47.0 - ISC",
       "viewBox": "0 0 24 24"
     },
+    "send-horizontal": {
+      "inner": "<path d=\"M3.714 3.048a.498.498 0 0 0-.683.627l2.843 7.627a2 2 0 0 1 0 1.396l-2.842 7.627a.498.498 0 0 0 .682.627l18-8.5a.5.5 0 0 0 0-.904z\" /> <path d=\"M6 12h16\" />",
+      "source": "lucide-static v1.47.0 - ISC",
+      "viewBox": "0 0 24 24"
+    },
     "settings": {
       "inner": "<path d=\"M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915\" /> <circle cx=\"12\" cy=\"12\" r=\"3\" />",
       "source": "lucide-static v1.47.0 - ISC",
@@ -367,6 +387,11 @@
     },
     "sliders-horizontal": {
       "inner": "<path d=\"M10 5H3\" /> <path d=\"M12 19H3\" /> <path d=\"M14 3v4\" /> <path d=\"M16 17v4\" /> <path d=\"M21 12h-9\" /> <path d=\"M21 19h-5\" /> <path d=\"M21 5h-7\" /> <path d=\"M8 10v4\" /> <path d=\"M8 12H3\" />",
+      "source": "lucide-static v1.47.0 - ISC",
+      "viewBox": "0 0 24 24"
+    },
+    "smile": {
+      "inner": "<circle cx=\"12\" cy=\"12\" r=\"10\" /> <path d=\"M8 14s1.5 2 4 2 4-2 4-2\" /> <line x1=\"9\" x2=\"9.01\" y1=\"9\" y2=\"9\" /> <line x1=\"15\" x2=\"15.01\" y1=\"9\" y2=\"9\" />",
       "source": "lucide-static v1.47.0 - ISC",
       "viewBox": "0 0 24 24"
     },

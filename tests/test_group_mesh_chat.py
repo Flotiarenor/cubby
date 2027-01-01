@@ -24,7 +24,10 @@ from shell.groupmesh.agent_bridge import MeshError
 from shell.groupmesh.change_notifier import ChangeNotifier
 from shell.groupmesh.chat_blobs import (
     INLINE_IMAGE_MIME_WHITELIST,
+    INLINE_VIDEO_MIME_WHITELIST,
+    is_inline_image_mime,
     is_inline_preview_mime,
+    is_inline_video_mime,
     response_headers_for_attachment,
 )
 from shell.groupmesh.chat_store import ChatStore
@@ -1083,7 +1086,7 @@ class ChatPersistenceTests(unittest.TestCase):
                 'space_id': sid,
                 'name': 'big.png',
                 'mime': 'image/png',
-                'total_size': 8 * 1024 * 1024 + 1,
+                'total_size': 256 * 1024 * 1024 + 1,
                 'expected_sha256': sha,
             }
         )
@@ -1294,6 +1297,9 @@ class ChatPersistenceTests(unittest.TestCase):
         listed = chat_api.list_messages({'space_id': sid, 'channel_id': 'general'})
         att_state = listed['messages'][0]['local']['attachment_state']
         self.assertEqual(att_state[sha], 'pinned')
+        listed_att = listed['messages'][0]['attachments'][0]
+        self.assertFalse(listed_att['has_thumb'])
+        self.assertIsNone(listed_att['duration_ms'])
         idempotent = chat_api.send_message(
             {
                 'space_id': sid,
@@ -1368,14 +1374,27 @@ class ChatPersistenceTests(unittest.TestCase):
         self.assertEqual(INLINE_IMAGE_MIME_WHITELIST, frozenset({
             'image/png', 'image/jpeg', 'image/webp', 'image/gif',
         }))
+        self.assertEqual(INLINE_VIDEO_MIME_WHITELIST, frozenset({'video/mp4', 'video/webm'}))
         self.assertTrue(is_inline_preview_mime('image/webp'))
+        self.assertTrue(is_inline_preview_mime('video/mp4'))
+        self.assertTrue(is_inline_video_mime('video/webm'))
+        self.assertTrue(is_inline_image_mime('image/png'))
+        self.assertFalse(is_inline_image_mime('video/mp4'))
         self.assertFalse(is_inline_preview_mime('image/svg+xml'))
+        self.assertFalse(is_inline_preview_mime('text/html'))
         inline_headers = response_headers_for_attachment('map.png', 'image/png')
         self.assertEqual(inline_headers['X-Content-Type-Options'], 'nosniff')
         self.assertEqual(inline_headers['Content-Type'], 'image/png')
+        video_headers = response_headers_for_attachment('clip.mp4', 'video/mp4')
+        self.assertEqual(video_headers['X-Content-Type-Options'], 'nosniff')
+        self.assertEqual(video_headers['Content-Type'], 'video/mp4')
+        self.assertTrue(video_headers['Content-Disposition'].startswith('inline'))
         file_headers = response_headers_for_attachment('x.svg', 'image/svg+xml')
         self.assertEqual(file_headers['Content-Type'], 'application/octet-stream')
         self.assertTrue(file_headers['Content-Disposition'].startswith('attachment'))
+        html_headers = response_headers_for_attachment('x.html', 'text/html')
+        self.assertEqual(html_headers['Content-Type'], 'application/octet-stream')
+        self.assertTrue(html_headers['Content-Disposition'].startswith('attachment'))
 
         # 孤儿 staging 清理：过期未引用文件被移除。
         orphan = blobs.staging_root(sid) / 'orphan.part'
@@ -1386,6 +1405,255 @@ class ChatPersistenceTests(unittest.TestCase):
         cleaned = blobs.cleanup_orphans(sid)
         self.assertGreaterEqual(cleaned, 1)
         self.assertFalse(orphan.exists())
+
+    def test_attachment_thumb_duration_preview_and_limits(self) -> None:
+        env = self._env('owner5b', '100.111.51.0/24')
+        sid = env['sid']
+        chat_api = env['chat_api']
+        blobs = env['blobs']
+        store = env['store']
+
+        import shell.groupmesh.chat_blobs as cb
+        self.assertEqual(cb.MAX_ATTACHMENT_BYTES, 256 * 1024 * 1024)
+        self.assertEqual(cb.MAX_STAGING_TOTAL_BYTES, 512 * 1024 * 1024)
+        self.assertEqual(cb.MAX_CACHE_BYTES, 1024 * 1024 * 1024)
+        max_began = chat_api.chat_begin_attachment_upload(
+            {
+                'space_id': sid,
+                'name': 'max.bin',
+                'mime': 'application/octet-stream',
+                'total_size': 256 * 1024 * 1024,
+                'expected_sha256': hashlib.sha256(b'max').hexdigest(),
+            }
+        )
+        self.assertTrue(max_began['success'], max_began)
+        chat_api.chat_abort_attachment_upload(
+            {'space_id': sid, 'upload_id': max_began['upload_id']}
+        )
+
+        thumb = b'\xff\xd8\xff\xe0' + b'j' * 100
+        thumb_b64 = base64.b64encode(thumb).decode('ascii')
+        png_thumb = b'\x89PNG\r\n\x1a\n' + b'p' * 16
+        bad_thumbs = [
+            ({'thumb_b64': '!!!', 'thumb_mime': 'image/png'}, 'bad_request'),
+            (
+                {
+                    'thumb_b64': base64.b64encode(b'\x89PNG\r\n\x1a\n' + b'x' * (32 * 1024)).decode('ascii'),
+                    'thumb_mime': 'image/png',
+                },
+                'size_exceeded',
+            ),
+            (
+                {'thumb_b64': thumb_b64, 'thumb_mime': 'image/gif'},
+                'bad_request',
+            ),
+            (
+                {
+                    'thumb_b64': base64.b64encode(png_thumb).decode('ascii'),
+                    'thumb_mime': 'image/jpeg',
+                },
+                'bad_request',
+            ),
+            ({'duration_ms': -1}, 'bad_request'),
+            ({'duration_ms': 86_400_001}, 'bad_request'),
+            ({'duration_ms': '1200'}, 'bad_request'),
+            ({'duration_ms': True}, 'bad_request'),
+        ]
+        for extra, expected_code in bad_thumbs:
+            res = chat_api.chat_begin_attachment_upload(
+                {
+                    'space_id': sid,
+                    'name': 'clip.mp4',
+                    'mime': 'video/mp4',
+                    'total_size': 1024,
+                    'expected_sha256': hashlib.sha256(b'video').hexdigest(),
+                    **extra,
+                }
+            )
+            self.assertEqual(res['code'], expected_code, (extra, res))
+
+        video_data = b'\x00\x00\x00\x18ftypmp42' + b'v' * 2048
+        video_sha = hashlib.sha256(video_data).hexdigest()
+        began = chat_api.chat_begin_attachment_upload(
+            {
+                'space_id': sid,
+                'name': 'clip.mp4',
+                'mime': 'video/mp4',
+                'total_size': len(video_data),
+                'expected_sha256': video_sha,
+                'thumb_b64': thumb_b64,
+                'thumb_mime': 'image/jpeg',
+                'duration_ms': 196000,
+            }
+        )
+        self.assertTrue(began['success'], began)
+        upload_id = began['upload_id']
+        appended = chat_api.chat_append_attachment_chunk(
+            {
+                'space_id': sid,
+                'upload_id': upload_id,
+                'offset': 0,
+                'data_b64': base64.b64encode(video_data).decode('ascii'),
+            }
+        )
+        self.assertTrue(appended['success'], appended)
+        finished = chat_api.chat_finish_attachment_upload(
+            {'space_id': sid, 'upload_id': upload_id}
+        )
+        self.assertTrue(finished['success'], finished)
+        thumb_file = store.space_dir(sid) / 'chat-blobs' / 'thumbs' / video_sha
+        thumb_meta_file = store.space_dir(sid) / 'chat-blobs' / 'thumbs' / f'{video_sha}.json'
+        self.assertEqual(thumb_file.read_bytes(), thumb)
+        thumb_meta = json.loads(thumb_meta_file.read_text(encoding='utf-8'))
+        self.assertEqual(thumb_meta['mime'], 'image/jpeg')
+        self.assertEqual(thumb_meta['duration_ms'], 196000)
+
+        unreferenced_thumb = chat_api.get_chat_attachment_thumb(
+            {'space_id': sid, 'sha256': video_sha}
+        )
+        self.assertFalse(unreferenced_thumb['success'])
+        self.assertEqual(unreferenced_thumb['code'], 'not_found')
+
+        sent = chat_api.send_message(
+            {
+                'space_id': sid,
+                'channel_id': 'general',
+                'body': 'video clip',
+                'attachments': [{'upload_id': upload_id, 'sha256': video_sha}],
+                'client_nonce': 'f4' * 16,
+            }
+        )
+        self.assertTrue(sent['success'], sent)
+        fetched_thumb = chat_api.get_chat_attachment_thumb(
+            {'space_id': sid, 'sha256': video_sha}
+        )
+        self.assertTrue(fetched_thumb['success'], fetched_thumb)
+        self.assertEqual(fetched_thumb['sha256'], video_sha)
+        self.assertEqual(fetched_thumb['mime'], 'image/jpeg')
+        self.assertEqual(fetched_thumb['data_b64'], thumb_b64)
+        self.assertEqual(fetched_thumb['duration_ms'], 196000)
+        self.assertEqual(
+            chat_api.get_chat_attachment_thumb({'space_id': sid, 'sha256': 'bad'})['code'],
+            'bad_request',
+        )
+        self.assertEqual(
+            chat_api.get_chat_attachment_thumb({'space_id': sid, 'sha256': '0' * 64})['code'],
+            'not_found',
+        )
+
+        listed = chat_api.list_messages({'space_id': sid, 'channel_id': 'general'})
+        video_msg = next(
+            m for m in listed['messages']
+            if any(att.get('sha256') == video_sha for att in m.get('attachments') or [])
+        )
+        video_att = next(
+            att for att in video_msg['attachments'] if att.get('sha256') == video_sha
+        )
+        self.assertTrue(video_att['has_thumb'])
+        self.assertEqual(video_att['duration_ms'], 196000)
+        detail_state = video_msg['local']['attachment_states'][video_sha]
+        self.assertEqual(detail_state['state'], 'pinned')
+        self.assertTrue(detail_state['has_thumb'])
+        self.assertEqual(detail_state['duration_ms'], 196000)
+        preview = blobs.get_attachment_preview_info(sid, video_sha)
+        self.assertTrue(preview['success'], preview)
+        self.assertTrue(preview['inline'])
+        self.assertTrue(preview['inline_video'])
+        self.assertFalse(preview['inline_image'])
+        self.assertEqual(preview['preview_type'], 'video')
+        self.assertTrue(preview['has_thumb'])
+        self.assertEqual(preview['duration_ms'], 196000)
+        self.assertEqual(preview['headers']['X-Content-Type-Options'], 'nosniff')
+        self.assertEqual(preview['headers']['Content-Type'], 'video/mp4')
+        self.assertTrue(preview['headers']['Content-Disposition'].startswith('inline'))
+
+        other_sid = store.create_space(name='另一空间', subnet='100.111.52.0/24')['space_id']
+        cross_space = chat_api.get_chat_attachment_thumb(
+            {'space_id': other_sid, 'sha256': video_sha}
+        )
+        self.assertEqual(cross_space['code'], 'not_found')
+
+        # 仅 duration_ms：记录 JSON、无缩略图文件，列表返回 duration_ms 且 has_thumb 为 false。
+        duration_data = b'duration-only-attachment'
+        duration_sha = hashlib.sha256(duration_data).hexdigest()
+        duration_began = chat_api.chat_begin_attachment_upload(
+            {
+                'space_id': sid,
+                'name': 'voice.bin',
+                'mime': 'application/octet-stream',
+                'total_size': len(duration_data),
+                'expected_sha256': duration_sha,
+                'duration_ms': 15000,
+            }
+        )
+        self.assertTrue(duration_began['success'], duration_began)
+        duration_upload_id = duration_began['upload_id']
+        chat_api.chat_append_attachment_chunk(
+            {
+                'space_id': sid,
+                'upload_id': duration_upload_id,
+                'offset': 0,
+                'data_b64': base64.b64encode(duration_data).decode('ascii'),
+            }
+        )
+        duration_finished = chat_api.chat_finish_attachment_upload(
+            {'space_id': sid, 'upload_id': duration_upload_id}
+        )
+        self.assertTrue(duration_finished['success'], duration_finished)
+        duration_thumb_file = (
+            store.space_dir(sid) / 'chat-blobs' / 'thumbs' / duration_sha
+        )
+        duration_meta_file = (
+            store.space_dir(sid) / 'chat-blobs' / 'thumbs' / f'{duration_sha}.json'
+        )
+        self.assertFalse(duration_thumb_file.exists())
+        duration_meta = json.loads(duration_meta_file.read_text(encoding='utf-8'))
+        self.assertEqual(duration_meta['duration_ms'], 15000)
+        sent2 = chat_api.send_message(
+            {
+                'space_id': sid,
+                'channel_id': 'general',
+                'body': 'voice',
+                'attachments': [{'upload_id': duration_upload_id, 'sha256': duration_sha}],
+                'client_nonce': 'f5' * 16,
+            }
+        )
+        self.assertTrue(sent2['success'], sent2)
+        listed2 = chat_api.list_messages({'space_id': sid, 'channel_id': 'general'})
+        duration_msg = next(
+            m for m in listed2['messages']
+            if any(att.get('sha256') == duration_sha for att in m.get('attachments') or [])
+        )
+        duration_att = next(
+            att for att in duration_msg['attachments'] if att.get('sha256') == duration_sha
+        )
+        self.assertFalse(duration_att['has_thumb'])
+        self.assertEqual(duration_att['duration_ms'], 15000)
+        self.assertEqual(
+            chat_api.get_chat_attachment_thumb(
+                {'space_id': sid, 'sha256': duration_sha}
+            )['code'],
+            'not_found',
+        )
+        duration_preview = blobs.get_attachment_preview_info(sid, duration_sha)
+        self.assertTrue(duration_preview['success'], duration_preview)
+        self.assertFalse(duration_preview['inline'])
+        self.assertFalse(duration_preview['has_thumb'])
+        self.assertEqual(duration_preview['duration_ms'], 15000)
+        zero_duration = chat_api.chat_begin_attachment_upload(
+            {
+                'space_id': sid,
+                'name': 'zero.bin',
+                'mime': 'application/octet-stream',
+                'total_size': 1,
+                'expected_sha256': hashlib.sha256(b'z').hexdigest(),
+                'duration_ms': 0,
+            }
+        )
+        self.assertTrue(zero_duration['success'], zero_duration)
+        chat_api.chat_abort_attachment_upload(
+            {'space_id': sid, 'upload_id': zero_duration['upload_id']}
+        )
 
     def test_background_fetch_fetch_blob_errors_pinned_demotion_cache_eviction_refetch(self) -> None:
         env = self._env('owner6', '100.111.60.0/24')
