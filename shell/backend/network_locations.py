@@ -16,7 +16,7 @@
 
     {"locations": [
         {
-            "localPath": "G:\\\\test",
+            "localPath": "D:\\\\network-demo",
             "provider": "group-mesh",
             "providerLabel": "团体组网",
             "segments": [

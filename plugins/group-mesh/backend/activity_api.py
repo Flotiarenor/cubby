@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Callable, Dict, List, Optional
 
 from shell.groupmesh.activity import format_elapsed, probe_activity_candidates
+
+_OUTER_TEMPLATE_TOKEN_RE = re.compile(r'\{name\}|\{time\}')
 
 
 class ActivityApi:
@@ -159,7 +162,13 @@ class ActivityApi:
                 format_elapsed(activity.get('elapsed_seconds'))
                 if activity.get('elapsed_seconds') is not None else ''
             )
-        return template.replace('{name}', name).replace('{time}', time_text).strip()
+
+        def replace_token(match: re.Match[str]) -> str:
+            if match.group(0) == '{name}':
+                return name
+            return time_text
+
+        return _OUTER_TEMPLATE_TOKEN_RE.sub(replace_token, template).strip()
 
     def _snapshot(self) -> Dict[str, Any]:
         if not bool(self._setting_getter('activity_visible')):
@@ -185,6 +194,7 @@ class ActivityApi:
         if chosen is not None:
             chosen = dict(chosen)
             chosen.pop('playing', None)
+            chosen.pop('exe', None)
             outer = self._outer_text(chosen, self._formats())
             if outer:
                 chosen['outer'] = outer

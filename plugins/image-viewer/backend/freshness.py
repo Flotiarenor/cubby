@@ -62,11 +62,15 @@ def apply_root_change(plugin: Any, changed_keys: set[str]) -> None:
     rooted = 'root_dir' in changed_keys
     engine = getattr(plugin, '_freshness_engine', None)
     old_roots_count = 0
+    old_roots: List[str] = []
     old_prefixes: set[str] = set()
     if engine is not None:
         try:
             snap = engine.dir_index.snapshot() or {}
-            old_roots_count = len(snap.get('roots') or [])
+            raw_roots = snap.get('roots') or []
+            if isinstance(raw_roots, (list, tuple)):
+                old_roots = [str(Path(str(item))) for item in raw_roots if str(item)]
+            old_roots_count = len(old_roots)
             old_prefixes = {
                 str((row or {}).get('prefix') or '')
                 for row in (snap.get('dirs') or {}).values()
@@ -74,6 +78,7 @@ def apply_root_change(plugin: Any, changed_keys: set[str]) -> None:
             }
         except Exception:
             old_roots_count = 0
+            old_roots = []
     paths = plugin.paths
     new_dir = plugin.setting('root_dir')
     root = (Path(str(new_dir)).resolve()
@@ -83,9 +88,16 @@ def apply_root_change(plugin: Any, changed_keys: set[str]) -> None:
     plugin.dir_labels.rebind()
     plugin.album_config.rebind()
     new_prefixes = [paths.virtual_path(item, '') for item in paths.freshness_roots()]
+    new_roots = [str(Path(item)) for item in paths.freshness_roots()]
+    roots_prefix_unchanged = (
+        bool(old_roots)
+        and len(new_roots) >= old_roots_count
+        and new_roots[:old_roots_count] == old_roots
+    )
     appended = (
         not rooted and engine is not None and old_roots_count > 0
         and len(new_prefixes) > old_roots_count
+        and roots_prefix_unchanged
         and bool(old_prefixes) and old_prefixes <= set(new_prefixes)
         and set(new_prefixes[:old_roots_count]) == old_prefixes
     )

@@ -493,6 +493,25 @@ class LanGateway:
                     out[dkey] = dev
         return out
 
+    def _lan_room_host_vip(
+        self,
+        space_id: str,
+        host_device: str,
+        *,
+        is_owner_room: bool,
+    ) -> str:
+        snap = self._lan_snapshot_for(space_id)
+        if not isinstance(snap, dict):
+            return ''
+        if is_owner_room:
+            return str(snap.get('local_vip') or '')
+        for item in snap.get('allowed_peers') or []:
+            if not isinstance(item, dict):
+                continue
+            if str(item.get('device_key') or '') == host_device:
+                return str(item.get('vip') or '')
+        return ''
+
     def _lan_space_summaries(self) -> Dict[str, Dict[str, Any]]:
         lister = getattr(self._coord, 'list_spaces', None)
         if not callable(lister):
@@ -1236,6 +1255,8 @@ class LanGateway:
                 room_internal = {
                     'space_id': space_id,
                     'host_device': host_device,
+                    'host_vip': local_vip,
+                    'owner': True,
                     'room_id': room_id,
                     'source': 'manual',
                     'forward_port': int(forward_port),
@@ -1377,9 +1398,19 @@ class LanGateway:
                 for (sid, _rid), room in self._lan_rooms.items():
                     if space_id and sid != space_id:
                         continue
+                    host_device = str(room.get('host_device') or '')
+                    is_owner_room = bool(room.get('owner', room.get('local', True)))
+                    host_vip = str(room.get('host_vip') or '') or self._lan_room_host_vip(
+                        sid,
+                        host_device,
+                        is_owner_room=is_owner_room,
+                    )
                     rooms.append({
                         'space_id': sid,
-                        'host_device': str(room.get('host_device') or ''),
+                        'host_device': host_device,
+                        'host_vip': host_vip,
+                        'vip': host_vip,
+                        'owner': is_owner_room,
                         'room_id': str(room.get('room_id') or ''),
                         'source': str(room.get('source') or 'manual'),
                         'forward_port': int(room.get('forward_port') or 0),
@@ -1391,7 +1422,20 @@ class LanGateway:
                 for (sid, _rid), room in self._lan_remote_rooms.items():
                     if space_id and sid != space_id:
                         continue
-                    rooms.append(dict(room))
+                    item = dict(room)
+                    host_device = str(item.get('host_device') or '')
+                    is_owner_room = bool(item.get('owner', False))
+                    host_vip = str(item.get('host_vip') or item.get('vip') or '')
+                    if not host_vip:
+                        host_vip = self._lan_room_host_vip(
+                            sid,
+                            host_device,
+                            is_owner_room=is_owner_room,
+                        )
+                    item['host_vip'] = host_vip
+                    item['vip'] = host_vip
+                    item['owner'] = is_owner_room
+                    rooms.append(item)
                 counters = dict(self._lan_counters)
             last_error = self._lan_last_error
             try:
@@ -1420,9 +1464,21 @@ class LanGateway:
                             continue
                         if (sid, rid) in known:
                             continue
+                        host_device = str(item.get('host_device') or '')
+                        is_owner_room = bool(item.get('owner', False))
+                        host_vip = str(item.get('host_vip') or item.get('vip') or '')
+                        if not host_vip:
+                            host_vip = self._lan_room_host_vip(
+                                sid,
+                                host_device,
+                                is_owner_room=is_owner_room,
+                            )
                         rooms.append({
                             'space_id': sid,
-                            'host_device': str(item.get('host_device') or ''),
+                            'host_device': host_device,
+                            'host_vip': host_vip,
+                            'vip': host_vip,
+                            'owner': is_owner_room,
                             'room_id': rid,
                             'source': str(item.get('source') or 'auto'),
                             'forward_port': int(item.get('forward_port') or 0),

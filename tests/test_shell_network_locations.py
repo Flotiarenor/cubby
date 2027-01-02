@@ -90,8 +90,8 @@ class NetworkLocationStoreTest(unittest.TestCase):
         self.assertEqual(len(locations[0]['segments']), MAX_SEGMENTS)
 
     def test_normalize_local_path_keeps_roots(self) -> None:
-        self.assertEqual(normalize_local_path('  G:\\  '), 'G:\\')
-        self.assertEqual(normalize_local_path('G:/'), 'G:/')
+        self.assertEqual(normalize_local_path('  D:\\  '), 'D:\\')
+        self.assertEqual(normalize_local_path('D:/'), 'D:/')
         self.assertEqual(normalize_local_path('/'), '/')
         self.assertEqual(normalize_local_path('/home/me/pics///'), '/home/me/pics')
 

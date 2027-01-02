@@ -459,14 +459,10 @@ class ProfileRoleStore:
             raise MeshError('bad_request', 'avatar_sha256 非法')
         if banner_sha and not _HEX64_RE.fullmatch(banner_sha):
             raise MeshError('bad_request', 'banner_sha256 非法')
-        self._store_remote_profile_media(
-            'avatar', avatar_sha, record.get('avatar'), AVATAR_MIMES, MAX_AVATAR_BYTES
-        )
-        self._store_remote_profile_media(
-            'banner', banner_sha, record.get('banner'), BANNER_MIMES, MAX_BANNER_BYTES
-        )
         raw_updated = record.get('updated_at')
         incoming_updated = int(raw_updated) if _is_strict_int(raw_updated) else 0
+        if incoming_updated > now_ts() + 86400:
+            raise MeshError('bad_request', '资料更新时间超出允许范围')
         path = self.profiles_path
         changed = False
         with _lock_for(path):
@@ -475,6 +471,12 @@ class ProfileRoleStore:
             existing_updated = int(existing.get('updated_at') or 0)
             if incoming_updated < existing_updated:
                 return False
+            self._store_remote_profile_media(
+                'avatar', avatar_sha, record.get('avatar'), AVATAR_MIMES, MAX_AVATAR_BYTES
+            )
+            self._store_remote_profile_media(
+                'banner', banner_sha, record.get('banner'), BANNER_MIMES, MAX_BANNER_BYTES
+            )
             next_profile = {
                 'display_name': display_name,
                 'bio': raw_bio,

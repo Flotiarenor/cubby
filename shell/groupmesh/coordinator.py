@@ -575,8 +575,9 @@ class MeshCoordinator:
                         log.debug('[group-mesh] ignored invalid peer profile: %s', exc.message)
                 elif roster_account and peer_acct and peer_acct != roster_account:
                     raise MeshError('forbidden_writer_device', '资料账号与设备证书不一致')
-            if adopted > 0 or profile_changed:
+            if adopted > 0:
                 self.reconcile_tun(ignore_unavailable=True)
+            if adopted > 0 or profile_changed:
                 self.notifier.bump()
             from .profile_roles import get_profile_role_store
 

@@ -378,6 +378,52 @@ class SpaceStore:
     def save_space_meta(self, space_id: str, meta: Dict[str, Any]) -> None:
         atomic_write_json(self.space_dir(space_id) / 'meta.json', meta)
 
+    def _removed_devices_path(self, space_id: str) -> Path:
+        return self.space_dir(space_id) / 'removed-devices.json'
+
+    def load_removed_devices(self, space_id: str) -> Set[str]:
+        """已从空间显式移除的设备公钥集合，用于阻止同账号自动重入。"""
+        raw = read_json_or(self._removed_devices_path(space_id), {})
+        devices: Any = raw
+        if isinstance(raw, dict):
+            devices = raw.get('devices', {})
+        if isinstance(devices, dict):
+            return {
+                str(key) for key in devices
+                if isinstance(key, str) and key
+            }
+        if isinstance(devices, list):
+            return {
+                str(item) for item in devices
+                if isinstance(item, str) and item
+            }
+        return set()
+
+    def _save_removed_devices_locked(self, space_id: str, devices: Set[str]) -> None:
+        atomic_write_json(
+            self._removed_devices_path(space_id),
+            {
+                'schema': 'cubby.removed-devices/1',
+                'devices': {key: now_ts() for key in sorted(devices)},
+            },
+        )
+
+    def _record_removed_device_locked(self, space_id: str, device_key: str) -> None:
+        if not device_key:
+            return
+        removed = self.load_removed_devices(space_id)
+        removed.add(device_key)
+        self._save_removed_devices_locked(space_id, removed)
+
+    def _clear_removed_device_locked(self, space_id: str, device_key: str) -> None:
+        if not device_key:
+            return
+        removed = self.load_removed_devices(space_id)
+        if device_key not in removed:
+            return
+        removed.discard(device_key)
+        self._save_removed_devices_locked(space_id, removed)
+
     def load_certs(self, space_id: str) -> Dict[str, Dict[str, Any]]:
         cdir = self.space_dir(space_id) / 'certs'
         certs: Dict[str, Dict[str, Any]] = {}
@@ -910,6 +956,8 @@ class SpaceStore:
     ) -> bool:
         try:
             with self.lock_for(space_id):
+                if not isinstance(sub_cert, dict):
+                    return False
                 snap = self.load_space_snapshot(space_id)
                 policy = snap.get('policy')
                 if not isinstance(policy, dict) or policy.get('disbanded') or snap.get('conflicted'):
@@ -920,16 +968,30 @@ class SpaceStore:
                 head_id = heads[0]
                 base = copy.deepcopy(snap['rosters'][head_id])
                 ident = self.agent.call_json('crypto.get_public_identity')
+                owner_account = str(ident.get('account_pub') or '')
                 if (
                     not ident.get('initialized')
-                    or ident.get('account_pub') != base.get('owner_account')
-                    or ident.get('account_pub') != policy.get('owner_account')
+                    or not owner_account
+                    or owner_account != base.get('owner_account')
+                    or owner_account != policy.get('owner_account')
                 ):
                     return False
 
+                sub_account = str(sub_cert.get('account_pub') or '')
                 sub_dev_key = str(sub_cert.get('device_key') or '')
-                if not sub_dev_key:
+                sub_tls_pub = str(sub_cert.get('tls_pub') or '')
+                sub_wg_public = str(sub_cert.get('wg_public') or '')
+                if (
+                    sub_account != owner_account
+                    or not sub_dev_key
+                    or not sub_tls_pub
+                    or not sub_wg_public
+                ):
                     return False
+                if sub_dev_key in self.load_removed_devices(space_id):
+                    return False
+                self.agent.call_json('crypto.verify_device_cert', sub_cert)
+
                 existing_devs = _all_devices_map(base)
                 if sub_dev_key in existing_devs:
                     self.save_cert(space_id, sub_cert)
@@ -939,12 +1001,12 @@ class SpaceStore:
                 new_vip = allocate_next_vip(str(base['subnet']), used_vips)
                 appended = False
                 for member in base['members']:
-                    if member.get('account_pub') == ident['account_pub']:
+                    if member.get('account_pub') == owner_account:
                         member.setdefault('devices', []).append({
                             'device_key': sub_dev_key,
-                            'tls_pub': sub_cert['tls_pub'],
-                            'wg_public': sub_cert['wg_public'],
-                            'device_name': sub_cert.get('device_name') or 'Subordinate',
+                            'tls_pub': sub_tls_pub,
+                            'wg_public': sub_wg_public,
+                            'device_name': str(sub_cert.get('device_name') or 'Subordinate'),
                             'vip': new_vip,
                         })
                         appended = True
@@ -955,7 +1017,7 @@ class SpaceStore:
                 draft = self._next_roster_draft(
                     base,
                     parents=[head_id],
-                    writer_account=str(ident['account_pub']),
+                    writer_account=owner_account,
                 )
                 signed = self.agent.call_json('crypto.sign_space_roster', draft)
                 new_roster = signed['roster']
@@ -992,6 +1054,7 @@ class SpaceStore:
         if not ident.get('initialized') or not ident.get('primary'):
             return []
         acct = str(ident.get('account_pub') or '')
+        sub_dev_key = str(sub_cert.get('device_key') or '')
         enrolled: List[str] = []
         for space_id in self.list_space_ids():
             try:
@@ -1003,6 +1066,7 @@ class SpaceStore:
                 isinstance(policy, dict)
                 and not policy.get('disbanded')
                 and str(policy.get('owner_account') or '') == acct
+                and sub_dev_key not in self.load_removed_devices(space_id)
                 and self._auto_enroll_subordinate_in_space(space_id, sub_cert)
             ):
                 enrolled.append(space_id)
@@ -1743,14 +1807,18 @@ class SpaceStore:
     ) -> Dict[str, Any]:
         with self.lock_for(space_id):
             snap, base, head_id, ident = self._require_writable_head(space_id, base_head_id)
+            policy = snap['policy']
             found = False
             new_members: List[Dict[str, Any]] = []
+            removed_accounts: Set[str] = set()
             for m in base['members']:
                 devs = [d for d in (m.get('devices') or []) if d.get('device_key') != target_device_key]
                 if len(devs) != len(m.get('devices') or []):
                     found = True
                     if m.get('account_pub') == base['owner_account'] and not devs:
                         raise MeshError('bad_request', '不能移除群主在空间中的最后一台设备')
+                    if not devs:
+                        removed_accounts.add(str(m.get('account_pub') or ''))
                 if devs:
                     mc = dict(m)
                     mc['devices'] = devs
@@ -1761,10 +1829,49 @@ class SpaceStore:
             if base.get('hub_device_key') == target_device_key:
                 base.pop('hub_device_key', None)
 
+            assignment_map = assignments_to_map(base.get('role_assignments') or [])
+            roles = role_definitions_by_id(policy)
+            permission_ids = {
+                rid for rid, role in roles.items()
+                if role.get('kind') == 'permission'
+            }
+            removed_authority = False
+            for acct in removed_accounts:
+                old_ids = list(assignment_map.pop(acct, []))
+                if set(old_ids) & permission_ids:
+                    removed_authority = True
+            if removed_authority and not ident.get('primary'):
+                raise MeshError('owner_primary_required', '只有频道主主设备可以移除权限身份持有者')
+            remaining_accounts = {
+                str(member.get('account_pub') or '')
+                for member in new_members
+                if isinstance(member, dict) and member.get('account_pub')
+            }
+            normalized = normalize_role_assignments(
+                self._assignments_as_entries(assignment_map),
+                roles=roles,
+                member_accounts=remaining_accounts,
+                owner_account=str(policy.get('owner_account') or ''),
+            )
+            base['role_assignments'] = normalized
+            if removed_authority:
+                active_policy, active_policy_id, active_pver = self._sign_policy_with_roles(
+                    space_id,
+                    snap,
+                    ident,
+                    normalize_role_definitions(policy.get('roles') or []),
+                )
+            else:
+                active_policy = policy
+                active_policy_id = snap['policy_head']
+                active_pver = int(policy.get('version') or 0)
+
             draft = self._next_roster_draft(
                 base,
                 parents=[head_id],
                 writer_account=str(ident['account_pub']),
+                policy_version=active_pver,
+                policy_hash=active_policy_id,
             )
             ros_res = self.agent.call_json('crypto.sign_space_roster', draft)
             new_roster = ros_res['roster']
@@ -1773,20 +1880,27 @@ class SpaceStore:
             new_id = self.verify_roster_candidate(
                 new_roster,
                 snap['rosters'],
-                snap['policy'],
-                snap['policy_head'],
+                active_policy,
+                active_policy_id,
                 certs,
             )
             self._paired_commit(
                 space_id,
-                policy_id=snap['policy_head'],
-                policy_obj=None,
+                policy_id=active_policy_id,
+                policy_obj=active_policy if removed_authority else None,
                 roster_id=new_id,
                 roster_obj=new_roster,
                 certs=[ident['device_cert']],
                 new_roster_heads=[new_id],
             )
-            return {'success': True, 'roster_id': new_id, 'version': new_roster['version']}
+            self._record_removed_device_locked(space_id, target_device_key)
+            return {
+                'success': True,
+                'space_id': space_id,
+                'roster_id': new_id,
+                'version': new_roster['version'],
+                'policy_version': active_pver,
+            }
 
     def resolve_space_conflict(
         self,
@@ -2204,6 +2318,7 @@ class SpaceStore:
             existing_devs = _all_devices_map(base)
             if target_dev_key in existing_devs:
                 self._remove_pending_item(space_id, target_dev_key)
+                self._clear_removed_device_locked(space_id, target_dev_key)
                 return {
                     'success': True,
                     'roster_id': head_id,
@@ -2322,6 +2437,7 @@ class SpaceStore:
                 atomic_write_json(self.space_dir(space_id) / 'auto-invites.json', ledger)
 
             self._remove_pending_item(space_id, target_dev_key)
+            self._clear_removed_device_locked(space_id, target_dev_key)
             return {
                 'success': True,
                 'roster_id': new_id,

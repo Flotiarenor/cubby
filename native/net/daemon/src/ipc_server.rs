@@ -18,8 +18,8 @@ use windows_sys::Win32::Security::Authorization::{
 #[cfg(windows)]
 use windows_sys::Win32::Security::{
     CheckTokenMembership, CreateWellKnownSid, GetTokenInformation, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_ATTRIBUTES, TOKEN_LINKED_TOKEN, TOKEN_QUERY, TOKEN_USER, TokenElevationType,
-    TokenElevationTypeLimited, TokenLinkedToken, TokenUser, WinBuiltinAdministratorsSid,
+    SECURITY_ATTRIBUTES, SID_AND_ATTRIBUTES, TOKEN_GROUPS, TOKEN_LINKED_TOKEN, TOKEN_QUERY,
+    TOKEN_USER, TokenGroups, TokenLinkedToken, TokenUser, WinBuiltinAdministratorsSid,
     WinLocalSystemSid,
 };
 #[cfg(windows)]
@@ -31,6 +31,9 @@ use windows_sys::Win32::System::Threading::{
 
 #[cfg(windows)]
 const SYSTEM_SID_STR: &str = "S-1-5-18";
+
+#[cfg(windows)]
+const ADMIN_SID_STR: &str = "S-1-5-32-544";
 
 #[cfg(windows)]
 struct LocalSecurityDescriptor {
@@ -67,6 +70,28 @@ impl Drop for LocalSecurityDescriptor {
 }
 
 #[cfg(windows)]
+fn sid_to_string(sid: PSID) -> io::Result<String> {
+    if sid.is_null() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "null SID"));
+    }
+    let mut sid_wide: *mut u16 = std::ptr::null_mut();
+    let ok = unsafe { ConvertSidToStringSidW(sid, &mut sid_wide) };
+    if ok == 0 || sid_wide.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let mut len = 0usize;
+    unsafe {
+        while *sid_wide.add(len) != 0 {
+            len += 1;
+        }
+        let slice = std::slice::from_raw_parts(sid_wide, len);
+        let s = String::from_utf16_lossy(slice);
+        let _ = LocalFree(sid_wide.cast());
+        Ok(s)
+    }
+}
+
+#[cfg(windows)]
 fn token_user_sid_string(token: HANDLE) -> io::Result<String> {
     let mut needed: u32 = 0;
     unsafe {
@@ -89,21 +114,7 @@ fn token_user_sid_string(token: HANDLE) -> io::Result<String> {
         return Err(io::Error::last_os_error());
     }
     let user = unsafe { &*(buf.as_ptr().cast::<TOKEN_USER>()) };
-    let mut sid_wide: *mut u16 = std::ptr::null_mut();
-    let ok = unsafe { ConvertSidToStringSidW(user.User.Sid, &mut sid_wide) };
-    if ok == 0 || sid_wide.is_null() {
-        return Err(io::Error::last_os_error());
-    }
-    let mut len = 0usize;
-    unsafe {
-        while *sid_wide.add(len) != 0 {
-            len += 1;
-        }
-        let slice = std::slice::from_raw_parts(sid_wide, len);
-        let s = String::from_utf16_lossy(slice);
-        let _ = LocalFree(sid_wide.cast());
-        Ok(s)
-    }
+    sid_to_string(user.User.Sid)
 }
 
 #[cfg(windows)]
@@ -146,28 +157,16 @@ fn token_is_admin_or_linked_admin(token: HANDLE) -> bool {
     if token_has_well_known_sid(token, WinBuiltinAdministratorsSid) {
         return true;
     }
-    // A UAC-filtered administrator token is marked Limited by Windows itself.
-    // Querying the linked token from a Session 0 LocalSystem service can yield
-    // an identification token, for which CheckTokenMembership returns false
-    // unless SeTcbPrivilege is enabled. The elevation type cannot be forged
-    // by a non-administrator process and avoids that cross-session failure.
-    let mut elevation_type: i32 = 0;
-    let mut needed: u32 = 0;
-    let elevation_ok = unsafe {
-        GetTokenInformation(
-            token,
-            TokenElevationType,
-            std::ptr::addr_of_mut!(elevation_type).cast(),
-            std::mem::size_of::<i32>() as u32,
-            &mut needed,
-        )
-    };
-    if elevation_ok != 0 && elevation_type == TokenElevationTypeLimited {
-        return true;
-    }
+    // A UAC-filtered administrator token carries only the deny-only
+    // Administrators SID, so inspect the linked token's group list instead of
+    // trusting the elevation type alone. Querying the linked token from a
+    // Session 0 LocalSystem service can yield an identification token, for
+    // which CheckTokenMembership is unreliable; TokenGroups still lists the
+    // built-in Administrators SID explicitly.
     let mut linked = TOKEN_LINKED_TOKEN {
         LinkedToken: std::ptr::null_mut(),
     };
+    let mut needed: u32 = 0;
     let ok = unsafe {
         GetTokenInformation(
             token,
@@ -177,12 +176,55 @@ fn token_is_admin_or_linked_admin(token: HANDLE) -> bool {
             &mut needed,
         )
     };
-    if ok != 0 && !linked.LinkedToken.is_null() {
-        let is_admin = token_has_well_known_sid(linked.LinkedToken, WinBuiltinAdministratorsSid);
-        unsafe {
-            CloseHandle(linked.LinkedToken);
+    if ok == 0 || linked.LinkedToken.is_null() {
+        return false;
+    }
+    let is_admin = token_groups_contain_sid_string(linked.LinkedToken, ADMIN_SID_STR);
+    unsafe {
+        CloseHandle(linked.LinkedToken);
+    }
+    is_admin
+}
+
+#[cfg(windows)]
+fn token_groups_contain_sid_string(token: HANDLE, target_sid: &str) -> bool {
+    if token.is_null() {
+        return false;
+    }
+    let mut needed: u32 = 0;
+    unsafe {
+        GetTokenInformation(token, TokenGroups, std::ptr::null_mut(), 0, &mut needed);
+    }
+    if needed == 0 {
+        return false;
+    }
+    let words = (needed as usize).div_ceil(std::mem::size_of::<u64>());
+    let mut buf = vec![0u64; words];
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenGroups,
+            buf.as_mut_ptr().cast(),
+            needed,
+            &mut needed,
+        )
+    };
+    if ok == 0 {
+        return false;
+    }
+    let groups = unsafe { &*(buf.as_ptr().cast::<TOKEN_GROUPS>()) };
+    let group_count = groups.GroupCount as usize;
+    let first = std::ptr::addr_of!(groups.Groups) as *const SID_AND_ATTRIBUTES;
+    for index in 0..group_count {
+        let entry = unsafe { &*first.add(index) };
+        if entry.Sid.is_null() {
+            continue;
         }
-        return is_admin;
+        if let Ok(sid_text) = sid_to_string(entry.Sid) {
+            if sid_text.eq_ignore_ascii_case(target_sid) {
+                return true;
+            }
+        }
     }
     false
 }
@@ -586,31 +628,48 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn windows_null_token_has_no_admin_group() {
+        let null_token: HANDLE = std::ptr::null_mut();
+        assert!(!token_groups_contain_sid_string(null_token, ADMIN_SID_STR));
+        assert!(sid_to_string(std::ptr::null_mut()).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn windows_current_process_admin_token_is_recognized() {
         let mut token: HANDLE = std::ptr::null_mut();
         let ok = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
         assert_ne!(ok, 0);
         let sid = token_user_sid_string(token).ok();
-        let mut elevation_type: i32 = 0;
+        let direct_admin = token_has_well_known_sid(token, WinBuiltinAdministratorsSid);
+        let mut linked = TOKEN_LINKED_TOKEN {
+            LinkedToken: std::ptr::null_mut(),
+        };
         let mut needed: u32 = 0;
-        let elevation_ok = unsafe {
+        let linked_ok = unsafe {
             GetTokenInformation(
                 token,
-                TokenElevationType,
-                std::ptr::addr_of_mut!(elevation_type).cast(),
-                std::mem::size_of::<i32>() as u32,
+                TokenLinkedToken,
+                std::ptr::addr_of_mut!(linked).cast(),
+                std::mem::size_of::<TOKEN_LINKED_TOKEN>() as u32,
                 &mut needed,
             )
         };
-        let is_admin_account = token_has_well_known_sid(token, WinBuiltinAdministratorsSid)
-            || (elevation_ok != 0 && elevation_type == TokenElevationTypeLimited);
+        let mut linked_admin = false;
+        if linked_ok != 0 && !linked.LinkedToken.is_null() {
+            linked_admin = token_groups_contain_sid_string(linked.LinkedToken, ADMIN_SID_STR);
+            unsafe {
+                CloseHandle(linked.LinkedToken);
+            }
+        }
         let recognized = token_is_admin_or_linked_admin(token);
         unsafe {
             CloseHandle(token);
         }
         assert_eq!(
-            recognized, is_admin_account,
-            "token admin classification mismatch: sid={sid:?} elevation={elevation_type}"
+            recognized,
+            direct_admin || linked_admin,
+            "token admin mismatch: sid={sid:?} direct={direct_admin} linked={linked_admin}"
         );
     }
 

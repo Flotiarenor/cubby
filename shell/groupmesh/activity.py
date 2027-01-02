@@ -12,13 +12,16 @@
 from __future__ import annotations
 
 import base64
+import copy
 import ctypes
+import hashlib
 import importlib
 import ntpath
 import os
 import re
 import struct
 import sys
+import threading
 import time
 import zlib
 from pathlib import Path
@@ -53,6 +56,12 @@ _MUSIC_TITLE_SUFFIX_RE = re.compile(
 def clean_music_title(title: str) -> str:
     """去掉播放器窗口标题末尾的软件名后缀，保留“歌名 - 歌手”主体。"""
     return _MUSIC_TITLE_SUFFIX_RE.sub('', title or '').strip()
+
+
+def _app_id_for_exe(exe: str) -> str:
+    """稳定短哈希来源标识；不把本机完整 exe 路径写进 app_id。"""
+    digest = hashlib.sha256(exe.lower().encode('utf-8')).hexdigest()
+    return 'app:' + digest[:16]
 
 
 def format_elapsed(seconds: Any) -> str:
@@ -388,7 +397,12 @@ if sys.platform == 'win32':
         result: Optional[str] = None
         large = ctypes.c_void_p()
         count = _shell32.ExtractIconExW(exe_path, 0, ctypes.byref(large), None, 1)
-        if count and large.value:
+        if (
+            count != 0xFFFFFFFF
+            and count > 0
+            and large.value
+            and large.value != 0xFFFFFFFF
+        ):
             try:
                 screen = _user32.GetDC(None)
                 hdc = _gdi32.CreateCompatibleDC(screen)
@@ -586,7 +600,6 @@ if sys.platform == 'win32':
                 'kind': 'music',
                 'source': 'wasapi',
                 'app_id': app_id,
-                'exe': exe,
                 'name': label,
                 'icon': _icon_data_url(exe) if exe and ntpath.isabs(exe) else None,
                 'playing': True,
@@ -627,8 +640,7 @@ if sys.platform == 'win32':
             found[exe.lower()] = {
                 'kind': 'app',
                 'source': 'manual',
-                'app_id': 'app:' + exe.lower(),
-                'exe': exe,
+                'app_id': _app_id_for_exe(exe),
                 'name': _app_display_name(exe),
                 'started_at': started_at,
                 'elapsed_seconds': max(0, int(now - started_at)),
@@ -646,7 +658,6 @@ if sys.platform == 'win32':
             'kind': 'game',
             'source': 'steam',
             'app_id': str(steam['app_id']),
-            'exe': exe,
             'name': str(steam['name']),
             'started_at': started,
             'elapsed_seconds': max(0, int(now - started)),
@@ -743,7 +754,6 @@ if sys.platform == 'win32':
                 'kind': 'music',
                 'source': 'smtc',
                 'app_id': app_id,
-                'exe': exe,
                 'name': name,
                 'icon': _icon_data_url(exe) if exe else None,
                 'playing': int(entry.get('status') or 0) == 4,
@@ -763,21 +773,6 @@ if sys.platform == 'win32':
         activities.sort(key=lambda item: not bool(item.get('playing')))
         return activities
 
-    def _probe_music() -> Dict[str, Any]:
-        for activity in _music_activities():
-            if activity.get('playing'):
-                chosen = dict(activity)
-                chosen.pop('playing', None)
-                return {'success': True, 'supported': True, 'activity': chosen}
-        return {'success': True, 'supported': True, 'activity': None}
-
-    def _probe_foreground() -> Dict[str, Any]:
-        now = time.time()
-        games = _game_activities(now)
-        if games:
-            return {'success': True, 'supported': True, 'activity': games[0]}
-        return {'success': True, 'supported': True, 'activity': None, 'suppressed': True}
-
     def _probe_activity_candidates() -> Dict[str, Any]:
         now = time.time()
         return {
@@ -788,26 +783,94 @@ if sys.platform == 'win32':
             'apps': _window_apps(now),
         }
 else:
-    def _probe_foreground() -> Dict[str, Any]:
-        return {'success': True, 'supported': False, 'activity': None}
-
-    def _probe_music() -> Dict[str, Any]:
-        return {'success': True, 'supported': False, 'activity': None}
-
     def _probe_activity_candidates() -> Dict[str, Any]:
         return {'success': True, 'supported': False, 'games': [], 'music': [], 'apps': []}
 
 
+ACTIVITY_CACHE_TTL_SECONDS = 4.0
+_activity_cache_lock = threading.Lock()
+_activity_cache: Dict[str, Any] = {
+    'state': None,
+    'updated_at': 0.0,
+    'refreshing': False,
+}
+
+
+def _empty_activity_candidates() -> Dict[str, Any]:
+    return {
+        'success': True,
+        'supported': sys.platform == 'win32',
+        'games': [],
+        'music': [],
+        'apps': [],
+    }
+
+
+def _refresh_activity_candidates_cache() -> None:
+    try:
+        state = _probe_activity_candidates()
+        if not isinstance(state, dict):
+            state = _empty_activity_candidates()
+    except Exception:
+        state = _empty_activity_candidates()
+    with _activity_cache_lock:
+        _activity_cache['state'] = state
+        _activity_cache['updated_at'] = time.monotonic()
+        _activity_cache['refreshing'] = False
+
+
+def _cached_activity_candidates() -> Dict[str, Any]:
+    now = time.monotonic()
+    trigger_refresh = False
+    with _activity_cache_lock:
+        state = _activity_cache.get('state')
+        updated_at = float(_activity_cache.get('updated_at') or 0.0)
+        stale = state is None or (now - updated_at) >= ACTIVITY_CACHE_TTL_SECONDS
+        if stale and not _activity_cache.get('refreshing'):
+            _activity_cache['refreshing'] = True
+            trigger_refresh = True
+    if trigger_refresh:
+        try:
+            threading.Thread(
+                target=_refresh_activity_candidates_cache,
+                name='group-mesh-activity-refresh',
+                daemon=True,
+            ).start()
+        except Exception:
+            with _activity_cache_lock:
+                _activity_cache['refreshing'] = False
+    if isinstance(state, dict):
+        return copy.deepcopy(state)
+    return _empty_activity_candidates()
+
+
 def probe_foreground() -> Dict[str, Any]:
     """读取自动展示快照：只返回识别到的 Steam 游戏；其他前台应用默认不展示。"""
-    return _probe_foreground()
+    state = _cached_activity_candidates()
+    if not state.get('supported'):
+        return {'success': True, 'supported': False, 'activity': None}
+    games = [
+        item for item in (state.get('games') or [])
+        if isinstance(item, dict)
+    ]
+    if games:
+        return {'success': True, 'supported': True, 'activity': copy.deepcopy(games[0])}
+    return {'success': True, 'supported': True, 'activity': None, 'suppressed': True}
 
 
 def probe_music() -> Dict[str, Any]:
     """读取正在播放音乐的播放器（Windows 经 SMTC）；暂停/停止不算在听。"""
-    return _probe_music()
+    state = _cached_activity_candidates()
+    if not state.get('supported'):
+        return {'success': True, 'supported': False, 'activity': None}
+    for item in state.get('music') or []:
+        if isinstance(item, dict) and item.get('playing'):
+            chosen = copy.deepcopy(item)
+            chosen.pop('playing', None)
+            return {'success': True, 'supported': True, 'activity': chosen}
+    return {'success': True, 'supported': True, 'activity': None}
 
 
 def probe_activity_candidates() -> Dict[str, Any]:
     """返回可自动展示或供设置下拉框选择的候选：游戏、音乐软件、其它有可见窗口的应用。"""
-    return _probe_activity_candidates()
+    return _cached_activity_candidates()

@@ -422,12 +422,12 @@ await check('网络位置：移除行只暂存待删除，取消后重新打开�
 
         const merged = FolderPicker.reconcileNetworkLocations(
             [{ localPath: 'E:\\other', provider: 'x', segments: [{ label: '', value: 'v' }] }],
-            ['G:\\new'],
-            new Map([[FolderPicker.networkKey('G:\\new'), source]]),
+            ['D:\\new-demo'],
+            new Map([[FolderPicker.networkKey('D:\\new-demo'), source]]),
             new Set(),
         );
         assert.equal(merged.length, 2, '提交新增来源时应与其它登记合并');
-        assert.ok(merged.some((item) => item.localPath === 'G:\\new'
+        assert.ok(merged.some((item) => item.localPath === 'D:\\new-demo'
             && item.segments.length === 2));
     } finally {
         sandbox.Bridge.callSystem = original;

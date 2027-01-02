@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import sys
 import tempfile
@@ -23,6 +24,9 @@ def _load_activity_api():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+_DEMO_APP_ID = 'app:' + hashlib.sha256('d:\\demo\\demo.exe'.encode('utf-8')).hexdigest()[:16]
 
 
 class _Rules:
@@ -148,8 +152,9 @@ class ForegroundProbeTest(unittest.TestCase):
         self.assertEqual(node['kind'], 'game')
         self.assertEqual(node['source'], 'steam')
         self.assertTrue(node['app_id'].startswith('steam:'))
-        for key in ('kind', 'source', 'app_id', 'exe', 'name', 'started_at', 'elapsed_seconds', 'icon'):
+        for key in ('kind', 'source', 'app_id', 'name', 'started_at', 'elapsed_seconds', 'icon'):
             self.assertIn(key, node)
+        self.assertNotIn('exe', node)
         self.assertIn(node['kind'], ('app', 'game'))
         self.assertGreaterEqual(node['elapsed_seconds'], 0)
         self.assertNotIn('window_title', node)
@@ -161,6 +166,13 @@ class ForegroundProbeTest(unittest.TestCase):
         self.assertTrue(png.startswith(b'\x89PNG\r\n\x1a\n'))
         self.assertIn(b'IHDR', png)
         self.assertIn(b'IEND', png)
+
+    def test_app_exe_source_id_is_stable_short_hash(self) -> None:
+        exe = r'D:\Demo\My Tool\demo.exe'
+        first = activity._app_id_for_exe(exe)
+        self.assertEqual(first, activity._app_id_for_exe(exe.upper()))
+        self.assertRegex(first, r'^app:[0-9a-f]{16}$')
+        self.assertNotIn('demo', first)
 
 
 class ActivityApiSettingTest(unittest.TestCase):
@@ -181,7 +193,7 @@ class ActivityApiSettingTest(unittest.TestCase):
     @staticmethod
     def _app() -> dict:
         return {
-            'kind': 'app', 'app_id': 'app:d:\\demo\\demo.exe', 'name': 'Demo App',
+            'kind': 'app', 'app_id': _DEMO_APP_ID, 'name': 'Demo App',
             'icon': None, 'elapsed_seconds': 125,
         }
 
@@ -238,7 +250,7 @@ class ActivityApiSettingTest(unittest.TestCase):
 
     def test_selected_other_app_is_shown(self) -> None:
         module = _load_activity_api()
-        api = self._api(module, games=[self._game()], apps=[self._app()], source='app:d:\\demo\\demo.exe')
+        api = self._api(module, games=[self._game()], apps=[self._app()], source=_DEMO_APP_ID)
         res = api.get_self_activity()
         self.assertEqual(res['activity']['kind'], 'app')
         self.assertEqual(res['activity']['name'], 'Demo App')
@@ -247,7 +259,7 @@ class ActivityApiSettingTest(unittest.TestCase):
         module = _load_activity_api()
         formats = {
             'steam:730': '爬塔{time}',
-            'app:d:\\demo\\demo.exe': '已和dsh讨论{time}',
+            _DEMO_APP_ID: '已和dsh讨论{time}',
             'music:cloudmusic.exe': '正在优雅地听{name}',
         }
         api = self._api(module, games=[self._game()], formats=formats)
@@ -264,7 +276,7 @@ class ActivityApiSettingTest(unittest.TestCase):
         api = self._api(module, games=[self._game()], music=[self._music()], source='music:cloudmusic.exe', formats=formats)
         self.assertEqual(api.get_self_activity()['activity']['outer'], '正在优雅地听Eutopia - Yooh')
         # 其他应用使用自己的格式：{time} 是已持续时间。
-        api = self._api(module, games=[self._game()], apps=[self._app()], source='app:d:\\demo\\demo.exe', formats=formats)
+        api = self._api(module, games=[self._game()], apps=[self._app()], source=_DEMO_APP_ID, formats=formats)
         res = api.get_self_activity()
         self.assertEqual(res['activity']['outer'], '已和dsh讨论2 分 5 秒')
         # 换回游戏：自动重新套用游戏自己的模板。
@@ -280,7 +292,7 @@ class ActivityApiSettingTest(unittest.TestCase):
         )
         options = api.source_options()
         values = [item['value'] for item in options]
-        self.assertEqual(values, ['auto', 'steam:730', 'music:cloudmusic.exe', 'app:d:\\demo\\demo.exe', 'steam:999'])
+        self.assertEqual(values, ['auto', 'steam:730', 'music:cloudmusic.exe', _DEMO_APP_ID, 'steam:999'])
         self.assertEqual(options[1]['label'], '正在玩 Demo Game')
         self.assertEqual(options[2]['label'], '正在听 网易云音乐')
         self.assertEqual(options[4]['label'], '已选择（当前未运行）')
@@ -289,6 +301,23 @@ class ActivityApiSettingTest(unittest.TestCase):
         self.assertEqual(options[1]['values']['activity_custom_text'], '爬塔{time}')
         self.assertEqual(options[2]['values']['activity_custom_text'], '正在优雅地听{name}')
         self.assertEqual(options[3]['values']['activity_custom_text'], '')
+
+    def test_snapshot_strips_exe_and_outer_template_replaces_once(self) -> None:
+        module = _load_activity_api()
+        app = {
+            **self._app(),
+            'name': 'Demo {time}',
+            'exe': r'D:\Demo\demo.exe',
+        }
+        api = self._api(
+            module,
+            apps=[app],
+            source=_DEMO_APP_ID,
+            formats={_DEMO_APP_ID: '{name} / {time}'},
+        )
+        res = api.get_self_activity()
+        self.assertEqual(res['activity']['outer'], 'Demo {time} / 2 分 5 秒')
+        self.assertNotIn('exe', res['activity'])
 
 
 if __name__ == '__main__':

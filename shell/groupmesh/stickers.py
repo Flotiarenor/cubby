@@ -521,6 +521,347 @@ class StickerStore:
                 return candidate
         return None
 
+    # ── peer sticker P2P ──────────────────────────────────────────────────
+
+    def _local_device_key(self) -> str:
+        acct = self._identity()
+        return str(acct.get('device_key') or '')
+
+    def _require_peer_in_roster(self, space_id: str, peer_device_key: str) -> str:
+        key = str(peer_device_key or '')
+        if not key:
+            raise MeshError('bad_request', '必须提供 peer_device_key')
+        if self.store is None:
+            raise MeshError('unsupported', '表情包存储未连接到空间')
+        try:
+            snap = self.store.load_space_snapshot(space_id)
+        except Exception as exc:
+            raise MeshError('space_not_found', f'空间不存在: {space_id}') from exc
+        eff = snap.get('effective_roster') if isinstance(snap, dict) else None
+        if not isinstance(eff, dict):
+            raise MeshError('not_found', '空间不存在或尚未就绪')
+        if key not in _all_devices_map(eff):
+            raise MeshError('forbidden', '对端设备不在空间当前有效名单内')
+        return key
+
+    def _peer_endpoints(self, space_id: str, device_key: str) -> List[Tuple[str, int]]:
+        if self.store is None:
+            return []
+        regs = self.store.load_registrations(space_id)
+        reg = regs.get(device_key) or {}
+        out: List[Tuple[str, int]] = []
+        for item in reg.get('endpoints') or []:
+            if isinstance(item, (list, tuple)) and len(item) == 2:
+                try:
+                    out.append((str(item[0]), int(item[1])))
+                except (TypeError, ValueError):
+                    continue
+        join_req = read_json_or(
+            self.store.space_dir(space_id) / 'join-request.json',
+            None,
+        )
+        if isinstance(join_req, dict) and str(join_req.get('device_key') or '') == device_key:
+            for item in join_req.get('endpoints') or []:
+                if isinstance(item, (list, tuple)) and len(item) == 2:
+                    try:
+                        ep = (str(item[0]), int(item[1]))
+                    except (TypeError, ValueError):
+                        continue
+                    if ep not in out:
+                        out.append(ep)
+        return out
+
+    def _peer_rpc(
+        self,
+        space_id: str,
+        peer_device_key: str,
+        op: str,
+        params: Dict[str, Any],
+    ) -> Tuple[Dict[str, Any], bytes]:
+        self._require_peer_in_roster(space_id, peer_device_key)
+        if self.agent is None:
+            raise MeshError('unsupported', '表情包网络代理不可用')
+        endpoints = self._peer_endpoints(space_id, peer_device_key)
+        if not endpoints:
+            raise MeshError('not_found', '对端当前没有可用连接地址')
+        last: Optional[MeshError] = None
+        for host, port in endpoints:
+            try:
+                outer, raw = self.agent.call(
+                    'net.rpc_call',
+                    {
+                        'peer_device_key': peer_device_key,
+                        'endpoint': [host, int(port)],
+                        'space_id': space_id,
+                        'op': op,
+                        'params': params,
+                    },
+                    b'',
+                )
+                resp = outer.get('response') if isinstance(outer, dict) else None
+                if not isinstance(resp, dict):
+                    raise MeshError('internal', '对端返回了非法响应')
+                if resp.get('success') is False:
+                    raise MeshError(
+                        str(resp.get('code') or 'internal'),
+                        str(resp.get('error') or '对端拒绝表情包请求'),
+                    )
+                chunk = raw if isinstance(raw, (bytes, bytearray)) else b''
+                return resp, bytes(chunk)
+            except MeshError as exc:
+                last = exc
+                continue
+            except Exception as exc:
+                last = MeshError('unreachable', str(exc))
+                continue
+        raise last or MeshError('unreachable', '对端当前不可达')
+
+    def _fetch_peer_blob(self, space_id: str, peer_device_key: str, sha256: str) -> bytes:
+        if not _is_valid_sha256(sha256):
+            raise MeshError('bad_request', 'sha256 必须是 64 位小写十六进制')
+        chunks: List[bytes] = []
+        offset = 0
+        declared_size = 0
+        while True:
+            resp, chunk = self._peer_rpc(
+                space_id,
+                peer_device_key,
+                'sticker.fetch_blob',
+                {'sha256': sha256, 'offset': offset, 'length': _DEFAULT_CHUNK_SIZE},
+            )
+            if not chunk:
+                raise MeshError('not_found', '对端返回了空表情文件')
+            if len(chunk) > _DEFAULT_CHUNK_SIZE:
+                raise MeshError('size_exceeded', '对端返回的表情分块超过上限')
+            size_raw = resp.get('size', 0)
+            try:
+                declared_size = int(size_raw)
+            except (TypeError, ValueError) as exc:
+                raise MeshError('bad_request', '对端声明的表情大小非法') from exc
+            if declared_size <= 0 or declared_size > MAX_STICKER_BYTES:
+                raise MeshError('size_exceeded', '对端表情文件大小超出限制')
+            if offset + len(chunk) > declared_size:
+                raise MeshError('size_exceeded', '表情分块总长度超过声明大小')
+            chunks.append(chunk)
+            offset += len(chunk)
+            if resp.get('eof') is True or offset >= declared_size:
+                break
+            if len(chunks) > 1024:
+                raise MeshError('size_exceeded', '表情文件分块数量超过上限')
+        data = b''.join(chunks)
+        if len(data) != declared_size:
+            raise MeshError('bad_request', '表情文件长度不完整')
+        if hashlib.sha256(data).hexdigest() != sha256:
+            raise MeshError('bad_request', '对端表情文件摘要与声明不一致')
+        return data
+
+    def _cleanup_orphan_blobs(self, candidate_shas: set[str]) -> None:
+        valid = {sha for sha in candidate_shas if _is_valid_sha256(sha)}
+        if not valid:
+            return
+        with self._lock:
+            packs = self._load_packs_locked()
+            referenced: set[str] = set()
+            for pack in packs:
+                for item in pack.get('items') or []:
+                    if isinstance(item, dict) and _is_valid_sha256(item.get('sha256')):
+                        referenced.add(str(item['sha256']))
+            for sha in valid - referenced:
+                for path in (self._blob_path(sha), self._blob_meta_path(sha)):
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+
+    def list_peer_sticker_packs(self, space_id: str) -> Dict[str, Any]:
+        if self.store is None:
+            raise MeshError('unsupported', '表情包存储未连接到空间')
+        snap = self.store.load_space_snapshot(space_id)
+        eff = snap.get('effective_roster') if isinstance(snap, dict) else None
+        devs = _all_devices_map(eff) if isinstance(eff, dict) else {}
+        local_device = self._local_device_key()
+        peers: List[Dict[str, Any]] = []
+        for dkey, (peer_account, _dev) in sorted(devs.items()):
+            if dkey == local_device:
+                continue
+            if not self._peer_endpoints(space_id, dkey):
+                continue
+            try:
+                resp, _raw = self._peer_rpc(
+                    space_id, dkey, 'sticker.list_packs', {}
+                )
+            except MeshError:
+                continue
+            raw_packs = resp.get('packs')
+            packs: List[Dict[str, Any]] = []
+            if isinstance(raw_packs, list):
+                for item in raw_packs:
+                    if not isinstance(item, dict):
+                        continue
+                    pack_id = str(item.get('pack_id') or '')
+                    name = str(item.get('name') or '')
+                    items = item.get('items')
+                    if not pack_id or not name or not isinstance(items, list):
+                        continue
+                    packs.append(item)
+            if packs:
+                peers.append({
+                    'device_key': dkey,
+                    'account_pub': str(peer_account or ''),
+                    'packs': packs,
+                })
+        return {'success': True, 'peers': peers}
+
+    def get_peer_sticker_pack(
+        self,
+        space_id: str,
+        peer_device_key: str,
+        pack_id: str,
+        sha256: str,
+    ) -> Dict[str, Any]:
+        if not peer_device_key:
+            raise MeshError('bad_request', '必须提供 peer_device_key')
+        if peer_device_key == self._local_device_key():
+            raw_views: Any = self._remote_pack_views()
+        else:
+            resp, _raw = self._peer_rpc(
+                space_id, peer_device_key, 'sticker.list_packs', {}
+            )
+            raw_views = resp.get('packs')
+        views = raw_views if isinstance(raw_views, list) else []
+        pack: Optional[Dict[str, Any]] = None
+        if pack_id:
+            pack = next(
+                (
+                    item for item in views
+                    if isinstance(item, dict)
+                    and str(item.get('pack_id') or '') == pack_id
+                ),
+                None,
+            )
+        if pack is None and sha256:
+            pack = next(
+                (
+                    item for item in views
+                    if isinstance(item, dict)
+                    and any(
+                        isinstance(entry, dict)
+                        and entry.get('sha256') == sha256
+                        for entry in (item.get('items') or [])
+                    )
+                ),
+                None,
+            )
+        if not isinstance(pack, dict):
+            raise MeshError('not_found', '该表情没有可复制的整套表情包')
+        already_exists = self.find_equivalent_pack(
+            str(pack.get('name') or ''),
+            pack.get('items') if isinstance(pack.get('items'), list) else [],
+        ) is not None
+        return {'success': True, 'pack': pack, 'already_exists': already_exists}
+
+    def get_peer_sticker_blob(
+        self,
+        space_id: str,
+        peer_device_key: str,
+        sha256: str,
+    ) -> Dict[str, Any]:
+        if not peer_device_key:
+            raise MeshError('bad_request', '必须提供 peer_device_key')
+        if not _is_valid_sha256(sha256):
+            raise MeshError('bad_request', 'sha256 必须是 64 位小写十六进制')
+        if peer_device_key == self._local_device_key():
+            result = self.read_local_blob(sha256)
+            raw = base64.b64decode(str(result.get('data_b64') or ''))
+            if hashlib.sha256(raw).hexdigest() != sha256:
+                raise MeshError('bad_request', '表情文件摘要与声明不一致')
+            return result
+        data = self._fetch_peer_blob(space_id, peer_device_key, sha256)
+        mime = _detect_image_mime(data)
+        if mime not in STICKER_MIME_WHITELIST:
+            raise MeshError('bad_request', '对端返回了不支持的图片格式')
+        return {
+            'success': True,
+            'sha256': sha256,
+            'mime': mime,
+            'size': len(data),
+            'data_b64': base64.b64encode(data).decode('ascii'),
+        }
+
+    def add_peer_sticker_pack(
+        self,
+        space_id: str,
+        peer_device_key: str,
+        pack_id: str,
+    ) -> Dict[str, Any]:
+        if not peer_device_key or not pack_id:
+            raise MeshError('bad_request', '必须提供 peer_device_key 与 pack_id')
+        if peer_device_key == self._local_device_key():
+            local_pack = next(
+                (
+                    item for item in self._remote_pack_views()
+                    if item.get('pack_id') == pack_id
+                ),
+                None,
+            )
+            if not isinstance(local_pack, dict):
+                raise MeshError('not_found', '表情包不存在或已删除')
+            return self.create_imported_pack(
+                str(local_pack.get('name') or ''),
+                local_pack.get('items'),
+            )
+        resp, _raw = self._peer_rpc(
+            space_id, peer_device_key, 'sticker.list_packs', {}
+        )
+        raw_packs = resp.get('packs')
+        packs: List[Any] = raw_packs if isinstance(raw_packs, list) else []
+        pack = next(
+            (
+                item for item in packs
+                if isinstance(item, dict) and item.get('pack_id') == pack_id
+            ),
+            None,
+        )
+        if not isinstance(pack, dict):
+            raise MeshError('not_found', '对端表情包不存在或已删除')
+        name = str(pack.get('name') or '').strip()
+        items = pack.get('items')
+        if not isinstance(items, list) or not items:
+            raise MeshError('bad_request', '对端表情包为空')
+        raw_entries: List[Tuple[Dict[str, Any], str]] = []
+        for raw_item in items[:MAX_PACK_ITEMS]:
+            if not isinstance(raw_item, dict):
+                continue
+            sha = str(raw_item.get('sha256') or '')
+            if not _is_valid_sha256(sha):
+                continue
+            raw_entries.append((raw_item, sha))
+        pre_existing = {
+            sha for _raw_item, sha in raw_entries
+            if self._blob_path(sha).is_file()
+        }
+        try:
+            total = 0
+            imported_items: List[Dict[str, Any]] = []
+            for raw_item, sha in raw_entries:
+                data = self._fetch_peer_blob(space_id, peer_device_key, sha)
+                total += len(data)
+                if total > 64 * 1024 * 1024:
+                    raise MeshError('size_exceeded', '表情包总大小超过 64 MiB')
+                imported = self.import_remote_blob(
+                    sha,
+                    raw_item.get('mime'),
+                    data,
+                    str(raw_item.get('name') or ''),
+                )
+                imported_items.append(imported)
+            return self.create_imported_pack(name, imported_items)
+        except Exception:
+            self._cleanup_orphan_blobs(
+                {sha for _raw_item, sha in raw_entries} - pre_existing
+            )
+            raise
+
     # ── public API ────────────────────────────────────────────────────────
 
     def resolve_blob_for_http(self, sha256: str) -> Tuple[Optional[Path], str]:

@@ -116,10 +116,16 @@
     if (!st || !st.roster || !Array.isArray(st.roster.members)) { return ''; }
     var key = String(deviceKey || '');
     if (!key) { return ''; }
+    var localKey = st.account ? String(st.account.device_key || '') : '';
+    var localId = st.account ? String(st.account.device_id || '') : '';
+    if (localId && localKey && key === localId) { key = localKey; }
     for (var i = 0; i < st.roster.members.length; i += 1) {
       var devices = (st.roster.members[i] && st.roster.members[i].devices) || [];
       for (var j = 0; j < devices.length; j += 1) {
-        if (devices[j] && devices[j].device_key === key && devices[j].vip) {
+        if (!devices[j] || !devices[j].vip) { continue; }
+        var deviceKeyValue = String(devices[j].device_key || '');
+        var deviceId = String(devices[j].device_id || '');
+        if (deviceKeyValue === key || (deviceId && deviceId === key)) {
           return String(devices[j].vip);
         }
       }
@@ -405,6 +411,7 @@
     var gateway = state.gateway || {};
     var rooms = Array.isArray(gateway.rooms) ? gateway.rooms : [];
     var myDevice = st && st.account ? String(st.account.device_key || '') : '';
+    var myDeviceId = st && st.account ? String(st.account.device_id || '') : '';
     rooms = rooms.filter(function (room) {
       if (!room || typeof room !== 'object') { return false; }
       if (room.space_id && room.space_id !== state.spaceId) { return false; }
@@ -427,7 +434,12 @@
           : '';
         return addr ? (addr + '（' + String(proxy.state || '') + '）') : '';
       }).filter(Boolean).join('、');
-      var isMine = myDevice && room.host_device === myDevice;
+      var isMine = room.owner !== undefined && room.owner !== null
+        ? Boolean(room.owner)
+        : Boolean(
+          (myDevice && room.host_device === myDevice) ||
+          (myDeviceId && room.host_device === myDeviceId)
+        );
       return (
         '<div class="gm-lan-room" data-room-id="' + esc(room.room_id) + '">' +
           '<div class="gm-lan-room-head">' +

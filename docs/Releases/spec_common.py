@@ -92,6 +92,7 @@ HIDDEN_IMPORTS = [
     'shell.groupmesh.change_notifier',
     'shell.groupmesh.subnet_pool',
     'shell.groupmesh.space_dag',
+    'shell.groupmesh.space_roles',
     'shell.groupmesh.file_plane',
     'shell.groupmesh.coordinator',
     'shell.groupmesh.chat_store',
