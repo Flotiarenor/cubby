@@ -239,6 +239,34 @@ class GroupMeshV2PluginTests(unittest.TestCase):
         self.assertEqual(sub_status['space']['id'], personal_sid)
         self.assertEqual(sub_status['space']['device_count'], 2)
 
+        # 同账号设备自动加入主设备之后新建的空间
+        created = p_api['create_space']({
+            'name': '同账号自动加入空间',
+            'subnet': '10.166.8.0/24',
+        })
+        self.assertTrue(created['success'], created)
+        created_sid = created['space_id']
+        deadline = time.monotonic() + 8.0
+        joined_status = None
+        while time.monotonic() < deadline:
+            status_now = s_api['get_status']({'space_id': created_sid})
+            if status_now.get('success') and status_now.get('space'):
+                joined_status = status_now
+                break
+            time.sleep(0.05)
+        self.assertIsNotNone(joined_status, '从属设备未自动同步主设备新建的空间')
+        assert joined_status is not None
+        self.assertEqual(joined_status['space']['id'], created_sid)
+        self.assertEqual(joined_status['space']['device_count'], 2)
+        self.assertIn(
+            'Alice-Laptop',
+            [
+                dev.get('device_name')
+                for member in joined_status['roster']['members']
+                for dev in member.get('devices') or []
+            ],
+        )
+
         # 从属设备不允许导出恢复包
         denied_exp = s_api['export_recovery_code']({'confirm': True})
         self.assertFalse(denied_exp['success'])

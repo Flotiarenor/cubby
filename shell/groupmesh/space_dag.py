@@ -736,6 +736,50 @@ class SpaceStore:
 
     # ── Space Lifecycle Operations ─────────────────────────────────────────
 
+    def _collect_same_account_devices(
+        self,
+        account_pub: str,
+        local_device_key: str,
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """Known subordinate devices of the owner account, with their DeviceCerts."""
+        devices: List[Dict[str, Any]] = []
+        certs: List[Dict[str, Any]] = []
+        seen = {local_device_key}
+        for sid in self.list_space_ids():
+            try:
+                snap = self.load_space_snapshot(sid)
+            except Exception:
+                continue
+            eff = snap.get('effective_roster')
+            if not isinstance(eff, dict):
+                continue
+            certs_map = snap.get('certs') or {}
+            for member in eff.get('members') or []:
+                if not isinstance(member, dict) or member.get('account_pub') != account_pub:
+                    continue
+                for dev in member.get('devices') or []:
+                    if not isinstance(dev, dict):
+                        continue
+                    dkey = str(dev.get('device_key') or '')
+                    if not dkey or dkey in seen:
+                        continue
+                    cert = certs_map.get(dkey)
+                    if (
+                        not isinstance(cert, dict)
+                        or str(cert.get('account_pub') or '') != account_pub
+                        or str(cert.get('device_key') or '') != dkey
+                    ):
+                        continue
+                    devices.append({
+                        'device_key': dkey,
+                        'tls_pub': str(dev.get('tls_pub') or ''),
+                        'wg_public': str(dev.get('wg_public') or ''),
+                        'device_name': str(dev.get('device_name') or 'Subordinate'),
+                    })
+                    certs.append(copy.deepcopy(cert))
+                    seen.add(dkey)
+        return devices, certs
+
     def create_space(
         self,
         *,
@@ -764,6 +808,10 @@ class SpaceStore:
         )
         vip = allocate_next_vip(chosen_subnet, [])
         ts = now_ts()
+        extra_devices, extra_certs = self._collect_same_account_devices(
+            str(ident['account_pub']),
+            str(ident.get('device_key') or ''),
+        )
 
         norm_roles = normalize_role_definitions(
             roles if roles is not None else default_space_roles()
@@ -783,19 +831,23 @@ class SpaceStore:
         policy = policy_res['policy']
         policy_id = str(policy_res['policy_id'])
 
+        owner_devices = [{
+            'device_key': ident['device_key'],
+            'tls_pub': ident['tls_pub'],
+            'wg_public': ident['wg_public'],
+            'device_name': ident.get('device_name') or 'Primary',
+            'vip': vip,
+        }]
+        used_vips = [vip]
+        for dev in extra_devices:
+            dev_vip = allocate_next_vip(chosen_subnet, used_vips)
+            used_vips.append(dev_vip)
+            owner_devices.append({**dev, 'vip': dev_vip})
         members = [
             {
                 'account_pub': ident['account_pub'],
                 'name': ident.get('name') or 'Owner',
-                'devices': [
-                    {
-                        'device_key': ident['device_key'],
-                        'tls_pub': ident['tls_pub'],
-                        'wg_public': ident['wg_public'],
-                        'device_name': ident.get('device_name') or 'Primary',
-                        'vip': vip,
-                    }
-                ],
+                'devices': owner_devices,
             }
         ]
         roster_res = self.agent.call_json(
@@ -830,7 +882,7 @@ class SpaceStore:
                 policy_obj=policy,
                 roster_id=roster_id,
                 roster_obj=roster,
-                certs=[ident['device_cert']],
+                certs=[ident['device_cert'], *extra_certs],
                 new_roster_heads=[roster_id],
             )
             self.save_space_meta(
@@ -851,38 +903,41 @@ class SpaceStore:
             'policy': policy,
         }
 
-    def auto_enroll_subordinate_in_personal_space(
+    def _auto_enroll_subordinate_in_space(
         self,
+        space_id: str,
         sub_cert: Dict[str, Any],
-    ) -> Optional[str]:
-        """Automatically append a newly paired subordinate device to `personal_space_id` if healthy."""
-        acct_meta = self.load_account_meta()
-        personal_id = acct_meta.get('personal_space_id')
-        if not isinstance(personal_id, str) or len(personal_id) != 32:
-            return None
+    ) -> bool:
         try:
-            with self.lock_for(personal_id):
-                snap = self.load_space_snapshot(personal_id)
+            with self.lock_for(space_id):
+                snap = self.load_space_snapshot(space_id)
                 policy = snap.get('policy')
                 if not isinstance(policy, dict) or policy.get('disbanded') or snap.get('conflicted'):
-                    return None
+                    return False
                 heads = snap['roster_heads']
                 if len(heads) != 1:
-                    return None
+                    return False
                 head_id = heads[0]
                 base = copy.deepcopy(snap['rosters'][head_id])
                 ident = self.agent.call_json('crypto.get_public_identity')
-                if not ident.get('initialized') or ident.get('account_pub') != base.get('owner_account'):
-                    return None
+                if (
+                    not ident.get('initialized')
+                    or ident.get('account_pub') != base.get('owner_account')
+                    or ident.get('account_pub') != policy.get('owner_account')
+                ):
+                    return False
 
                 sub_dev_key = str(sub_cert.get('device_key') or '')
+                if not sub_dev_key:
+                    return False
                 existing_devs = _all_devices_map(base)
                 if sub_dev_key in existing_devs:
-                    self.save_cert(personal_id, sub_cert)
-                    return personal_id
+                    self.save_cert(space_id, sub_cert)
+                    return True
 
                 used_vips = [d['vip'] for _, d in existing_devs.values() if isinstance(d.get('vip'), str)]
                 new_vip = allocate_next_vip(str(base['subnet']), used_vips)
+                appended = False
                 for member in base['members']:
                     if member.get('account_pub') == ident['account_pub']:
                         member.setdefault('devices', []).append({
@@ -892,7 +947,10 @@ class SpaceStore:
                             'device_name': sub_cert.get('device_name') or 'Subordinate',
                             'vip': new_vip,
                         })
+                        appended = True
                         break
+                if not appended:
+                    return False
 
                 draft = self._next_roster_draft(
                     base,
@@ -903,7 +961,7 @@ class SpaceStore:
                 new_roster = signed['roster']
                 new_id = str(signed['roster_id'])
                 self._paired_commit(
-                    personal_id,
+                    space_id,
                     policy_id=snap['policy_head'],
                     policy_obj=None,
                     roster_id=new_id,
@@ -911,9 +969,44 @@ class SpaceStore:
                     certs=[sub_cert],
                     new_roster_heads=[new_id],
                 )
-                return personal_id
+                return True
         except Exception:
+            return False
+
+    def auto_enroll_subordinate_in_personal_space(
+        self,
+        sub_cert: Dict[str, Any],
+    ) -> Optional[str]:
+        acct_meta = self.load_account_meta()
+        personal_id = acct_meta.get('personal_space_id')
+        if not isinstance(personal_id, str) or len(personal_id) != 32:
             return None
+        return personal_id if self._auto_enroll_subordinate_in_space(personal_id, sub_cert) else None
+
+    def auto_enroll_subordinate_in_owned_spaces(
+        self,
+        sub_cert: Dict[str, Any],
+    ) -> List[str]:
+        """Append a paired device to every healthy space owned by this account."""
+        ident = self.agent.call_json('crypto.get_public_identity')
+        if not ident.get('initialized') or not ident.get('primary'):
+            return []
+        acct = str(ident.get('account_pub') or '')
+        enrolled: List[str] = []
+        for space_id in self.list_space_ids():
+            try:
+                snap = self.load_space_snapshot(space_id)
+                policy = snap.get('policy')
+            except Exception:
+                continue
+            if (
+                isinstance(policy, dict)
+                and not policy.get('disbanded')
+                and str(policy.get('owner_account') or '') == acct
+                and self._auto_enroll_subordinate_in_space(space_id, sub_cert)
+            ):
+                enrolled.append(space_id)
+        return enrolled
 
     def _next_roster_draft(
         self,
