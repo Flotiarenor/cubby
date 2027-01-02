@@ -17,29 +17,23 @@
   var localVirtualIp = App.localVirtualIp;
   var refresh = App.refresh;
   var freshnessChanged = App.freshnessChanged;
-  var openRolesModal = App.openRolesModal;
-  var openMemberRolesModal = App.openMemberRolesModal;
-  var selectMemberRoleAccount = App.selectMemberRoleAccount;
   var setMemberRoleChecked = App.setMemberRoleChecked;
   var addMemberRole = App.addMemberRole;
+  var removeMemberRole = App.removeMemberRole;
   var kickMember = App.kickMember;
   var removeRoleById = App.removeRoleById;
-  var syncRoleKindEditor = App.syncRoleKindEditor;
-  var resetRoleEditor = App.resetRoleEditor;
-  var saveRoleFromEditor = App.saveRoleFromEditor;
-  var findRoleById = App.findRoleById;
   var hideProfilePopover = App.hideProfilePopover;
   var openProfileEditModal = App.openProfileEditModal;
   var openProfilePopover = App.openProfilePopover;
   var renderProfilePopover = App.renderProfilePopover;
   var toggleMemberRole = App.toggleMemberRole;
-  var startEditRole = App.startEditRole;
-  var loadSpaceRoles = App.loadSpaceRoles;
   var pushChrome = App.pushChrome;
   var renderMemberDrawer = App.renderMemberDrawer;
   var bindProfileEditorControls = App.bindProfileEditorControls;
   var saveProfileFromModal = App.saveProfileFromModal;
   var closeAllModals = App.closeAllModals;
+  var openGovernanceSection = App.openGovernanceSection;
+  var bindGovernanceEvents = App.bindGovernanceEvents;
 
   // ── 弹窗与交互动作处理 ─────────────────────────────────────────────────
 
@@ -189,13 +183,8 @@
         pushChrome();
       });
     }
-    var memberRolesSearch = el('member-roles-search');
-    if (memberRolesSearch) {
-      memberRolesSearch.addEventListener('input', function () {
-        state.memberRolesQuery = memberRolesSearch.value || '';
-        if (typeof App.renderMemberRolesList === 'function') { App.renderMemberRolesList(); }
-      });
-    }
+    // 空间管理独立工作台事件
+    if (typeof bindGovernanceEvents === 'function') { bindGovernanceEvents(); }
 
     // 个人资料编辑表单（头像/横幅裁剪与资料字段）
     if (bindProfileEditorControls) { bindProfileEditorControls(); }
@@ -212,21 +201,6 @@
       saveProfileBtn.addEventListener('click', saveProfileFromModal);
     }
 
-    // 角色与标签编辑器事件
-    var saveRoleBtn = el('btn-role-save');
-    if (saveRoleBtn) {
-      saveRoleBtn.addEventListener('click', saveRoleFromEditor);
-    }
-    var resetRoleBtn = el('btn-role-reset');
-    if (resetRoleBtn) {
-      resetRoleBtn.addEventListener('click', resetRoleEditor);
-    }
-    if (el('role-edit-kind')) {
-      el('role-edit-kind').addEventListener('change', function () {
-        if (syncRoleKindEditor) { syncRoleKindEditor(); }
-      });
-    }
-
     document.addEventListener('click', function (ev) {
       var pop = el('profile-popover');
       if (!pop || pop.hidden) { return; }
@@ -234,7 +208,8 @@
       if (path.indexOf(pop) >= 0 || (pop.contains && ev.target && pop.contains(ev.target))) {
         return;
       }
-      if (ev.target && typeof ev.target.closest === 'function' && ev.target.closest('[data-open-profile]')) {
+      if (ev.target && typeof ev.target.closest === 'function'
+          && (ev.target.closest('#profile-popover') || ev.target.closest('[data-open-profile]'))) {
         return;
       }
       hideProfilePopover();
@@ -320,36 +295,6 @@
     if (el('btn-copy-invite')) {
       el('btn-copy-invite').addEventListener('click', function () {
         copyText(el('invite-output-text') && el('invite-output-text').value, '已复制空间邀请码');
-      });
-    }
-
-    // 空间公告弹窗
-    if (el('btn-close-announcement')) {
-      el('btn-close-announcement').addEventListener('click', function () { closeModal('announcement-modal'); });
-    }
-    if (el('btn-save-announcement')) {
-      el('btn-save-announcement').addEventListener('click', function () {
-        var st = state.status;
-        if (!st || !st.space) { return; }
-        var patch = {
-          space_id: st.space.id,
-          announcement: (el('edit-announcement-input') && el('edit-announcement-input').value) || ''
-        };
-        if (st.space.role === 'owner' && el('edit-space-name-input')) {
-          var newName = el('edit-space-name-input').value.trim();
-          if (newName && newName !== st.space.name) {
-            patch.name = newName;
-          }
-        }
-        call('update_space_meta', patch).then(function (res) {
-          if (!res || res.success === false) {
-            showError((res && res.error) || '更新空间公告失败');
-            return;
-          }
-          closeModal('announcement-modal');
-          toast('已签名发布空间资料');
-          refresh();
-        }).catch(function (err) { showError(String(err)); });
       });
     }
 
@@ -451,10 +396,6 @@
         roleCheck.getAttribute('data-role-id') || '',
         Boolean(roleCheck.checked)
       );
-      return;
-    }
-    if (target.closest('#role-edit-kind') && syncRoleKindEditor) {
-      syncRoleKindEditor();
     }
   }
 
@@ -497,6 +438,16 @@
       return;
     }
 
+    var removeRoleBtn = target.closest('[data-remove-member-role]');
+    if (removeRoleBtn) {
+      ev.stopPropagation();
+      removeMemberRole(
+        removeRoleBtn.getAttribute('data-member-acct') || '',
+        removeRoleBtn.getAttribute('data-remove-member-role') || ''
+      );
+      return;
+    }
+
     var quickAddBtn = target.closest('[data-add-member-role]');
     if (quickAddBtn) {
       addMemberRole(
@@ -506,22 +457,31 @@
       return;
     }
 
+    var openGovMemberBtn = target.closest('[data-open-gov-member]');
+    if (openGovMemberBtn) {
+      var govAcct = openGovMemberBtn.getAttribute('data-open-gov-member') || '';
+      hideProfilePopover();
+      if (typeof openGovernanceSection === 'function') {
+        openGovernanceSection('members', govAcct ? { accountPub: govAcct } : undefined);
+      }
+      return;
+    }
+
     var openMemberRolesBtn = target.closest('[data-open-member-roles]');
     if (openMemberRolesBtn) {
       var targetAcct = openMemberRolesBtn.getAttribute('data-open-member-roles') || '';
-      openMemberRolesModal();
-      if (targetAcct && targetAcct !== '1') { selectMemberRoleAccount(targetAcct); }
+      hideProfilePopover();
+      if (typeof openGovernanceSection === 'function') {
+        openGovernanceSection('members', targetAcct && targetAcct !== '1' ? { accountPub: targetAcct } : undefined);
+      }
       return;
     }
 
     if (target.closest('[data-open-identity-groups]')) {
-      openRolesModal();
-      return;
-    }
-
-    var memberRoleRow = target.closest('[data-member-role-acct]');
-    if (memberRoleRow) {
-      selectMemberRoleAccount(memberRoleRow.getAttribute('data-member-role-acct') || '');
+      hideProfilePopover();
+      if (typeof openGovernanceSection === 'function') {
+        openGovernanceSection('roles');
+      }
       return;
     }
 
@@ -540,28 +500,10 @@
       return;
     }
 
-    var editRoleBtn = target.closest('[data-edit-role]');
-    if (editRoleBtn) {
-      startEditRole(editRoleBtn.getAttribute('data-edit-role') || '');
-      return;
-    }
-
     var deleteRoleBtn = target.closest('[data-delete-role]');
     if (deleteRoleBtn && state.activeSpaceId) {
       var delId = deleteRoleBtn.getAttribute('data-delete-role') || '';
       removeRoleById(delId);
-      return;
-    }
-
-    var iconPickBtn = target.closest('[data-pick-role-icon]');
-    if (iconPickBtn && el('role-edit-icon')) {
-      el('role-edit-icon').value = iconPickBtn.getAttribute('data-pick-role-icon') || '';
-      return;
-    }
-
-    var colorPickBtn = target.closest('[data-pick-role-color]');
-    if (colorPickBtn && el('role-edit-color')) {
-      el('role-edit-color').value = colorPickBtn.getAttribute('data-pick-role-color') || '#22d3ee';
       return;
     }
 
@@ -754,13 +696,9 @@
     }
 
     if (target.closest('#btn-edit-announcement') && state.status && state.status.space) {
-      var sp = state.status.space;
-      if (el('edit-space-name-wrap')) {
-        el('edit-space-name-wrap').hidden = sp.role !== 'owner';
+      if (typeof openGovernanceSection === 'function') {
+        openGovernanceSection('settings', { focusAnnouncement: true });
       }
-      if (el('edit-space-name-input')) { el('edit-space-name-input').value = sp.name || ''; }
-      if (el('edit-announcement-input')) { el('edit-announcement-input').value = sp.announcement || ''; }
-      openModal('announcement-modal');
       return;
     }
 

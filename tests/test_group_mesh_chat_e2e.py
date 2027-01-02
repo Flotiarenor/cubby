@@ -1177,9 +1177,8 @@ class GroupMeshChatE2ETest(unittest.TestCase):
         drawer_text = self.driver.execute_script(
             "return document.getElementById('member-drawer').textContent;"
         )
-        self.assertIn('成员 / 已登记设备', drawer_text)
-        self.assertIn('虚拟 IP', drawer_text)
-        self.assertIn('不表示设备实时可达', drawer_text)
+        self.assertIn('已登记成员与设备', drawer_text)
+        self.assertIn('不代表实时在线', drawer_text)
         self.assertEqual(
             self.driver.execute_script("return document.querySelectorAll('.gm-dot-online').length;"),
             0,
@@ -1270,7 +1269,7 @@ class GroupMeshChatE2ETest(unittest.TestCase):
         warning = self.driver.execute_script(
             "return document.getElementById('lan-announce-warning').textContent;"
         )
-        self.assertIn('同 Wi-Fi/局域网设备将能看到房间名与端口', warning)
+        self.assertIn('同一局域网设备可见房间名与端口', warning)
 
         # 同网段转发二次警告后开启
         self.assertTrue(wait_until(lambda: not self.driver.execute_script(

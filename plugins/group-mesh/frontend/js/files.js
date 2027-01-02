@@ -75,11 +75,11 @@
       box.innerHTML =
         '<div class="empty-state empty-state--inline">' +
           '<div class="empty-state-text">当前空间尚未共享本机文件夹</div>' +
-          '<div class="empty-state-hint">在下方选择本机目录即可对该空间成员按权限开放读取或上传。</div>' +
+          '<div class="empty-state-hint">选择本机目录后可按空间权限开放读取或写入。</div>' +
         '</div>';
       return;
     }
-    var aclLabels = { group: '全体成员', admins: '群主与管理员', owner: '仅我的账号' };
+    var aclLabels = { group: '全体成员', admins: '频道主与管理员', owner: '仅我的账号' };
     box.innerHTML = '<div class="gm-row-list">' + state.localShares.map(function (item) {
       var acl = item.acl || {};
       var readLabel = aclLabels[acl.read] || acl.read || '全体成员';

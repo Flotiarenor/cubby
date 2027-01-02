@@ -3,7 +3,7 @@
 ## 定位与形态
 
 - 职责：通过用户态伴生进程 `cubby-mesh-agent` 建立个人账号与多设备配对证书，以成对签名的 `SpacePolicy`（v3，含频道主定义的身份与权限）与轻量 Git DAG `SpaceRoster`（v3，含成员身份分配）管理多个独立虚拟空间，按空间隔离提供 256 KiB 二进制流式文件共享、按需物化与增量镜像、多文字频道与签名消息/附件/表情包、用户态 Minecraft 局域网联机网关，并经无秘密 `TunnelPlan`（v4）驱动 `cubby-netd` 维护多子网 `cubby0` 虚拟局域网。
-- 形态：独立页插件，路由 `frontend.route` 为 `/group-mesh`；`manifest.json` 声明 `frontend.chrome`（`rail: true`、`brand`、可折叠 `nav` 含 `dynamic: true` 动态文字频道分组、`toolbar`、`status: true`、`freshness`），空间图标轨（Sidebar 2）、频道侧栏（Sidebar 3）、顶栏动作与底部多行动作状态栏均由壳 `PluginChrome.vue` 渲染。内容页带 `?content=1` 加载，承载顶部常驻横幅、首屏引导、四类内容面板（`overview`、`files`、`chat`、`diagnostics`）、右侧可折叠按人聚合成员抽屉、成员资料浮卡与内容弹窗。同时通过 `get_extensions()` 注册 `network-location` 提供方（`/plugins/group-mesh/frontend/network-location.html`）。
+- 形态：独立页插件，路由 `frontend.route` 为 `/group-mesh`；`manifest.json` 声明 `frontend.chrome`（`rail: true`、`brand`、可折叠 `nav` 含 `dynamic: true` 动态文字频道分组与 `governance` 空间管理页、`toolbar`、`status: true`、`freshness`），空间图标轨（Sidebar 2）、频道侧栏（Sidebar 3）、顶栏动作与底部多行动作状态栏均由壳 `PluginChrome.vue` 渲染。内容页带 `?content=1` 加载，承载顶部常驻横幅、首屏引导、五类内容面板（`overview`、`files`、`chat`、`governance`、`diagnostics`）、右侧可折叠按人聚合成员抽屉、成员资料浮卡与内容弹窗。同时通过 `get_extensions()` 注册 `network-location` 提供方（`/plugins/group-mesh/frontend/network-location.html`）。
 - `manifest.json` 关键字段：`name` = `group-mesh`；`backend.entry` = `backend/main.py`；`backend.class` = `GroupMeshPlugin`；`frontend.entry` = `frontend/index.html`；`frontend.route` = `/group-mesh`；`keepAlive` = `true`；`permissions` = `filesystem:read`、`filesystem:write`、`network:listen`、`network:connect`；`dependencies` = `[]`；`icon` = `icon:network`；`minShellVersion` = `1.2.0`。
 
 ## 文件地图
@@ -21,7 +21,7 @@
 | `plugins/group-mesh/backend/chat_api.py` | 多文字频道、签名消息、未读状态、表情回应与聊天附件分块上传/拉取/导出（存储位于 `shell/groupmesh/chat_store.py` 与 `chat_blobs.py`） | `ChatApi`、`list_channels`、`create_channel`、`update_channel`、`list_messages`、`send_message`、`mark_channel_read`、`toggle_reaction`、`chat_begin_attachment_upload`、`chat_append_attachment_chunk`、`chat_finish_attachment_upload`、`chat_abort_attachment_upload`、`fetch_chat_attachment`、`get_chat_attachment_status`、`get_chat_attachment_thumb`、`save_chat_attachment` |
 | `plugins/group-mesh/backend/stickers_api.py` | 表情包分组、本地目录导入、聊天收藏与发送接口（存储位于 `shell/groupmesh/stickers.py`） | `StickersApi`、`list_sticker_packs`、`import_sticker_folder`、`add_sticker_from_chat`、`remove_sticker`、`delete_sticker_pack`、`send_sticker` |
 | `plugins/group-mesh/backend/activity_api.py` | 本机活动探测 API：前台应用/游戏快照（仅本机预览，不跨设备分发） | `ActivityApi`、`get_self_activity` |
-| `plugins/group-mesh/frontend/index.html` | 四类内容面板、常驻横幅、首屏引导、右侧成员抽屉、资料浮卡、身份组权限与角色标签管理弹窗 | `#app`、`#gm-banners`、`#onboarding-stage`、`#workspace-stage`、`#gm-content`、`#gm-panels`、`#panel-overview`、`#panel-files`、`#panel-chat`、`#panel-diagnostics`、`#member-drawer`、`#profile-popover`、`#space-hub-modal`、`#invite-modal`、`#announcement-modal`、`#service-modal`、`#pair-modal`、`#recovery-modal`、`#upload-modal`、`#mirror-modal`、`#channel-modal`、`#profile-modal`、`#roles-modal`、`#member-roles-modal` |
+| `plugins/group-mesh/frontend/index.html` | 五类内容面板、常驻横幅、首屏引导、右侧成员抽屉、资料浮卡与内容弹窗 | `#app`、`#gm-banners`、`#onboarding-stage`、`#workspace-stage`、`#gm-content`、`#gm-panels`、`#panel-overview`、`#panel-files`、`#panel-chat`、`#panel-governance`、`#panel-diagnostics`、`#member-drawer`、`#profile-popover`、`#space-hub-modal`、`#invite-modal`、`#service-modal`、`#pair-modal`、`#recovery-modal`、`#upload-modal`、`#mirror-modal`、`#channel-modal`、`#profile-modal`、`#chat-text-preview-modal`、`#sticker-peer-modal` |
 | `plugins/group-mesh/frontend/network-location.html` | 网络位置提供方嵌入页：空间 → 设备 → 共享项（进入共享项内选择文件夹）→ 宿主代开本地目录四步选择，全部文件接口按空间传 `space_id` | `#nl-spaces`、`#nl-peers`、`#nl-shares`、`#nl-share-browser`、`#nl-folder-up`、`#nl-folder-path`、`#nl-folders`、`#nl-folder-select`、`#nl-folder-back`、`#nl-share-selected`、`#nl-dest-input`、`#nl-dest`、`#nl-pick`、`#nl-run`、`#nl-cancel`、`#nl-note`、`cubby:network-location`、`FolderPicker.openDirBrowser`、`list_spaces`、`list_peers`、`list_remote`、`mirror_share` |
 | `plugins/group-mesh/frontend/group-mesh.css` | 插件自有样式与 `--gm-*` 变量 | `--gm-radius`、`--gm-radius-sm`、`--gm-accent-soft`、`--gm-success-soft`、`--gm-warn-soft`、`--gm-danger-soft`、`--gm-drawer-width`、`--gm-peers-width`、`.gm-main`、`.gm-banners`、`.gm-banner`、`.gm-onboarding`、`.gm-workspace`、`.gm-panel`、`.gm-card`、`.gm-tun-strip`、`.gm-announcement`、`.gm-service-grid`、`.gm-remote`、`.gm-member-drawer`、`.gm-person-card`、`.gm-chat-surface`、`.gm-vplayer` |
 | `plugins/group-mesh/frontend/js/files.js` | 文件共享频道分片：本机共享管理、成员共享浏览、上传下载进度、物化与镜像 | `window.GroupMeshFiles`、`setSpaceContext`、`renderLocalShares`、`refreshLocalShareUsage`、`refreshSpaceFiles`、`renderCacheSummary`、`renderPeers`、`selectRemoteShare`、`loadRemoteDirectory`、`renderEntries`、`downloadFile`、`materializeSelected`、`pollUploadTask`、`stopUploadPoll` |
@@ -37,9 +37,10 @@
 | `plugins/group-mesh/frontend/js/lan.js` | 局域网联机网关分片：网卡选择、`loopback`/`lan` 范围切换、手动发布/撤回房间与诊断展示 | `window.GroupMeshLan`、`setSpaceContext`、`loadGatewayStatus`、`publishManualRoom`、`withdrawRoom` |
 | `plugins/group-mesh/frontend/js/app-core.js` | 共享状态、通用格式化/转义工具、弹窗与 Bridge 调用封装 | `window.GroupMeshApp`、`state`、`el`、`escapeHtml`、`iconHtml`、`formatSize`、`formatTime`、`openModal`、`call` |
 | `plugins/group-mesh/frontend/js/app-avatars.js` | 头像/身份卡横幅安全校验、内存/本地缓存、下载与头像 DOM 渲染 | `avatarCircleHtml`、`requestAvatar`、`getCachedAvatarUrl`、`requestBanner`、`getCachedBannerUrl`、`isSafeAvatarUrl` |
-| `plugins/group-mesh/frontend/js/app-members.js` | 成员资料、权限身份/展示标签模型、身份组权限管理、角色标签管理（搜索、成员详情复选框、踢出）与简介栏只增快速添加 | `syncProfilesAndRolesFromStatus`、`mergeRolesPayload`、`getMemberProfileInfo`、`openRolesModal`、`openMemberRolesModal`、`addMemberRole`、`kickMember` |
-| `plugins/group-mesh/frontend/js/app-profile-ui.js` | 成员资料浮卡、资料编辑与头像圆形/横幅矩形裁剪交互 | `openProfilePopover`、`renderProfilePopover`、`openProfileEditModal`、`saveProfileFromModal`、`openProfileCrop`、`bindProfileEditorControls` |
-| `plugins/group-mesh/frontend/js/app-panels.js` | 横幅、引导、概览/诊断面板、治理与成员抽屉渲染 | `renderBanners`、`renderOnboarding`、`renderOverviewPanel`、`renderDiagnosticsPanel`、`renderGovernanceCard`、`renderMemberDrawer` |
+| `plugins/group-mesh/frontend/js/app-members.js` | 成员资料、权限身份/展示标签模型、共享权限计算、成员浮卡内联勾选下拉与账号级移出 | `syncProfilesAndRolesFromStatus`、`mergeRolesPayload`、`getMemberProfileInfo`、`hasGovernanceAccess`、`setMemberRoleChecked`、`removeMemberRole`、`kickMember`、`removeRoleById` |
+| `plugins/group-mesh/frontend/js/app-profile-ui.js` | 成员资料浮卡（支持标签直撤、勾选切换与跳转空间管理）、资料编辑与头像/横幅裁剪交互 | `openProfilePopover`、`renderProfilePopover`、`openProfileEditModal`、`saveProfileFromModal`、`openProfileCrop`、`bindProfileEditorControls` |
+| `plugins/group-mesh/frontend/js/app-panels.js` | 横幅、引导、概览/诊断面板（含连接摘要）与成员抽屉渲染 | `renderBanners`、`renderOnboarding`、`renderOverviewPanel`、`renderDiagnosticsPanel`、`renderSpaceConnectionSummary`、`renderMemberDrawer` |
+| `plugins/group-mesh/frontend/js/app-governance.js` | 空间管理独立双栏主从工作台：身份组与权限、成员管理、入团审批、空间资料与策略、高级与变更记录 | `renderGovernancePanel`、`openGovernanceSection`、`bindGovernanceEvents` |
 | `plugins/group-mesh/frontend/js/app-activity.js` | 活动轮询与成员列表/个人资料浮卡的展示数据（只读本机接口，不上传、不共享） | `startActivityPreview`、`stopActivityPreview`、`refreshActivityPreview`、`activitySummaryText`、`activityIconUrl` |
 | `plugins/group-mesh/frontend/js/app-chrome.js` | 三侧栏 `cubby:chrome` 上报、视图解析与面板切换 | `pushChrome`、`setPanel`、`resolveViewTarget`、`onChatChannelsChanged` |
 | `plugins/group-mesh/frontend/js/app-sync.js` | 全量渲染、`get_status` 刷新与 `wait_changed` 长轮询 | `renderAll`、`refresh`、`startWatchLoop`、`stopWatchLoop`、`freshnessChanged` |
@@ -77,8 +78,8 @@
 | `approve_join_request` / `reject_join_request` / `resend_join_request` / `request_device_add` | `space_id`、`device_key?`、`base_head_id?` | `success`、`roster_id?`、`version?`、`vip?` / `join?` | 批准或拒绝入团申请 / 重发待审批请求 / 同账号追加设备请求 |
 | `remove_member` / `list_space_roles` / `upsert_space_role` / `delete_space_role` / `set_member_roles` / `add_member_role` | `space_id`、`account_pub`、`role_ids`、`role_id?`、`name?`、`kind?`（`permission` / `display`）、`permissions?`、`color?`、`icon?`、`position?`、`base_head_id?` | `success`、`roles`、`roles` 定义与 `member_roles`、`roster_id`、`version` | 账号级踢出（清空全部设备与分配）/ 读取身份与展示标签 / 频道主独占定义和分配权限身份与展示标签；`display` 恒为空权限，`add_member_role` 只增不减 |
 | `remove_device` / `rotate_space_subnet` / `update_space_meta` | `space_id`、`device_key` / `subnet?` / `announcement?`、`icon?`、`name?`、`hub_device_key?`、`base_head_id?` | `success`、`roster_id`、`version`、`policy_version?`、`subnet?`、`subnet_epoch?` | 移除单个设备 / 轮换虚拟 `/24` 子网 / 更新空间公告与名称 |
-| `leave_space` / `disband_space` | `space_id`、`expected_head_ids?`、`selected_head_id?` | `success`、`space_id?`、`disbanded?`、`policy_version?`、`roster_id?` | 退出空间 / 群主主设备成对签发解散终态 |
-| `get_space_conflicts` / `resolve_space_conflict` / `get_space_history` | `space_id`、`keep_head_id?`、`expected_head_ids?` | `success`、`conflicted?`、`conflicts?` / `roster_id`、`version` / `heads`、`lca_roster_id`、`history` | 查询 DAG 分叉与 LCA / 群主合并冲突分支 / 读取签名历史 |
+| `leave_space` / `disband_space` | `space_id`、`expected_head_ids?`、`selected_head_id?` | `success`、`space_id?`、`disbanded?`、`policy_version?`、`roster_id?` | 退出空间 / 频道主主设备成对签发解散终态 |
+| `get_space_conflicts` / `resolve_space_conflict` / `get_space_history` | `space_id`、`keep_head_id?`、`expected_head_ids?` | `success`、`conflicted?`、`conflicts?` / `roster_id`、`version` / `heads`、`lca_roster_id`、`history` | 查询 DAG 分叉与 LCA / 频道主合并冲突分支 / 读取签名历史 |
 | `set_space_tun` / `get_tun_status` / `install_tun_service` / `uninstall_tun_service` | `space_id?`、`enabled?` | `success`、`tun`、`daemon`、`service`、`local` | 切换单空间虚拟网并下发无秘密 `TunnelPlan` / 查询状态 / Windows 服务安装卸载 |
 | `publish_service` / `withdraw_service` | `space_id`、`name`、`port`、`kind` / `space_id`、`service_id` | `success`、`service` / `service_id` | 发布或撤回本机空间内在线服务 |
 | `wait_changed` | `since_revision?`、`epoch?`、`timeout_s?` | `success`、`changed`、`revision`、`epoch`、`closed?` | 实例级单调版本号长轮询 |
@@ -112,9 +113,10 @@ DOM 结构树（`plugins/group-mesh/frontend/index.html`）：
     - `#gm-content.view-content.gm-content.obx-scroll` → `#gm-panels.gm-panels.obx-stagger`
       - `section.gm-panel#panel-overview[data-panel="overview"]` → `#space-hero-card`（`#overview-space-name`、`#overview-role-badge`、`#overview-hero-actions`、`#overview-tun-strip`、`#overview-announcement`）、`#services-card`（`#services-count-badge`、`#btn-open-publish-service`、`#services-body`）
       - `section.gm-panel#panel-files[data-panel="files"]` → `#local-shares-body`、`#add-share-form`（`#share-id-input`、`#share-path-input`、`#btn-browse-share-dir`、`#share-read-select`、`#share-write-select`、`#btn-add-share`）、`#remote-cache-summary`、`#btn-clear-remote-cache`、`#btn-refresh-peers`、`#remote-transfer-status`、`.gm-remote`（`#remote-peers-list`、`#remote-breadcrumb`、`#remote-entries-body`）
-      - `section.gm-panel#panel-diagnostics[data-panel="diagnostics"]` → `#account-diag-actions`、`#account-diag-body`、`#tun-diag-actions`、`#tun-diag-body`、`#governance-card`（`#governance-actions`、`#governance-body`、`#history-body`）
+      - `section.gm-panel#panel-governance[data-panel="governance"]` → `.gm-gov-shell`（`#gov-nav`、`#gov-workspace`、`#gov-readonly-notice`、`#gov-pane-roles`、`#gov-pane-members`、`#gov-pane-approvals`、`#gov-pane-settings`、`#gov-pane-advanced`）
+      - `section.gm-panel#panel-diagnostics[data-panel="diagnostics"]` → `#account-diag-actions`、`#account-diag-body`、`#tun-diag-actions`、`#tun-diag-body`、`#space-conn-summary-card`（`#space-conn-summary-actions`、`#space-conn-summary-body`）、`#lan-diag-card`（`#lan-diag-body`）
     - `aside#member-drawer.gm-member-drawer.obx-scroll` → `#member-drawer-title`、`#btn-close-members`、`#member-drawer-body`
-  - 八个 `.modal` 弹窗：`#space-hub-modal`、`#invite-modal`、`#announcement-modal`、`#service-modal`、`#pair-modal`、`#recovery-modal`、`#upload-modal`、`#mirror-modal`
+  - 十一个 `.modal` 弹窗：`#space-hub-modal`、`#invite-modal`、`#service-modal`、`#pair-modal`、`#recovery-modal`、`#upload-modal`、`#mirror-modal`、`#channel-modal`、`#profile-modal`、`#chat-text-preview-modal`、`#sticker-peer-modal`
 
 脚本装载顺序：
 
@@ -131,14 +133,15 @@ DOM 结构树（`plugins/group-mesh/frontend/index.html`）：
 11. `js/lan.js`：定义 `window.GroupMeshLan`，不依赖主控制器即可装载
 12. `js/app-core.js`：建立 `window.GroupMeshApp` 共享状态与通用工具
 13. `js/app-avatars.js`：头像缓存与渲染，依赖 core
-14. `js/app-members.js`：资料/身份组模型与角色弹窗，依赖 core、avatars
+14. `js/app-members.js`：资料/身份组模型与共享治理辅助，依赖 core、avatars
 15. `js/app-profile-ui.js`：资料浮卡与编辑交互，依赖 core、avatars、members
 16. `js/app-panels.js`：面板与成员抽屉渲染，依赖 core、avatars、members
-17. `js/app-activity.js`：本机活动预览轮询与概览卡片渲染，依赖 core
-18. `js/app-chrome.js`：三侧栏同步与视图切换，依赖 core
-19. `js/app-sync.js`：全量渲染与长轮询，依赖 core、members、panels、profile-ui、chrome
-20. `js/app-actions.js`：动作与事件委托，依赖以上 app-* 模块
-21. `js/app.js`：初始化 `ChromeClient`、注入插件依赖、执行首屏 `get_status` 并启动长轮询
+17. `js/app-governance.js`：空间管理独立双栏主从工作台，依赖 core、avatars、members、panels
+18. `js/app-activity.js`：本机活动预览轮询与概览卡片渲染，依赖 core
+19. `js/app-chrome.js`：三侧栏同步与视图切换，依赖 core
+20. `js/app-sync.js`：全量渲染与长轮询，依赖 core、members、panels、governance、profile-ui、chrome
+21. `js/app-actions.js`：动作与事件委托，依赖以上 app-* 模块
+22. `js/app.js`：初始化 `ChromeClient`、注入插件依赖、执行首屏 `get_status` 并启动长轮询
 
 动态渲染的类名与属性清单：
 

@@ -114,20 +114,23 @@
       '</span>'
     );
     customRoles.forEach(function (r) {
+      var pillColor = sanitizeHexColor(r.color);
       pills.push(
-        '<span class="gm-profile-pill"' +
-          (sanitizeHexColor(r.color)
-            ? (' style="--gm-pill-c:' + escapeHtml(sanitizeHexColor(r.color)) + '"')
-            : '') + '>' +
+        '<span class="gm-profile-pill' + (allowAssignRoles ? ' gm-profile-pill--editable' : '') + '"' +
+          (pillColor ? (' style="--gm-pill-c:' + escapeHtml(pillColor) + '"') : '') + '>' +
           (r.icon ? ('<span>' + escapeHtml(r.icon) + '</span> ') : '') +
-          escapeHtml(r.name) +
+          '<span>' + escapeHtml(r.name) + '</span>' +
+          (allowAssignRoles
+            ? '<button type="button" class="gm-profile-pill-remove" data-remove-member-role="' + escapeHtml(r.id) + '"' +
+              ' data-member-acct="' + escapeHtml(accountPub) + '" aria-label="移除身份 ' + escapeHtml(r.name) + '" title="移除">×</button>'
+            : '') +
         '</span>'
       );
     });
     if (allowAssignRoles) {
       pills.push(
         '<button type="button" class="gm-profile-pill gm-profile-pill-add" id="btn-toggle-profile-tags"' +
-          ' title="添加身份" aria-label="添加身份">+</button>'
+          ' title="分配身份" aria-label="分配身份">+</button>'
       );
     }
 
@@ -178,7 +181,7 @@
           'ID: ' + escapeHtml(shortKey(accountPub)) +
         '</button>' +
         '<div class="gm-profile-bio' + (prof.bio ? '' : ' is-empty') + '">' +
-          escapeHtml(prof.bio || (isSelf ? '点击「编辑资料」写一句个人简介吧' : '暂无个人简介')) +
+          escapeHtml(prof.bio || '暂无个人简介') +
         '</div>' +
         activityHtml +
         '<div class="gm-profile-pills">' + pills.join('') + '</div>' +

@@ -255,7 +255,7 @@
       } else if (space.role === 'pending') {
         parts.push('待审批入册');
       } else {
-        const roles = { owner: '群主', admin: '管理员', member: '成员' };
+        const roles = { owner: '频道主', admin: '管理员', member: '成员' };
         if (roles[space.role]) parts.push(roles[space.role]);
       }
       if (space.conflicted) parts.push('分叉待解决');

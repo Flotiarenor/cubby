@@ -15,10 +15,6 @@
   var memberDisplayGroupRole = App.memberDisplayGroupRole;
   var getMemberProfileInfo = App.getMemberProfileInfo;
   var avatarCircleHtml = App.avatarCircleHtml;
-  var canManageRoles = App.canManageRoles;
-  var canRemoveMembers = App.canRemoveMembers;
-  var openRolesModal = App.openRolesModal;
-  var openMemberRolesModal = App.openMemberRolesModal;
   var sanitizeHexColor = App.sanitizeHexColor;
   var call = App.call;
 
@@ -96,7 +92,7 @@
                     ? '<button type="button" class="btn btn-sm btn-primary"' +
                         ' data-resolve-head="' + escapeHtml(h.roster_id) + '"' +
                         ' data-expected-heads="' + headIdsJson + '">保留此分支并合并</button>'
-                    : '<span class="gm-badge gm-badge-warn">等待群主合并</span>') +
+                    : '<span class="gm-badge gm-badge-warn">等待频道主合并</span>') +
                 '</div>'
               );
             }).join('') +
@@ -173,7 +169,7 @@
       body.innerHTML =
         '<div class="gm-hero-intro">' +
           '<h1>欢迎使用团体组网</h1>' +
-          '<p>创建个人账号后，系统会自动为你建立「我的设备」私人空间；你也可以通过配对码绑定已有账号，或从加密恢复包恢复主设备身份。</p>' +
+          '<p>创建个人账号以建立私人空间，或通过配对码绑定现有账号、使用恢复包恢复主设备身份。</p>' +
         '</div>' +
         '<div class="gm-onboard-grid">' +
           '<section class="gm-card">' +
@@ -220,7 +216,7 @@
       body.innerHTML =
         '<div class="gm-hero-intro">' +
           '<h1>你好，' + escapeHtml(acct.name || '已就绪') + '</h1>' +
-          '<p>你还没有加入任何空间。可以立即创建一个新空间，或粘贴好友发来的 <code>cubby:</code> 邀请码加入对方空间。</p>' +
+          '<p>当前尚未加入任何空间，可创建新空间或使用 <code>cubby:</code> 邀请码加入。</p>' +
         '</div>' +
         '<div class="gm-actions">' +
           '<button type="button" class="btn btn-primary" id="btn-onboard-open-create">创建新空间</button>' +
@@ -242,7 +238,7 @@
     if (role === 'owner') {
       return {
         cls: 'gm-badge gm-badge-owner',
-        text: (custom && custom.name) || '群主',
+        text: (custom && custom.name) || '频道主',
         color: (custom && custom.color) || '',
         icon: (custom && custom.icon) || ''
       };
@@ -463,62 +459,42 @@
         '</div>';
     }
 
-    renderGovernanceCard(st, sp, caps);
+    renderSpaceConnectionSummary(st, sp);
   }
 
-  function renderGovernanceCard(st, sp, caps) {
-    var govActions = el('governance-actions');
-    var govBody = el('governance-body');
-    if (!govActions || !govBody) { return; }
+  function renderSpaceConnectionSummary(st, sp) {
+    var actions = el('space-conn-summary-actions');
+    var body = el('space-conn-summary-body');
+    if (!actions || !body) { return; }
 
     if (!sp) {
-      govActions.innerHTML = '';
-      govBody.innerHTML = '<div class="empty-state empty-state--inline"><div class="empty-state-text">未选择空间</div></div>';
+      actions.innerHTML = '';
+      body.innerHTML = '<div class="empty-state empty-state--inline"><div class="empty-state-text">未选择空间</div></div>';
       return;
     }
 
-    var gbtns = [];
-    if (st.account && st.account.primary && sp.role === 'owner' && !sp.disbanded) {
-      gbtns.push('<button type="button" class="btn btn-sm btn-danger" id="btn-disband-space">解散空间</button>');
-    } else {
-      gbtns.push('<button type="button" class="btn btn-sm btn-danger" id="btn-leave-space">退出此空间</button>');
-    }
-    govActions.innerHTML = gbtns.join('');
+    var isPrimaryOwner = Boolean(st.account && st.account.primary && sp.role === 'owner' && !sp.disbanded);
+    actions.innerHTML = isPrimaryOwner
+      ? ''
+      : '<button type="button" class="btn btn-sm btn-danger" id="btn-leave-space">退出此空间</button>';
 
-    var blocks = [];
+    var myVip = localVirtualIp(st);
+    var roleMeta = roleBadgeInfo(sp.role, sp.disbanded);
+    var connText = '未开启';
+    if (sp.tun_effective === 'conflict') { connText = '分叉停用'; }
+    else if (sp.tun_effective === true) { connText = '已连入虚拟网'; }
+    else if (sp.tun_desired) { connText = '等待守护进程'; }
 
-    if (canManageRoles() || canRemoveMembers()) {
-      var memberButtons = [];
-      if (canManageRoles()) {
-        memberButtons.push('<button type="button" class="btn btn-sm btn-primary" data-open-identity-groups="1">身份组权限管理</button>');
-      }
-      if (canManageRoles() || canRemoveMembers()) {
-        memberButtons.push('<button type="button" class="btn btn-sm" data-open-member-roles="1">角色标签管理</button>');
-      }
-      blocks.push(
-        '<div class="gm-gov-block">' +
-          '<h3>成员身份与标签</h3>' +
-          '<div class="gm-hint">权限身份由频道主定义并分配；展示标签不带任何权限。成员搜索、详情复选框与踢出在“角色标签管理”中。</div>' +
-          '<div class="gm-actions">' + memberButtons.join('') + '</div>' +
-        '</div>'
-      );
-    }
-
-    if (caps.can_rotate_subnet) {
-      blocks.push(
-        '<div class="gm-gov-block">' +
-          '<h3>虚拟子网轮换（当前：<code>' + escapeHtml(sp.subnet) + '</code> · 代次 #' + escapeHtml(String(sp.subnet_epoch || 0)) + '）</h3>' +
-          '<div class="gm-hint">当成员本机物理网段与当前虚拟网段冲突时，可自动从三级私网池（100.64/10、10/8、172.16/12）切换空闲 /24 并重新分配全员虚拟 IP。</div>' +
-          '<div class="gm-actions">' +
-            '<input type="text" id="rotate-subnet-input" placeholder="留空自动挑选无冲突 /24，或手动指定合法 /24" style="min-width:260px;padding:5px 8px;border-radius:6px;border:1px solid var(--border);background:var(--bg-surface);color:var(--text-primary)">' +
-            '<button type="button" class="btn btn-sm btn-primary" id="btn-rotate-subnet">轮换子网</button>' +
-          '</div>' +
-        '</div>'
-      );
-    }
-
-    govBody.innerHTML = blocks.join('');
-    renderHistoryList();
+    body.innerHTML =
+      '<div class="gm-kv">' +
+        '<div class="gm-kv-key">当前空间</div><div class="gm-kv-val">' + escapeHtml(sp.name || '-') +
+          ' <span class="' + escapeHtml(roleMeta.cls) + '">' + escapeHtml(roleMeta.text) + '</span></div>' +
+        '<div class="gm-kv-key">连接状态</div><div class="gm-kv-val">' + escapeHtml(connText) + '</div>' +
+        '<div class="gm-kv-key">虚拟子网</div><div class="gm-kv-val gm-mono">' + escapeHtml(sp.subnet || '-') + '</div>' +
+        '<div class="gm-kv-key">本机虚拟 IP</div><div class="gm-kv-val gm-mono">' + escapeHtml(myVip || '-') + '</div>' +
+        '<div class="gm-kv-key">成员与设备</div><div class="gm-kv-val">' +
+          escapeHtml(String(sp.member_count || 0)) + ' 人 · ' + escapeHtml(String(sp.device_count || 0)) + ' 台</div>' +
+      '</div>';
   }
 
   function loadSpaceHistory(spaceId) {
@@ -647,7 +623,7 @@
     }).join('');
 
     body.innerHTML =
-      '<div class="gm-drawer-note">成员 / 已登记设备 · 虚拟 IP（仅列出名单已登记设备，不表示设备实时可达）</div>' +
+      '<div class="gm-drawer-note">已登记成员与设备（不代表实时在线）</div>' +
       '<div class="gm-member-list">' + groupsHtml + '</div>';
   }
 
@@ -657,7 +633,7 @@
   App.renderOverviewPanel = renderOverviewPanel;
   App.protectorBadgeHtml = protectorBadgeHtml;
   App.renderDiagnosticsPanel = renderDiagnosticsPanel;
-  App.renderGovernanceCard = renderGovernanceCard;
+  App.renderSpaceConnectionSummary = renderSpaceConnectionSummary;
   App.loadSpaceHistory = loadSpaceHistory;
   App.renderHistoryList = renderHistoryList;
   App.renderMemberDrawer = renderMemberDrawer;

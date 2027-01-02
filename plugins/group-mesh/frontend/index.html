@@ -152,12 +152,12 @@
                       </div>
                       <select id="share-read-select" aria-label="读取权限">
                         <option value="group">读：全体空间成员</option>
-                        <option value="admins">读：仅群主与管理员</option>
+                        <option value="admins">读：仅频道主与管理员</option>
                         <option value="owner">读：仅我的账号</option>
                       </select>
                       <select id="share-write-select" aria-label="写入权限">
                         <option value="owner">写：仅我的账号</option>
-                        <option value="admins">写：群主与管理员</option>
+                        <option value="admins">写：频道主与管理员</option>
                         <option value="group">写：全体空间成员</option>
                       </select>
                       <button type="button" class="btn btn-primary" id="btn-add-share">添加共享</button>
@@ -188,10 +188,39 @@
               </div>
             </section>
 
-            <!-- 频道 4：安全与网络诊断 -->
+            <!-- 频道 4：空间管理（双栏主从治理工作台） -->
+            <section class="gm-panel" data-panel="governance" id="panel-governance"
+                     data-title="空间管理"
+                     data-sub="身份组权限、成员管理、入团审批与空间策略">
+              <div class="gm-gov-shell">
+                <nav class="gm-gov-nav obx-scroll" id="gov-nav" aria-label="空间管理分区">
+                  <button type="button" class="gm-gov-nav-item is-active" data-gov-section="roles">身份组与权限</button>
+                  <button type="button" class="gm-gov-nav-item" data-gov-section="members">成员管理</button>
+                  <button type="button" class="gm-gov-nav-item" data-gov-section="approvals">
+                    <span>入团审批</span>
+                    <span class="gm-gov-nav-badge" id="gov-badge-approvals" hidden>0</span>
+                  </button>
+                  <button type="button" class="gm-gov-nav-item" data-gov-section="settings">空间资料与策略</button>
+                  <button type="button" class="gm-gov-nav-item" data-gov-section="advanced">
+                    <span>高级与变更记录</span>
+                    <span class="gm-gov-nav-badge gm-gov-nav-badge--danger" id="gov-badge-advanced" hidden>!</span>
+                  </button>
+                </nav>
+                <div class="gm-gov-workspace obx-scroll" id="gov-workspace">
+                  <div id="gov-readonly-notice" class="gm-banner gm-banner-muted" role="status" hidden></div>
+                  <div id="gov-pane-roles" class="gm-gov-pane"></div>
+                  <div id="gov-pane-members" class="gm-gov-pane" hidden></div>
+                  <div id="gov-pane-approvals" class="gm-gov-pane" hidden></div>
+                  <div id="gov-pane-settings" class="gm-gov-pane" hidden></div>
+                  <div id="gov-pane-advanced" class="gm-gov-pane" hidden></div>
+                </div>
+              </div>
+            </section>
+
+            <!-- 频道 5：安全与网络诊断 -->
             <section class="gm-panel" data-panel="diagnostics" id="panel-diagnostics"
                      data-title="安全与网络诊断"
-                     data-sub="账号与安全、设备配对、恢复包、身份治理与虚拟网段">
+                     data-sub="本机账号安全、虚拟网卡服务、局域网诊断与连接摘要">
               <div class="gm-page-inner">
                 <div class="gm-grid">
                   <section class="gm-card">
@@ -214,15 +243,14 @@
                     <div id="tun-diag-body" class="gm-body"></div>
                   </section>
 
-                  <section class="gm-card gm-card-wide" id="governance-card">
+                  <section class="gm-card gm-card-wide" id="space-conn-summary-card">
                     <div class="gm-card-head">
                       <div class="gm-card-title">
-                        <h2>空间治理、网段轮换与变更历史</h2>
+                        <h2>当前空间连接摘要</h2>
                       </div>
-                      <div id="governance-actions" class="gm-actions"></div>
+                      <div id="space-conn-summary-actions" class="gm-actions"></div>
                     </div>
-                    <div id="governance-body" class="gm-body"></div>
-                    <div id="history-body" class="gm-history-list"></div>
+                    <div id="space-conn-summary-body" class="gm-body"></div>
                   </section>
 
                   <section class="gm-card gm-card-wide" id="lan-diag-card">
@@ -289,17 +317,17 @@
           <div id="pane-create-space" class="gm-modal-pane">
             <label class="gm-field">
               <span>空间名称</span>
-              <input type="text" id="create-space-name" maxlength="60" placeholder="例如：周末联机房 / 家庭相册">
+              <input type="text" id="create-space-name" maxlength="60" placeholder="输入空间名称">
             </label>
             <label class="gm-field">
-              <span>虚拟网段（可选，留空自动从冷门私网池分配）</span>
-              <input type="text" id="create-space-subnet" placeholder="留空自动分配 /24（支持 100.64/10、10/8、172.16/12）">
+              <span>虚拟网段（可选）</span>
+              <input type="text" id="create-space-subnet" placeholder="留空自动分配 /24（100.64/10、10/8、172.16/12）">
             </label>
           </div>
           <div id="pane-join-space" class="gm-modal-pane" hidden>
             <label class="gm-field">
               <span>空间邀请码（cubby:...）</span>
-              <textarea id="join-space-invite" class="gm-code-area" rows="4" placeholder="粘贴好友发来的 cubby: 邀请码（支持普通短邀请与免审自动加入口令）"></textarea>
+              <textarea id="join-space-invite" class="gm-code-area" rows="4" placeholder="粘贴 cubby: 邀请码"></textarea>
             </label>
           </div>
         </div>
@@ -316,7 +344,7 @@
         <div class="gm-modal-head">
           <div class="gm-modal-title-wrap">
             <h3>邀请成员加入空间</h3>
-            <p class="gm-modal-sub">将邀请码发送给好友，对方粘贴即可申请或免审加入</p>
+            <p class="gm-modal-sub">支持普通短邀请与免审口令</p>
           </div>
           <button type="button" class="gm-modal-close" data-close-modal="invite-modal" aria-label="关闭">×</button>
         </div>
@@ -353,34 +381,7 @@
       </div>
     </div>
 
-    <!-- 弹窗 3：编辑空间资料与签名公告 -->
-    <div id="announcement-modal" class="modal">
-      <div class="modal-box gm-modal-box obx-anim-scale">
-        <div class="gm-modal-head">
-          <div class="gm-modal-title-wrap">
-            <h3>编辑空间公告与名称</h3>
-            <p class="gm-modal-sub">变更会自动同步给空间内的全部成员</p>
-          </div>
-          <button type="button" class="gm-modal-close" data-close-modal="announcement-modal" aria-label="关闭">×</button>
-        </div>
-        <div class="modal-body">
-          <label class="gm-field" id="edit-space-name-wrap">
-            <span>空间名称（仅群主可改）</span>
-            <input type="text" id="edit-space-name-input" maxlength="60">
-          </label>
-          <label class="gm-field">
-            <span>空间公告</span>
-            <textarea id="edit-announcement-input" rows="4" maxlength="2000" placeholder="填写联机端口说明、共享约定或置顶通知"></textarea>
-          </label>
-        </div>
-        <div class="modal-footer">
-          <button type="button" class="btn" id="btn-close-announcement">取消</button>
-          <button type="button" class="btn btn-primary" id="btn-save-announcement">保存并发布</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- 弹窗 4：发布本机在线服务 -->
+    <!-- 弹窗 3：发布本机在线服务 -->
     <div id="service-modal" class="modal">
       <div class="modal-box gm-modal-box obx-anim-scale">
         <div class="gm-modal-head">
@@ -393,7 +394,7 @@
         <div class="modal-body">
           <label class="gm-field">
             <span>服务名称</span>
-            <input type="text" id="service-name-input" maxlength="60" placeholder="例如：Minecraft 联机服 / 本地 Web 预览">
+            <input type="text" id="service-name-input" maxlength="60" placeholder="输入服务名称">
           </label>
           <div class="gm-form-grid">
             <label class="gm-field">
@@ -430,7 +431,7 @@
         </div>
         <div class="modal-body">
           <p class="gm-hint">
-            在新设备上粘贴此配对码后，本主设备顶部会弹出指纹确认横幅，点击确认即可完成绑定并自动加入「我的设备」空间。
+            新设备提交配对码后，主设备顶部将显示指纹确认横幅。
           </p>
           <label class="gm-field">
             <span>一次性配对码（cubby-pair:...）</span>
@@ -457,7 +458,7 @@
         </div>
         <div class="modal-body">
           <p class="gm-hint">
-            请设置不少于 12 个字符的强口令并妥善离线保存导出的加密 JSON 文件。
+            设置不少于 12 个字符的口令，离线保存导出的 JSON 文件。
           </p>
           <label class="gm-field">
             <span>恢复包加密口令（至少 12 个字符）</span>
@@ -552,12 +553,12 @@
               <span>频道名称（1–60 字符）</span>
               <span class="gm-prefix-input">
                 <span class="gm-prefix-glyph" aria-hidden="true">#</span>
-                <input type="text" id="channel-create-name" maxlength="60" placeholder="例如：建筑交流">
+                <input type="text" id="channel-create-name" maxlength="60" placeholder="输入频道名称">
               </span>
             </label>
             <label class="gm-field">
               <span>频道主题（可选，≤200 字符）</span>
-              <input type="text" id="channel-create-topic" maxlength="200" placeholder="这个频道聊什么">
+              <input type="text" id="channel-create-topic" maxlength="200" placeholder="输入频道主题">
             </label>
           </div>
           <div id="channel-manage-section" class="gm-modal-pane" hidden>
@@ -660,7 +661,7 @@
                 <span>个人简介</span>
                 <small id="profile-bio-counter" class="gm-hint-inline">0 / 200</small>
               </span>
-              <textarea id="profile-bio-input" rows="3" maxlength="200" placeholder="写一句简短介绍（最多 200 字）"></textarea>
+              <textarea id="profile-bio-input" rows="3" maxlength="200" placeholder="最多 200 字"></textarea>
             </label>
             <div id="profile-modal-note" class="gm-hint-inline" hidden></div>
           </div>
@@ -668,84 +669,6 @@
         <div class="modal-footer" id="profile-modal-footer">
           <button type="button" class="btn" data-close-modal="profile-modal">取消</button>
           <button type="button" class="btn btn-primary" id="btn-save-profile">保存资料</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- 弹窗：身份组权限管理（仅频道主可定义权限身份与展示标签） -->
-    <div id="roles-modal" class="modal">
-      <div class="modal-box gm-modal-box gm-roles-modal-box obx-anim-scale">
-        <div class="gm-modal-head">
-          <div class="gm-modal-title-wrap">
-            <h3>身份组权限管理</h3>
-            <p class="gm-modal-sub">权限身份与展示标签；只有频道主可以定义和修改，展示标签不带任何权限</p>
-          </div>
-          <button type="button" class="gm-modal-close" data-close-modal="roles-modal" aria-label="关闭">×</button>
-        </div>
-        <div class="modal-body">
-          <div id="roles-list" class="gm-roles-list"></div>
-          <div class="gm-role-editor" id="role-editor-section">
-            <h4 class="gm-modal-section-title" id="role-editor-title">新建自定义标签</h4>
-            <div class="gm-form-grid">
-              <label class="gm-field">
-                <span>类型</span>
-                <select id="role-edit-kind">
-                  <option value="permission">权限身份（携带权限）</option>
-                  <option value="display" selected>展示标签（不带权限）</option>
-                </select>
-              </label>
-              <label class="gm-field">
-                <span>名称</span>
-                <input type="text" id="role-edit-name" maxlength="24" placeholder="例如：建筑师 / 深夜党">
-              </label>
-              <label class="gm-field">
-                <span>图标（emoji 或短字）</span>
-                <input type="text" id="role-edit-icon" maxlength="4" placeholder="可选，1–2 个字符或表情">
-              </label>
-            </div>
-            <div class="gm-field" id="role-edit-permissions-wrap">
-              <span>权限集合</span>
-              <div id="role-edit-permissions" class="gm-perm-checks"></div>
-            </div>
-            <div class="gm-emoji-swatches" id="role-icon-swatches"></div>
-            <div class="gm-field">
-              <span>角色配色</span>
-              <div class="gm-color-row">
-                <div class="gm-color-swatches" id="role-color-swatches"></div>
-                <input type="color" id="role-edit-color" value="#22d3ee" aria-label="自定义颜色">
-              </div>
-            </div>
-            <div class="gm-actions gm-role-editor-actions">
-              <button type="button" class="btn btn-sm" id="btn-role-reset" hidden>取消编辑</button>
-              <button type="button" class="btn btn-sm btn-primary" id="btn-role-save">添加身份</button>
-            </div>
-          </div>
-        </div>
-        <div class="modal-footer">
-          <button type="button" class="btn" data-close-modal="roles-modal">完成</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- 弹窗：角色标签管理（全部成员、搜索、成员详情、复选框、踢出） -->
-    <div id="member-roles-modal" class="modal">
-      <div class="modal-box gm-modal-box gm-member-roles-modal-box obx-anim-scale">
-        <div class="gm-modal-head">
-          <div class="gm-modal-title-wrap">
-            <h3>角色标签管理</h3>
-            <p class="gm-modal-sub">展示全部成员，搜索并进入成员详情调整身份与展示标签；踢出按移除成员权限显示</p>
-          </div>
-          <button type="button" class="gm-modal-close" data-close-modal="member-roles-modal" aria-label="关闭">×</button>
-        </div>
-        <div class="modal-body gm-member-roles-layout">
-          <aside class="gm-member-roles-side">
-            <input type="search" id="member-roles-search" class="gm-member-roles-search" placeholder="搜索昵称、账号或设备" autocomplete="off">
-            <div id="member-roles-list" class="gm-member-roles-list"></div>
-          </aside>
-          <section id="member-roles-detail" class="gm-member-roles-detail"></section>
-        </div>
-        <div class="modal-footer">
-          <button type="button" class="btn" data-close-modal="member-roles-modal">完成</button>
         </div>
       </div>
     </div>
@@ -803,6 +726,7 @@
   <script src="js/app-members.js"></script>
   <script src="js/app-profile-ui.js"></script>
   <script src="js/app-panels.js"></script>
+  <script src="js/app-governance.js"></script>
   <script src="js/app-activity.js"></script>
   <script src="js/app-chrome.js"></script>
   <script src="js/app-sync.js"></script>

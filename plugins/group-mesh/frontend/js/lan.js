@@ -35,12 +35,12 @@
   };
 
   var TUTORIAL_STEPS = [
-    '开始前检查：每位成员都安装并更新 Cubby，并加入同一个空间。先在「空间大厅」开启虚拟局域网并确认状态为已连入；房主再确认已开启「允许局域网游戏发现」。',
-    '开启联机发现：每台想用自动发现的电脑勾选「允许此电脑发现/显示局域网游戏」。一般保持默认的「仅本机」（隐私默认，不向局域网广播）；只有在同一 Wi-Fi 或局域网下需要房间自动出现时，才选择正在联网的网卡并切换为「同网段可见」——这会让同一 Wi-Fi/局域网的其他设备也能看到房间名与端口。',
-    '正常联机：房主启动 Minecraft Java，在游戏里选择「对局域网开放」，记下聊天栏显示的端口号。其他成员打开「多人游戏」，通常会自动看到带空间简称的房间，点击即可加入；没有自动出现时按下一步使用直连地址。',
-    '看不到房间时的排查顺序：① 在本卡片房间上点「复制直连地址」，到 Minecraft「多人游戏 → 直接连接」粘贴；② 房主在「手动发布本机房间」填写游戏聊天栏里的端口再发布，然后让成员刷新并复制直连地址；③ 检查系统防火墙是否拦截了 Cubby 和 Minecraft、是否开着会抢占网卡的 VPN、双方是否在同一空间、游戏是否真的在本机开放。',
-    '关闭方式：在房间上点「撤回房间」或取消勾选「允许本机发布房间」会撤下手动房间；取消勾选「允许此电脑发现/显示局域网游戏」会停止本机监听与转发。',
-    '隐私提醒：在公共 Wi-Fi 下请保持「仅本机」或只复制直连地址，不要开启「同网段可见」或「允许同网段设备经本机转发」。不要把虚拟地址、邀请码或恢复包当作公网地址或密码发到公开群。'
+    '前提条件：所有成员均安装最新版 Cubby 并加入同一空间；已在「空间大厅」连入虚拟局域网，且空间已开启局域网游戏发现。',
+    '本机开关：启用「允许此电脑发现/显示局域网游戏」。默认「仅本机」不向物理局域网广播；仅在同一局域网需要自动发现时选择联网网卡并切换为「同网段可见」。',
+    '开放与加入：房主在 Minecraft Java 中选择「对局域网开放」并记录端口号；其他成员在「多人游戏」中选择带空间简称的房间即可加入。',
+    '直连排查：未自动显示房间时，复制本卡片直连地址到 Minecraft「多人游戏 → 直接连接」；或由房主填写游戏端口手动发布后刷新。同时检查系统防火墙、VPN 路由冲突与双方空间状态。',
+    '关闭监听：点击房间上的「撤回房间」或取消勾选「允许本机发布房间」可撤下发布；取消勾选「允许此电脑发现/显示局域网游戏」将停止本机监听与转发。',
+    '安全范围：公共网络环境建议保持「仅本机」或使用直连地址，避免开启同网段可见或同网段转发。'
   ];
 
   function el(id) {
@@ -420,7 +420,7 @@
     if (!rooms.length) {
       return '<div class="empty-state empty-state--inline">' +
         '<div class="empty-state-text">暂无可加入的局域网房间</div>' +
-        '<div class="empty-state-hint">当前没有可加入的房间。看不到房间时，请使用房主「手动发布本机房间」后的一键复制直连地址，或在游戏「直接连接」中粘贴直连地址。</div>' +
+        '<div class="empty-state-hint">未自动发现房间时，可由房主手动发布游戏端口并使用直连地址。</div>' +
         '</div>';
     }
     return '<div class="gm-lan-room-list">' + rooms.map(function (room) {
@@ -470,7 +470,7 @@
 
   function tutorialHtml() {
     return '<details class="gm-lan-tutorial"' + (state.tutorialOpen ? ' open' : '') + '>' +
-      '<summary>局域网联机 6 步指引（零基础，不涉及技术术语）</summary>' +
+      '<summary>局域网联机 6 步指引</summary>' +
       '<ol class="gm-lan-steps">' +
         TUTORIAL_STEPS.map(function (step) {
           return '<li>' + esc(step) + '</li>';
@@ -507,8 +507,8 @@
       return room && typeof room === 'object' && (!room.space_id || room.space_id === state.spaceId);
     }).length;
     var warningText = loopbackMode
-      ? '当前为「仅本机」（隐私默认）：不向物理局域网发送房间公告，公共 Wi-Fi 旁观者看不到房间信息。若本机 Minecraft 收不到回环公告，请点房间上的「复制直连地址」或切换为同网段可见模式。'
-      : '同网段可见模式已开启：同 Wi-Fi/局域网设备将能看到房间名与端口。';
+      ? '仅本机模式：不向物理局域网广播房间信息；本机未收到公告时可使用直连地址。'
+      : '同网段可见：同一局域网设备可见房间名与端口。';
     var html = '';
 
     html += '<div class="gm-lan-strip">' +
@@ -534,7 +534,7 @@
     if (roomsCount > 0) {
       html += '<div class="gm-lan-rooms-wrap">' + renderRoomsHtml(st) + '</div>';
     } else {
-      html += '<div class="gm-lan-rooms-empty">暂无可加入的局域网房间 · 看不到房间时可展开下方配置手动发布端口并复制直连地址。</div>';
+      html += '<div class="gm-lan-rooms-empty">暂无可加入的局域网房间，可展开设置手动发布端口或使用直连地址。</div>';
     }
     if (state.error) {
       html += '<div class="gm-banner gm-banner-warn">' + esc(state.error) + '</div>';
@@ -546,32 +546,32 @@
         '<div class="gm-lan-block">' +
           '<div class="gm-card-head"><div class="gm-card-title"><h3>空间策略与本机开关</h3></div></div>' +
           (canManageNetwork
-            ? '<div class="gm-hint-inline">空间开关仅表示允许；每台电脑仍须在本机单独勾选才会监听、发公告或代理。</div>'
-            : '<div class="gm-hint-inline">仅群主或获授权的管理员可修改空间开关。</div>') +
+            ? '<div class="gm-hint-inline">空间开关控制是否允许发现；监听与发布需在本机单独开启。</div>'
+            : '<div class="gm-hint-inline">仅频道主或获授权管理员可修改空间开关。</div>') +
           (policyEnabled
             ? ''
-            : '<div class="gm-banner gm-banner-warn">空间尚未允许局域网游戏发现：即使本机勾选，也不会启动监听与转发。</div>') +
+            : '<div class="gm-banner gm-banner-warn">空间尚未启用局域网发现，本机开关暂不生效。</div>') +
           (tunEffective
             ? ''
-            : '<div class="gm-banner gm-banner-warn">虚拟局域网尚未连入：即使勾选本机发现，也不会接收或发布房间。</div>') +
+            : '<div class="gm-banner gm-banner-warn">虚拟局域网未连接，发现与发布功能暂不可用。</div>') +
           '<label class="gm-check">' +
             '<input type="checkbox" data-lan-receive="1"' + (state.receiveEnabled ? ' checked' : '') + '>' +
-            '<span>允许此电脑发现/显示局域网游戏（默认不监听，需本机主动开启）</span>' +
+            '<span>允许此电脑发现/显示局域网游戏</span>' +
           '</label>' +
           '<label class="gm-check">' +
             '<input type="checkbox" data-lan-publish-host="1"' + (state.publishHost ? ' checked' : '') + '>' +
-            '<span>允许本机发布房间（同一时间最多一个空间）</span>' +
+            '<span>允许本机发布房间（同时最多一个空间）</span>' +
           '</label>' +
           '<div class="gm-form-grid">' +
-            '<label class="gm-field"><span>用于联机的物理网卡</span>' +
+            '<label class="gm-field"><span>联机网卡</span>' +
               '<select data-lan-interface="1"' + interfaceSelectDisabled + '>' +
                 interfaceOptionsHtml() +
               '</select>' +
             '</label>' +
             '<label class="gm-field"><span>公告可见范围</span>' +
               '<select data-lan-scope="1">' +
-                '<option value="loopback"' + (loopbackMode ? ' selected' : '') + '>仅本机（隐私默认，不向局域网广播）</option>' +
-                '<option value="lan"' + (loopbackMode ? '' : ' selected') + '>同网段可见（向所选网卡发送房间公告）</option>' +
+                '<option value="loopback"' + (loopbackMode ? ' selected' : '') + '>仅本机（默认）</option>' +
+                '<option value="lan"' + (loopbackMode ? '' : ' selected') + '>同网段可见</option>' +
               '</select>' +
             '</label>' +
           '</div>' +
@@ -583,13 +583,13 @@
               (state.lanShareToSubnet && !loopbackMode ? ' checked' : '') +
               shareDisabled +
             '>' +
-            '<span>允许同网段设备经本机转发连接（默认关闭；仅同网段可见模式可用，开启前会再次警告安全风险）</span>' +
+            '<span>允许同网段设备经本机转发（仅同网段可见模式可用）</span>' +
           '</label>' +
         '</div>' +
 
         '<div class="gm-lan-block">' +
-          '<div class="gm-card-head"><div class="gm-card-title"><h3>手动发布本机房间（一等退路）</h3></div></div>' +
-          '<div class="gm-hint">自动发现不可用或看不到房间时，填写 Minecraft 聊天栏显示的本机端口，手动发布后让成员刷新并复制直连地址。</div>' +
+          '<div class="gm-card-head"><div class="gm-card-title"><h3>手动发布本机房间</h3></div></div>' +
+          '<div class="gm-hint">填写本机游戏监听端口，发布后成员可通过直连地址接入。</div>' +
           '<div class="gm-form-grid">' +
             '<label class="gm-field"><span>游戏端口（1024–65535）</span>' +
               '<input type="number" min="1024" max="65535" data-lan-field="manualPort" value="' + esc(state.manualPort) + '" placeholder="例如：54321">' +
@@ -758,7 +758,7 @@
       var nextScope = target.value === 'lan' ? 'lan' : 'loopback';
       if (nextScope === 'lan') {
         confirmAction(
-          '切换到「同网段可见」后，同一 Wi-Fi/局域网的其他设备将能看到房间名与端口，并可能尝试加入。\n确定要为所选网卡开启同网段可见模式吗？',
+          '切换到「同网段可见」后，同一局域网的其他设备将能看到房间名与端口。\n确定切换吗？',
           true
         ).then(function (ok) {
           if (!ok) {
@@ -786,7 +786,7 @@
       }
       if (target.checked) {
         confirmAction(
-          '开启后，同一网段的其他设备（甚至没有安装 Cubby 的设备）可能经你的电脑转发连入本机游戏，存在额外安全风险。\n确定开启同网段转发吗？',
+          '开启后，同网段其他设备可能经本机转发连入游戏。\n确定开启同网段转发吗？',
           true
         ).then(function (ok) {
           if (!ok) {

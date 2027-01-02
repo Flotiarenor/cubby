@@ -26,8 +26,13 @@
     renderBanners(st);
     var inOnboarding = renderOnboarding(st);
     if (!inOnboarding && st.space) {
+      if (state.panel === 'governance' && typeof App.hasGovernanceAccess === 'function' && !App.hasGovernanceAccess()) {
+        state.panel = 'overview';
+        if (typeof App.applyPanelDom === 'function') { App.applyPanelDom('overview'); }
+      }
       renderOverviewPanel(st);
       renderDiagnosticsPanel(st);
+      if (typeof App.renderGovernancePanel === 'function') { App.renderGovernancePanel(st); }
       renderMemberDrawer(st);
       if (state.activeProfilePub) { renderProfilePopover(state.activeProfilePub); }
       if (window.GroupMeshFiles) {
@@ -77,7 +82,7 @@
         state.rolesFetchedSpaceId = state.activeSpaceId;
         loadSpaceRoles(state.activeSpaceId);
       }
-      if (state.panel === 'diagnostics' && state.activeSpaceId) {
+      if (state.panel === 'governance' && state.govSection === 'advanced' && state.activeSpaceId) {
         loadSpaceHistory(state.activeSpaceId);
       }
     }).catch(function (err) {

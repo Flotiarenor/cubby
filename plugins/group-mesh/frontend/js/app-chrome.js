@@ -75,7 +75,8 @@
     var pairPending = (st && Array.isArray(st.pair_requests))
       ? st.pair_requests.filter(function (r) { return r.state === 'pending'; }).length
       : 0;
-    var diagAttention = pairPending + (activeSpace && activeSpace.conflicted ? 1 : 0);
+    var govVisible = typeof App.hasGovernanceAccess === 'function' ? App.hasGovernanceAccess() : false;
+    var hasConflict = Boolean(activeSpace && activeSpace.conflicted);
 
     if (servicesCount > 0) {
       badges.overview = String(servicesCount);
@@ -83,9 +84,21 @@
     if (sharesCount + state.peersCount > 0) {
       badges.files = String(sharesCount + state.peersCount);
     }
-    if (diagAttention > 0) {
-      badges.diagnostics = String(diagAttention);
-      navPatch.diagnostics = { badge: String(diagAttention), badgeVariant: 'danger' };
+    navPatch.governance = { visible: govVisible };
+    if (govVisible) {
+      if (hasConflict) {
+        badges.governance = '!';
+        navPatch.governance.badge = '!';
+        navPatch.governance.badgeVariant = 'danger';
+      } else if (pendingCount > 0) {
+        badges.governance = String(pendingCount);
+        navPatch.governance.badge = String(pendingCount);
+        navPatch.governance.badgeVariant = 'danger';
+      }
+    }
+    if (pairPending > 0) {
+      badges.diagnostics = String(pairPending);
+      navPatch.diagnostics = { badge: String(pairPending), badgeVariant: 'danger' };
     }
 
     var chatMod = window.GroupMeshChat;
@@ -250,6 +263,7 @@
     var content = el('gm-content');
     if (content) {
       content.classList.toggle('gm-content--chat-active', panelName === 'chat');
+      content.classList.toggle('gm-content--governance-active', panelName === 'governance');
       content.setAttribute('data-active-panel', panelName);
     }
     var panels = document.querySelectorAll('#gm-panels > .gm-panel');
@@ -280,6 +294,10 @@
       }
       return 'overview';
     }
+    if (raw === 'governance') {
+      var allowGov = typeof App.hasGovernanceAccess === 'function' ? App.hasGovernanceAccess() : true;
+      return allowGov ? 'governance' : 'overview';
+    }
     if (raw === 'overview' || raw === 'files' || raw === 'diagnostics') { return raw; }
     return 'overview';
   }
@@ -300,8 +318,13 @@
     }
     state.panel = viewTarget;
     applyPanelDom(viewTarget);
-    if (viewTarget === 'diagnostics' && state.activeSpaceId) {
-      App.loadSpaceHistory(state.activeSpaceId);
+    if (viewTarget === 'governance' && state.status) {
+      if (typeof App.renderGovernancePanel === 'function') {
+        App.renderGovernancePanel(state.status);
+      }
+      if (state.govSection === 'advanced' && state.activeSpaceId && typeof App.loadSpaceHistory === 'function') {
+        App.loadSpaceHistory(state.activeSpaceId);
+      }
     }
   }
 
@@ -309,7 +332,7 @@
     var requested = typeof panelName === 'string' && panelName ? panelName : 'overview';
     if (requested === 'chat') { requested = 'chat:general'; }
     if (requested.indexOf('chat:') !== 0 && requested !== 'overview'
-        && requested !== 'files' && requested !== 'diagnostics') {
+        && requested !== 'files' && requested !== 'governance' && requested !== 'diagnostics') {
       requested = 'overview';
     }
     var target = resolveViewTarget(requested);

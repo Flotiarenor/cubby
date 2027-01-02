@@ -283,7 +283,15 @@ class GroupMeshV2FrontendE2ETest(unittest.TestCase):
         self.assertIn('已持续 1 小时 2 分', text_for(self.driver, 'profile-popover'))
         self.assertIn('随身本', text_for(self.driver, 'profile-popover'))
 
-        # Clicking + re-renders the popover but must not let the outside-click handler close it.
+        # 已删除旧的管理大弹窗与诊断页治理卡片
+        for removed_id in ('btn-open-roles-modal', 'roles-modal', 'member-roles-modal', 'announcement-modal', 'governance-card'):
+            self.assertEqual(self.driver.execute_script(
+                'return document.getElementById(arguments[0]) ? 1 : 0;',
+                removed_id,
+            ), 0, f'旧节点 #{removed_id} 应已移除')
+        self.assertIn('联机小队', text_for(self.driver, 'space-conn-summary-body'))
+
+        # 点击 + 打开内联勾选下拉，不触发外点关闭；可直接勾选添加与点击 × 撤回
         self.driver.execute_script(
             "document.getElementById('btn-toggle-profile-tags').click();"
         )
@@ -292,70 +300,88 @@ class GroupMeshV2FrontendE2ETest(unittest.TestCase):
             "return document.getElementById('profile-popover').hidden;"
         ))
         self.driver.execute_script(
-            "document.querySelector('[data-add-member-role=\"role_aaaaaaaa\"]').click();"
-        )
-        self.assertTrue(wait_until(
-            lambda: '已拥有全部可添加身份' in text_for(self.driver, 'profile-popover')
-        ))
-        self.assertFalse(self.driver.execute_script(
-            "return document.getElementById('profile-popover').hidden;"
-        ))
-        self.assertTrue(self.driver.execute_script(
-            "return window.__CALLS.some(c => c.method === 'add_member_role'"
-            " && c.args.role_id === 'role_aaaaaaaa');"
-        ))
-
-        # The old drawer button is gone; governance exposes both management entries.
-        self.assertEqual(self.driver.execute_script(
-            "return document.getElementById('btn-open-roles-modal') ? 1 : 0;"
-        ), 0)
-        self.assertIn('身份组权限管理', text_for(self.driver, 'governance-body'))
-        self.assertIn('角色标签管理', text_for(self.driver, 'governance-body'))
-
-        self.driver.execute_script(
-            "document.querySelector('[data-open-member-roles=\"1\"]').click();"
+            "document.querySelector('#profile-popover [data-member-role-check][data-role-id=\"role_aaaaaaaa\"]').click();"
         )
         self.assertTrue(wait_until(lambda: self.driver.execute_script(
-            "return document.getElementById('member-roles-modal').classList.contains('active');"
+            "return window.__CALLS.some(c => c.method === 'set_member_roles'"
+            " && c.args.account_pub === 'acct_owner' && c.args.role_ids.indexOf('role_aaaaaaaa') >= 0);"
         )))
-        self.assertIn('老白', text_for(self.driver, 'member-roles-list'))
+        self.assertTrue(wait_until(lambda: bool(self.driver.execute_script(
+            "return document.querySelector('#profile-popover [data-remove-member-role=\"role_aaaaaaaa\"]');"
+        ))))
         self.driver.execute_script(
-            "var el = document.getElementById('member-roles-search');"
+            "document.querySelector('#profile-popover [data-remove-member-role=\"role_aaaaaaaa\"]').click();"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "return window.__CALLS.some(c => c.method === 'set_member_roles'"
+            " && c.args.account_pub === 'acct_owner' && c.args.role_ids.length === 0);"
+        )))
+
+        # 底部链接（下拉保持展开状态）关闭浮卡并切换到独立「空间管理」页的「成员管理」且选中该成员
+        self.assertTrue(wait_until(lambda: bool(self.driver.execute_script(
+            "return document.querySelector('#profile-popover [data-open-gov-member=\"acct_owner\"]');"
+        ))))
+        self.driver.execute_script(
+            "document.querySelector('#profile-popover [data-open-gov-member=\"acct_owner\"]').click();"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "return document.getElementById('panel-governance').getAttribute('data-active') === 'true'"
+            " && document.getElementById('profile-popover').hidden;"
+        )))
+        self.assertIn('老白', text_for(self.driver, 'gov-member-list'))
+        self.driver.execute_script(
+            "var el = document.getElementById('gov-member-search');"
             "el.value = '老白'; el.dispatchEvent(new Event('input', {bubbles: true}));"
         )
         self.assertTrue(wait_until(
-            lambda: '阿泽' not in text_for(self.driver, 'member-roles-list')
+            lambda: '阿泽' not in text_for(self.driver, 'gov-member-list')
         ))
         self.driver.execute_script(
-            "document.querySelector('[data-member-role-acct=\"acct_bob\"]').click();"
+            "document.querySelector('[data-gov-member-select=\"acct_bob\"]').click();"
         )
-        self.assertTrue(wait_until(lambda: '展示标签' in text_for(self.driver, 'member-roles-detail')))
+        self.assertTrue(wait_until(lambda: '展示标签' in text_for(self.driver, 'gov-member-detail')))
         self.driver.execute_script(
-            "document.querySelector('#member-roles-detail [data-role-id=\"role_aaaaaaaa\"]').click();"
+            "document.querySelector('#gov-member-detail [data-role-id=\"role_aaaaaaaa\"]').click();"
         )
         self.assertTrue(wait_until(lambda: self.driver.execute_script(
             "return window.__CALLS.some(c => c.method === 'set_member_roles'"
             " && c.args.account_pub === 'acct_bob');"
         )))
 
+        # 切换到「身份组与权限」分区：验证系统基线与新建身份组
         self.driver.execute_script(
-            "document.querySelector('[data-close-modal=\"member-roles-modal\"]').click();"
+            "document.querySelector('[data-gov-section=\"roles\"]').click();"
         )
+        self.assertTrue(wait_until(lambda: '频道主' in text_for(self.driver, 'gov-pane-roles')))
         self.driver.execute_script(
-            "document.querySelector('[data-open-identity-groups=\"1\"]').click();"
+            "document.getElementById('btn-gov-new-role').click();"
         )
-        self.assertTrue(wait_until(lambda: self.driver.execute_script(
-            "return document.getElementById('roles-modal').classList.contains('active');"
-        )))
-        self.assertIn('权限身份', text_for(self.driver, 'roles-modal'))
+        self.assertTrue(wait_until(lambda: bool(self.driver.execute_script(
+            "return document.getElementById('gov-role-name');"
+        ))))
         self.driver.execute_script(
-            "var n = document.getElementById('role-edit-name'); n.value = '夜猫子二号';"
-            "document.getElementById('btn-role-save').click();"
+            "var n = document.getElementById('gov-role-name'); n.value = '夜猫子二号';"
+            "n.dispatchEvent(new Event('input', {bubbles: true}));"
+            "document.getElementById('btn-gov-role-save').click();"
         )
         self.assertTrue(wait_until(lambda: self.driver.execute_script(
             "return window.__CALLS.some(c => c.method === 'upsert_space_role'"
             " && c.args.name === '夜猫子二号' && c.args.kind === 'display');"
         )))
+
+        # 切换到「空间资料与策略」分区：验证内联公告编辑
+        self.driver.execute_script(
+            "document.querySelector('[data-gov-section=\"settings\"]').click();"
+        )
+        self.assertTrue(wait_until(lambda: '今晚八点联机测试' in self.driver.execute_script(
+            "return document.getElementById('gov-space-ann-input').value;"
+        )))
+
+        # 切换到「高级与变更记录」分区：验证变更历史与危险操作
+        self.driver.execute_script(
+            "document.querySelector('[data-gov-section=\"advanced\"]').click();"
+        )
+        self.assertTrue(wait_until(lambda: '解散空间' in text_for(self.driver, 'gov-pane-advanced')))
 
 
 if __name__ == '__main__':
