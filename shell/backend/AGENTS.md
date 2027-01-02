@@ -28,6 +28,7 @@
 | `tasks.py` | 后台任务 | `BackgroundTask` |
 | `settings_store.py` | 每插件一个 JSON 的设置存储 | `SettingsStore` |
 | `shell_prefs.py` `shell_info.py` | 壳的外观偏好与运行期信息 | `ShellPrefs` `ShellInfo` |
+| `network_locations.py` | 本地目录到网络位置来源（团体 / 用户 / 共享目录 / 下级目录）的壳级登记，供共享目录组件在保存设置或重启后恢复「网络位置」行 | `NetworkLocationStore` `normalize_locations` `normalize_local_path` |
 | `update_check.py` | 应用内检查更新：查 GitHub 最新发布、版本比较、安装形态判定、下载安装包并校验摘要；下载进度与取消走 `BackgroundTask`，落点 `<数据根>/updates/`，重定向逐跳校验 | `UpdateService` `api_methods` `get_updates_dir` `install_form` |
 | `auth.py` `principal.py` | 访问令牌与主体权限 | `get_or_create_token` `PrincipalStore` `require_admin` `PrincipalScope` |
 | `protected_paths.py` | 受保护路径的归一化与匹配 | `normalize` `matches` `is_protected` |

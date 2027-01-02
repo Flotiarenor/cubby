@@ -391,16 +391,20 @@ if (renderDetail) {
 // 外层表达式登记在前：精确移除时嵌套的内层表达式会一起被移走。
 checkInterpolationsRegistered('shell/frontend/public/shell/folder-picker.js', [
   "label ? `<span class=\"iv-dirbrowser-hint\">含 ${Utils.escapeHtml(label)}</span>` : ''",
-  "note ? `<span class=\"iv-root-note\">${Utils.escapeHtml(note)}</span>` : ''",
   // 导航失败态（markFailed）：错误文本来自后端 / 固定文案，进的是 list 的 innerHTML
   'Utils.escapeHtml(message)',
   'Utils.escapeHtml(entry.path)',
   'Utils.escapeHtml(entry.name)',
   "Utils.escapeHtml(options.placeholder || '输入目录绝对路径')",
   "isPrimary ? ' is-primary' : ''",
-  "isPrimary ? '' : ' iv-root-tag-extra'",
-  "isPrimary ? '主要' : '额外'",
-  'Utils.escapeHtml(path)',
+  // 目录行的标签 / 类名 / 标题 / 展示文本 / 备注都在模板外准备好并转义后再插入
+  // （tagClass / tagText 是固定常量，noteHtml 只由 Utils.escapeHtml 处理过的文本组成）
+  "source ? ' is-network' : ''",
+  'tagClass',
+  'tagText',
+  'noteHtml',
+  'Utils.escapeHtml(titleText)',
+  'Utils.escapeHtml(displayText)',
   'index',
   "Utils.escapeHtml(options.emptyText || '未添加任何目录')",
   // 网络位置：提供方菜单与提供方页面。三个字段都来自**插件声明**，因此逐个转义后

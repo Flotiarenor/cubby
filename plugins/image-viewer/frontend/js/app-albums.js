@@ -328,7 +328,7 @@ Object.assign(ImageViewer.prototype, {
         if (sets.collapsed.has(album.path)) state.push('已收纳');
         if (sets.promoted.has(album.path)) state.push('已提升');
         if (sets.visibleEmpty.has(album.path) && !album.readable) state.push('空相册');
-        const menuAction = (album.depth >= 1 && album.path !== '')
+        const menuAction = ((album.depth >= 1 || this._isNamespaceRoot(album)) && album.path !== '')
             ? this._albumMenuAction(album)
             : null;
         const card = ContentUI.card({
@@ -393,6 +393,18 @@ Object.assign(ImageViewer.prototype, {
                     : event);
             },
         };
+    },
+
+    /** 额外根 / 网络位置根的命名空间节点（`__目录名`，虚拟、无物理目录）。 */
+    _isNamespaceRoot(album) {
+        const path = String((album && album.path) || '');
+        return !!path && path.startsWith('__') && !path.includes('/');
+    },
+
+    /** 是否提供「展开 / 收纳子相册」：普通顶层目录与命名空间根都可以。 */
+    _canToggleChildren(album) {
+        if (!album || !album.has_children) return false;
+        return album.depth === 1 || this._isNamespaceRoot(album);
     },
 
     /** 封面加载失败：重试一次（mtime/URL 不变时绕过一天强缓存），仍失败则换占位图。 */
@@ -484,9 +496,13 @@ Object.assign(ImageViewer.prototype, {
         return albums.filter(a => {
             if (a.path === '' && a.direct_count === 0) return false; // 纯容器根目录不显示
             if (hiddenEmpty(a.path)) return false;
-            if (a.depth <= 1) return true;        // 顶层相册始终显示
             if (promoted.has(a.path)) return true; // 手动提升的相册浮到最外层
             const parts = a.path.split('/');
+            // 额外根 / 网络位置根的命名空间节点是顶层（深度 0）；其一级子目录虽然
+            // 根内深度是 1，但必须跟随命名空间节点的折叠状态，不能当成第一根的
+            // 顶层相册直接展开。第一根的顶层相册仍始终显示。
+            const underNamespace = parts.length > 1 && parts[0].startsWith('__');
+            if (a.depth <= 1 && !underNamespace) return true;
             for (let i = 1; i < parts.length; i++) {
                 const ancestor = byPath.get(parts.slice(0, i).join('/'));
                 if (ancestor && this._isCollapsed(ancestor)) return false;

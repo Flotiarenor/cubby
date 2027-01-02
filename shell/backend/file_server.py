@@ -38,6 +38,7 @@ from shell.backend.auth import (
 )
 from shell.backend.file_dialog import pick_path
 from shell.backend.media_catalog import classify_file, list_subdirectories
+from shell.backend.network_locations import NetworkLocationStore
 from shell.backend.paths import get_config_dir
 from shell.backend.plugin_manager import PluginManager
 from shell.backend.principal import (
@@ -590,6 +591,10 @@ _ADMIN_ONLY_API = frozenset({
     # 读路径是 serve_shell 注入为首屏状态，因此非管理员页面照常拿到生效值。
     'system_get_shell_prefs',
     'system_set_shell_prefs',
+    # 网络位置来源元数据：包含本地目录绝对路径与用户 / 共享目录名称，读路径是
+    # 壳级事实，写路径直接写壳自己的配置文件，因此与壳偏好同属管理员专属。
+    'system_get_network_locations',
+    'system_set_network_locations',
     # 窗口控制会直接操作宿主桌面窗口：关闭会结束宿主进程，最小化/最大化/原生拖动
     # 也会干扰正在使用这台机器的人。只读的 system_get_window_state /
     # system_get_window_fullscreen 不在此列，前端用它们判断浏览器模式与同步状态。
@@ -650,6 +655,7 @@ def create_app(config: dict, plugin_manager: PluginManager) -> Flask:
     # 写路径走 system_set_shell_prefs（见 shell/backend/shell_prefs.py）。
     # 桌面模式在 main.py 建**同一个配置目录**的实例，两边共用同一份落盘与同一把锁。
     shell_prefs = ShellPrefs(str(get_config_dir()))
+    network_locations = NetworkLocationStore(str(get_config_dir()))
 
     def _protected_paths() -> List[Path]:
         r"""当前必须拒绝返回的路径：壳自己的凭据 + 插件申报的受保护路径。
@@ -919,6 +925,8 @@ def create_app(config: dict, plugin_manager: PluginManager) -> Flask:
             # 读路径是 serve_shell 注入的 __CUBBY_SHELL_STATE__（零往返）。
             'system_get_shell_prefs': shell_prefs.read,
             'system_set_shell_prefs': shell_prefs.apply_patch,
+            'system_get_network_locations': network_locations.read,
+            'system_set_network_locations': network_locations.set_locations,
         })
         # 统一刷新基建（同步 / 校验）：方法表来自 plugin_manager 一处定义，
         # 桌面模式的 ShellAPI 更新同一张表（见 freshness_api_methods 的说明）

@@ -41,6 +41,7 @@ from shell.backend.file_server import create_app
 from shell.backend.json_cache import write_json
 from shell.backend.media_catalog import list_subdirectories
 from shell.backend.native_kernel import shutdown_kernel
+from shell.backend.network_locations import NetworkLocationStore
 from shell.backend.paths import (
     USER_DATA_DIR_ENV,
     get_config_dir,
@@ -897,6 +898,9 @@ def _run_app(config, manager, web_only: bool | None = None, fallback_reason: str
     # 壳偏好：与 file_server 里那个实例指向同一份 `<config>/shell.json`，
     # 共用 SettingsStore 的同一把锁（见 shell/backend/shell_prefs.py）。
     shell_prefs = ShellPrefs(str(get_config_dir()))
+    # 网络位置来源登记（本地目录 → 团体 / 用户 / 共享目录 / 下级目录），
+    # 与 file_server 同一份 `<config>/network_locations.json`。
+    network_locations = NetworkLocationStore(str(get_config_dir()))
 
     # PyWebView 的 js_api 载体：属性名即暴露给前端的方法名。
     # 这里刻意用 setattr 动态挂载（而不是逐个 `api.xxx = ...`）：方法集合包含
@@ -939,6 +943,9 @@ def _run_app(config, manager, web_only: bool | None = None, fallback_reason: str
         # 壳偏好（启动与窗口 / 外观 / 背景 / 玻璃）：与 file_server 同一份实现
         'system_get_shell_prefs': shell_prefs.read,
         'system_set_shell_prefs': shell_prefs.apply_patch,
+        # 网络位置来源元数据：与 file_server 同一份实现
+        'system_get_network_locations': network_locations.read,
+        'system_set_network_locations': network_locations.set_locations,
     }
     shell_methods.update(manager.freshness_api_methods())
     # 应用内检查更新：与 HTTP 通道同一张方法表（唯一来源 update_check.api_methods()）

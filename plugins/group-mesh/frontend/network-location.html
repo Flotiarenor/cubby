@@ -786,6 +786,25 @@
       return '团体组网 · ' + spaceName + ' · ' + deviceName + '/' + location;
     }
 
+    function pickedSource(result, snap) {
+      const spaceName = (snap && snap.spaceName)
+        || String(state.spaceId || '').trim();
+      const userName = (snap && (snap.memberName || snap.deviceName))
+        || String(state.deviceId || '').trim();
+      const shareId = String((result && result.share_id) || (snap && snap.shareId) || state.shareId || '').trim();
+      const remotePath = snap && typeof snap.remotePath === 'string' ? snap.remotePath : '';
+      const segments = [];
+      if (spaceName) segments.push({ label: '团体', value: spaceName });
+      if (userName) segments.push({ label: '用户', value: userName });
+      if (shareId) segments.push({ label: '共享目录', value: shareId });
+      if (remotePath) segments.push({ label: '下级目录', value: remotePath });
+      return {
+        provider: 'group-mesh',
+        providerLabel: '团体组网',
+        segments: segments,
+      };
+    }
+
     async function run() {
       // 以**输入框当前的值**为准，不依赖 `input` 事件一定触发过：自动化（send_keys）、
       // 输入法、以及"先粘贴再立刻点按钮"都可能让事件还没到，按钮却已经可点。
@@ -814,6 +833,7 @@
         destination: state.destination,
         spaceName: String(snapSpace.name || '').trim() || state.spaceId.slice(0, 8),
         deviceName: String(snapPeer.name || snapPeer.member_name || '').trim() || state.deviceId.slice(0, 8),
+        memberName: String(snapPeer.member_name || '').trim(),
       };
       state.busy = true;
       updateRunButton();
@@ -840,7 +860,12 @@
         toastSuccess('已取回 ' + fetched + ' 个文件');
         setNote(parts.join('，') + '。目录：' + root);
         // 回填给组件：它会把该目录加进列表（去重 + 规范化），宿主插件保存时写入设置
-        reply({ action: 'picked', path: root, label: pickedLabel(result, snapshot) });
+        reply({
+          action: 'picked',
+          path: root,
+          label: pickedLabel(result, snapshot),
+          source: pickedSource(result, snapshot),
+        });
       } catch (err) {
         setNote('取回失败：' + errorText(err), true);
       } finally {

@@ -1503,7 +1503,7 @@ def browse_dir(self, path: str = ''):
 | 提供方声明 | `get_extensions()` 返回 `{'placement': 'network-location', 'label', 'icon', 'embedUrl'}`；**不写 `host`**（组件出现在任意插件的设置里，提供方应对所有宿主可用） |
 | 宿主发现 | `system_get_plugin_extensions(null, 'network-location')`；无提供方时按钮提示"需要安装提供该能力的插件" |
 | 提供方界面 | 组件把 `embedUrl` 嵌进弹窗 iframe；子页面同样被注入 BootStrap（`Bridge` / `Utils` / `Toast` / `FolderPicker`） |
-| 回填 | 提供方向父窗口 `postMessage({type:'cubby:network-location', action:'picked', path, label})`；组件**校验 `event.source` 必须是它嵌的那个 iframe**（否则任何同源页面都能往用户的文件夹列表里塞路径），并校验 `path` 非空。取消用 `action:'cancelled'` |
+| 回填 | 提供方向父窗口 `postMessage({type:'cubby:network-location', action:'picked', path, label, source})`；组件**校验 `event.source` 必须是它嵌的那个 iframe**（否则任何同源页面都能往用户的文件夹列表里塞路径），并校验 `path` 非空。取消用 `action:'cancelled'`。`source` 是可选的来源描述 `{provider, providerLabel, segments:[{label, value}]}`，组件把它登记到壳的 `system_set_network_locations`，保存设置或重启后目录行仍显示为「网络位置」：界面只按顺序展示各段 `value`（用 ` / ` 连接，再接本地目录），超长时省略、悬停 `title` 看完整位置；`label` 只存储不显示 |
 | 宿主代开目录选择器 | 提供方 iframe 高度有限，自己弹目录选择器会被裁掉：需要浏览本地目录时向父窗口发 `{type:'cubby:network-location', action:'browse', path}`，宿主校验来源后用 `FolderPicker.openDirBrowser` 在宿主文档打开，并把选中的目录以 `{action:'browsed', path}` 发回该 iframe |
 | 产物 | 回填的 `path` 必须是**本地绝对目录**：所有消费方的后端只认本地路径，`getPaths()` 语义因此完全不变 |
 
