@@ -274,6 +274,14 @@
     return name.indexOf('__sticker__') === 0 && Core.isImagePreviewMime(mime);
   };
 
+  Core.stickerPackIdFromName = function stickerPackIdFromName(rawName) {
+    var name = String(rawName || '');
+    if (name.indexOf('__sticker__') !== 0) { return ''; }
+    var rest = name.slice('__sticker__'.length);
+    var match = /^([A-Za-z0-9_-]{1,40})__[0-9a-fA-F]{8}(?:\.[A-Za-z0-9]+)?$/.exec(rest);
+    return match ? match[1] : '';
+  };
+
   Core.sanitizePreviewUrl = function sanitizePreviewUrl(raw) {
     if (typeof raw !== 'string') { return ''; }
     var value = raw.trim();

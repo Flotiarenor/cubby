@@ -313,6 +313,12 @@
           );
           return;
         }
+        var stickerImg = target.closest('.gm-media-sticker');
+        if (stickerImg) {
+          ev.stopPropagation();
+          Core.openStickerPackPreviewFromChat(stickerImg);
+          return;
+        }
         var emojiMenuBtn = target.closest('[data-chat-emoji-menu]');
         if (emojiMenuBtn) {
           ev.stopPropagation();
@@ -602,5 +608,18 @@
         });
       });
     }
+
+    document.addEventListener('click', function (ev) {
+      var target = ev.target;
+      if (!target || typeof target.closest !== 'function') { return; }
+      var addBtn = target.closest('#sticker-peer-modal [data-ep-pack-add]');
+      if (addBtn) {
+        ev.preventDefault();
+        Core.addPeerStickerPack(
+          addBtn.getAttribute('data-peer-device') || '',
+          addBtn.getAttribute('data-peer-pack-id') || ''
+        );
+      }
+    });
   };
 })();

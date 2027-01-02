@@ -486,9 +486,16 @@
         : '';
       if (isSticker) {
         if (inlineUrl) {
+          var stickerPackId = Core.stickerPackIdFromName(name);
+          var stickerAuthor = String(message && message.author_device || '');
+          var stickerMsgId = String(message && message.msg_id || '');
           return (
             '<div class="gm-media-tier1 gm-media-sticker-wrap" data-attachment-sha="' + Core.escapeHtml(sha) + '" data-tier="1" data-sticker="1">' +
-              '<img class="gm-media-sticker" src="' + Core.escapeHtml(inlineUrl) + '" alt="表情贴纸" loading="lazy">' +
+              '<img class="gm-media-sticker" src="' + Core.escapeHtml(inlineUrl) + '" alt="表情贴纸" loading="lazy"' +
+                ' data-sticker-sha="' + Core.escapeHtml(sha) + '"' +
+                ' data-sticker-pack="' + Core.escapeHtml(stickerPackId) + '"' +
+                ' data-sticker-author="' + Core.escapeHtml(stickerAuthor) + '"' +
+                ' data-sticker-msg="' + Core.escapeHtml(stickerMsgId) + '">' +
               collectBtn +
             '</div>'
           );

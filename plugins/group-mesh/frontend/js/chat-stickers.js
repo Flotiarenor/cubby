@@ -257,7 +257,8 @@
       space_id: state.spaceId,
       channel_id: state.activeChannelId,
       sha256: targetSha,
-      client_nonce: Core.randomHex32()
+      client_nonce: Core.randomHex32(),
+      pack_id: String(R.stickerSelectedPackId || '')
     };
     if (state.replyTo) { args.reply_to = state.replyTo; }
     Core.hideEmojiPopover();
@@ -349,6 +350,229 @@
       }).catch(function (err) {
         Core.showError('删除表情包组失败：' + String(err && err.message ? err.message : err));
       });
+    });
+  };
+
+  var stickerPreviewState = {
+    selected: null,
+    busy: false,
+    seq: 0
+  };
+  Core._stickerPreviewState = stickerPreviewState;
+
+  function openStickerPreviewModal() {
+    var modal = Core.el('sticker-peer-modal');
+    if (!modal) { return; }
+    if (window.GroupMeshApp && typeof window.GroupMeshApp.openModal === 'function') {
+      window.GroupMeshApp.openModal('sticker-peer-modal');
+    } else {
+      modal.classList.add('active');
+    }
+    var box = modal.querySelector('.gm-sticker-peer-modal-box');
+    if (box) {
+      if (!box.hasAttribute('tabindex')) { box.setAttribute('tabindex', '-1'); }
+      setTimeout(function () {
+        if (!box.isConnected) { return; }
+        try { box.focus({ preventScroll: true }); } catch (_e) {
+          try { box.focus(); } catch (_e2) { /* 忽略不支持 focus 的环境 */ }
+        }
+      }, 0);
+    }
+  }
+
+  function peerStickerSafeMime(mime) {
+    return /^image\/(png|jpeg|webp|gif)$/i.test(String(mime || '').trim());
+  }
+
+  Core.openStickerPackPreviewFromChat = function openStickerPackPreviewFromChat(img) {
+    if (!state.spaceId || !R.deps) {
+      Core.showError('请先进入空间并打开一个文字频道');
+      return;
+    }
+    if (!img || typeof img.getAttribute !== 'function') { return; }
+    var author = String(img.getAttribute('data-sticker-author') || '');
+    var packId = String(img.getAttribute('data-sticker-pack') || '');
+    var sha = String(img.getAttribute('data-sticker-sha') || '');
+    if (!author) {
+      Core.showError('无法识别该表情的发送设备');
+      return;
+    }
+    stickerPreviewState.seq += 1;
+    var seq = stickerPreviewState.seq;
+    stickerPreviewState.selected = null;
+    stickerPreviewState.busy = false;
+    var title = Core.el('sticker-peer-title');
+    var sub = Core.el('sticker-peer-sub');
+    var body = Core.el('sticker-peer-body');
+    if (title) { title.textContent = '表情包'; }
+    if (sub) { sub.textContent = '正在读取整套表情…'; }
+    if (body) {
+      body.innerHTML = '<div class="gm-sticker-peer-state">' +
+        Core.iconSvg('loader', 'gm-spin') + '<span>正在读取整套表情…</span></div>';
+    }
+    openStickerPreviewModal();
+    Core.call('get_peer_sticker_pack', {
+      space_id: state.spaceId,
+      peer_device_key: author,
+      pack_id: packId,
+      sha256: sha
+    }).then(function (res) {
+      if (seq !== stickerPreviewState.seq) { return; }
+      if (!res || res.success === false || !res.pack) {
+        if (body) {
+          body.innerHTML = '<div class="gm-sticker-peer-state">' +
+            '<div class="gm-sticker-peer-state-icon">' + Core.iconSvg('images') + '</div>' +
+            '<div>' + Core.escapeHtml(Core.errorText(res, '这张表情没有可复制的整套表情包')) + '</div>' +
+            '<div class="gm-sticker-peer-state-hint">单张收藏表情或旧消息里的表情可能不在可分享的表情包中</div>' +
+          '</div>';
+        }
+        return;
+      }
+      var pack = res.pack;
+      stickerPreviewState.selected = {
+        deviceKey: author,
+        pack: pack,
+        packId: String(pack.pack_id || ''),
+        alreadyExists: Boolean(res.already_exists)
+      };
+      stickerPreviewState.busy = false;
+      Core.renderPeerStickerDetail();
+    }).catch(function (err) {
+      if (seq !== stickerPreviewState.seq) { return; }
+      if (body) {
+        body.innerHTML = '<div class="gm-sticker-peer-state is-error">' +
+          Core.escapeHtml(String(err && err.message ? err.message : err)) + '</div>';
+      }
+    });
+  };
+
+  function queuePeerStickerImage(img, deviceKey, sha, seq, done) {
+    Core.call('get_peer_sticker_blob', {
+      space_id: state.spaceId,
+      peer_device_key: deviceKey,
+      sha256: sha
+    }).then(function (res) {
+      if (done) { done(); }
+      if (seq !== stickerPreviewState.seq || !img.isConnected) { return; }
+      if (!res || res.success === false || !peerStickerSafeMime(res.mime)) {
+        img.classList.add('is-failed');
+        return;
+      }
+      var b64 = String(res.data_b64 || '');
+      if (!/^[A-Za-z0-9+/=]+$/.test(b64)) {
+        img.classList.add('is-failed');
+        return;
+      }
+      img.src = 'data:' + String(res.mime).toLowerCase() + ';base64,' + b64;
+      img.classList.add('is-loaded');
+    }).catch(function () {
+      if (done) { done(); }
+      img.classList.add('is-failed');
+    });
+  }
+
+  Core.renderPeerStickerDetail = function renderPeerStickerDetail() {
+    var selected = stickerPreviewState.selected;
+    var body = Core.el('sticker-peer-body');
+    var title = Core.el('sticker-peer-title');
+    var sub = Core.el('sticker-peer-sub');
+    if (!selected || !body) { return; }
+    var pack = selected.pack || {};
+    var items = Array.isArray(pack.items) ? pack.items : [];
+    var count = Number(pack.count || items.length || 0);
+    if (title) { title.textContent = String(pack.name || '表情包'); }
+    if (sub) {
+      sub.textContent = '整套表情 · ' + String(count) + ' 张' +
+        (selected.alreadyExists ? ' · 已在本地表情库' : '');
+    }
+    var cells = items.map(function (item, idx) {
+      var sha = String(item.sha256 || '');
+      var name = String(item.name || '表情');
+      return '<div class="gm-sticker-peer-cell">' +
+        '<img data-peer-sticker-img="1" data-peer-sha="' + Core.escapeHtml(sha) + '"' +
+          ' alt="' + Core.escapeHtml(name) + '" loading="lazy">' +
+      '</div>';
+    }).join('');
+    body.innerHTML =
+      '<div class="gm-sticker-peer-detail">' +
+        '<div class="gm-sticker-peer-grid obx-scroll">' + cells + '</div>' +
+        '<button type="button" class="btn btn-primary gm-sticker-peer-add' +
+          (selected.alreadyExists ? ' is-added' : '') + '"' +
+          ' data-ep-pack-add="1"' +
+          ' data-peer-device="' + Core.escapeHtml(selected.deviceKey) + '"' +
+          ' data-peer-pack-id="' + Core.escapeHtml(selected.packId) + '"' +
+          (stickerPreviewState.busy || selected.alreadyExists ? ' disabled' : '') + '>' +
+          Core.escapeHtml(
+            stickerPreviewState.busy
+              ? '正在添加…'
+              : (selected.alreadyExists ? '已添加 · 在本地表情库中' : ('添加表情包 ' + String(count)))
+          ) +
+        '</button>' +
+      '</div>';
+    var imgs = body.querySelectorAll('img[data-peer-sticker-img="1"]');
+    var seq = stickerPreviewState.seq;
+    var index = 0;
+    var active = 0;
+    var next = function () {
+      while (active < 6 && index < imgs.length) {
+        (function (img) {
+          active += 1;
+          queuePeerStickerImage(
+            img,
+            selected.deviceKey,
+            img.getAttribute('data-peer-sha') || '',
+            seq,
+            function () {
+            active -= 1;
+            if (seq === stickerPreviewState.seq) { next(); }
+            }
+          );
+        })(imgs[index]);
+        index += 1;
+      }
+    };
+    next();
+  };
+
+  Core.addPeerStickerPack = function addPeerStickerPack(deviceKey, packId) {
+    var selected = stickerPreviewState.selected;
+    if (!selected || stickerPreviewState.busy || !state.spaceId) { return; }
+    stickerPreviewState.busy = true;
+    Core.renderPeerStickerDetail();
+    Core.call('add_peer_sticker_pack', {
+      space_id: state.spaceId,
+      peer_device_key: String(deviceKey || selected.deviceKey || ''),
+      pack_id: String(packId || selected.packId || '')
+    }).then(function (res) {
+      stickerPreviewState.busy = false;
+      if (!res || res.success === false) {
+        Core.showError(Core.errorText(res, '添加成员表情包失败'));
+        Core.renderPeerStickerDetail();
+        return;
+      }
+      var pack = res.pack || {};
+      var count = Number(pack.count || 0);
+      if (res.already_exists) {
+        if (stickerPreviewState.selected) {
+          stickerPreviewState.selected.alreadyExists = true;
+        }
+        Core.renderPeerStickerDetail();
+        return;
+      }
+      Core.toast('已添加表情包（' + count + ' 张）');
+      var modal = Core.el('sticker-peer-modal');
+      if (modal) {
+        if (window.GroupMeshApp && typeof window.GroupMeshApp.closeModal === 'function') {
+          window.GroupMeshApp.closeModal('sticker-peer-modal');
+        } else {
+          modal.classList.remove('active');
+        }
+      }
+      Core.loadStickerPacks({ force: true, selectPackId: String(pack.pack_id || '') });
+    }).catch(function (err) {
+      stickerPreviewState.busy = false;
+      Core.showError('添加成员表情包失败：' + String(err && err.message ? err.message : err));
+      Core.renderPeerStickerDetail();
     });
   };
 

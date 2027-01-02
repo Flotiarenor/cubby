@@ -168,9 +168,13 @@ class ChatApi:
             if self.store._find_message_record(records, msg_id=msg_id) is None:
                 raise MeshError('not_found', '消息不存在')
             reactions = self._profiles.toggle_reaction(sid, cid, msg_id, account, emoji)
-            notifier = getattr(self._coord, 'notifier', None)
-            if notifier is not None and hasattr(notifier, 'bump'):
-                notifier.bump()
+            wake = getattr(self._coord, '_wake_sync_and_bump', None)
+            if callable(wake):
+                wake(reconcile_tun=False)
+            else:
+                notifier = getattr(self._coord, 'notifier', None)
+                if notifier is not None and hasattr(notifier, 'bump'):
+                    notifier.bump()
             return {
                 'success': True,
                 'space_id': sid,

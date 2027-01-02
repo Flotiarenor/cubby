@@ -2381,6 +2381,42 @@ class ChatStore:
             return self._inbound_push(space_id, peer_device_key, body), b''
         if op == 'chat.sync':
             return self._inbound_sync(space_id, peer_device_key, body), b''
+        if op == 'reaction.exchange':
+            self._check_peer_member(space_id, peer_device_key)
+            if not self._allow_rate(
+                self._sync_times,
+                peer_device_key,
+                SYNC_RATE_LIMIT_PER_MINUTE,
+                60.0,
+            ):
+                raise MeshError('rate_limited', '表情回应同步过于频繁')
+            channel_id = validate_channel_id(body.get('channel_id'))
+            snap = self._space_snapshot(space_id)
+            channels = self._channels_map(snap)
+            if channel_id not in channels:
+                raise MeshError('not_found', f'频道不存在: {channel_id}')
+            eff = snap.get('effective_roster')
+            devs = _all_devices_map(eff) if isinstance(eff, dict) else {}
+            peer_info = devs.get(peer_device_key)
+            if not peer_info:
+                raise MeshError('forbidden', '对端设备不在空间当前有效名单内')
+            peer_account = str(peer_info[0] or '')
+            if not peer_account:
+                raise MeshError('forbidden', '无法确定对端账号')
+            changed = self._profile_roles.replace_account_reactions(
+                space_id, channel_id, peer_account, body.get('mine')
+            )
+            if changed:
+                self._bump()
+            local_account = str(self._identity().get('account_pub') or '')
+            mine = (
+                self._profile_roles.get_account_reactions(
+                    space_id, channel_id, local_account
+                )
+                if local_account
+                else {}
+            )
+            return {'success': True, 'mine': mine}, b''
         if op == 'chat.fetch_blob':
             return self._inbound_fetch_blob(space_id, peer_device_key, body)
         raise MeshError('unsupported', f'未知的聊天协议操作: {op}')
@@ -2561,7 +2597,60 @@ class ChatStore:
             vectors = next_vectors
             if not vectors and not has_more:
                 break
+        self._exchange_account_reactions(
+            space_id, channel_id, peer_device_key, endpoint
+        )
         return total_ingested
+
+    def _exchange_account_reactions(
+        self,
+        space_id: str,
+        channel_id: str,
+        peer_device_key: str,
+        endpoint: Tuple[str, int],
+    ) -> None:
+        call: Any = getattr(self.agent, 'call', None)
+        if not callable(call):
+            return
+        ident = self._identity()
+        local_account = str(ident.get('account_pub') or '')
+        if not local_account:
+            return
+        snap = self._space_snapshot(space_id)
+        eff = snap.get('effective_roster')
+        devs = _all_devices_map(eff) if isinstance(eff, dict) else {}
+        peer_info = devs.get(peer_device_key)
+        peer_account = str(peer_info[0] or '') if peer_info else ''
+        if not peer_account:
+            return
+        try:
+            mine = self._profile_roles.get_account_reactions(
+                space_id, channel_id, local_account
+            )
+            outer, _ = cast(
+                Tuple[Any, Any],
+                call(
+                    'net.rpc_call',
+                    {
+                        'peer_device_key': peer_device_key,
+                        'endpoint': [endpoint[0], int(endpoint[1])],
+                        'space_id': space_id,
+                        'op': 'reaction.exchange',
+                        'params': {'channel_id': channel_id, 'mine': mine},
+                    },
+                    b'',
+                ),
+            )
+            resp = outer.get('response') if isinstance(outer, dict) else None
+            if not isinstance(resp, dict) or resp.get('success') is False:
+                return
+            incoming = resp.get('mine')
+            if isinstance(incoming, dict) and self._profile_roles.replace_account_reactions(
+                space_id, channel_id, peer_account, incoming
+            ):
+                self._bump()
+        except Exception as exc:
+            log.debug('[group-mesh] reaction sync with %s skipped: %s', peer_device_key[:12], exc)
 
     # ── listing, unread state, pagination ─────────────────────────────────
 

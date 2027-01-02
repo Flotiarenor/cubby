@@ -104,6 +104,9 @@ class MeshCoordinator:
         self._chat_rpc_handler: Optional[
             Callable[[str, str, str, Dict[str, Any], bytes], Tuple[Dict[str, Any], bytes]]
         ] = None
+        self._sticker_rpc_handler: Optional[
+            Callable[[str, str, str, Dict[str, Any], bytes], Tuple[Dict[str, Any], bytes]]
+        ] = None
 
     def setting(self, key: str, default: Any = None) -> Any:
         if callable(self._setting_getter):
@@ -207,6 +210,14 @@ class MeshCoordinator:
         ],
     ) -> None:
         self._chat_rpc_handler = handler
+
+    def set_sticker_rpc_handler(
+        self,
+        handler: Optional[
+            Callable[[str, str, str, Dict[str, Any], bytes], Tuple[Dict[str, Any], bytes]]
+        ],
+    ) -> None:
+        self._sticker_rpc_handler = handler
 
     def set_chat_handler(
         self,
@@ -460,18 +471,50 @@ class MeshCoordinator:
                 space_id,
                 incoming_regs if isinstance(incoming_regs, list) else [],
             )
-            if adopted > 0:
+            profile_changed = False
+            incoming_profile = params.get('profile')
+            if isinstance(incoming_profile, dict):
+                from .profile_roles import get_profile_role_store
+
+                dev_map = _all_devices_map(eff)
+                roster_peer = dev_map.get(peer_dkey)
+                roster_account = str(roster_peer[0] or '') if roster_peer else ''
+                if roster_account and (not peer_acct or peer_acct == roster_account):
+                    try:
+                        profile_changed = get_profile_role_store(self).merge_remote_profile(
+                            roster_account, incoming_profile
+                        )
+                    except MeshError as exc:
+                        log.debug('[group-mesh] ignored invalid peer profile: %s', exc.message)
+                elif roster_account and peer_acct and peer_acct != roster_account:
+                    raise MeshError('forbidden_writer_device', '资料账号与设备证书不一致')
+            if adopted > 0 or profile_changed:
                 self.reconcile_tun(ignore_unavailable=True)
                 self.notifier.bump()
+            from .profile_roles import get_profile_role_store
+
+            local_account = str(ident.get('account_pub') or '')
+            profile = (
+                get_profile_role_store(self).export_self_profile(local_account)
+                if local_account
+                else None
+            )
             return {
                 'success': True,
                 'registrations': list(self.store.load_registrations(space_id).values()),
+                'profile': profile,
             }, b''
 
         if op.startswith('file.'):
             return self.files.handle_inbound_file_op(op, space_id, peer_dkey, params, payload)
 
-        if op in ('chat.push', 'chat.sync', 'chat.fetch_blob'):
+        if op.startswith('sticker.'):
+            handler = self._sticker_rpc_handler
+            if handler is None:
+                raise MeshError('unsupported', f'表情包 P2P 操作尚未启用: {op}')
+            return handler(op, space_id, peer_dkey, params, payload)
+
+        if op in ('chat.push', 'chat.sync', 'chat.fetch_blob', 'reaction.exchange'):
             handler = self._chat_rpc_handler
             if handler is None:
                 raise MeshError('unsupported', f'聊天 P2P 操作尚未启用: {op}')
@@ -1928,6 +1971,7 @@ class MeshCoordinator:
     ) -> None:
         bundle = self.store.export_space_bundle(space_id)
         regs = list(self.store.load_registrations(space_id).values())
+        profile = self._profile_sync_payload()
         for ep in endpoints:
             if not (isinstance(ep, list) and len(ep) == 2):
                 continue
@@ -1949,12 +1993,26 @@ class MeshCoordinator:
                         'endpoint': [str(ep[0]), int(ep[1])],
                         'space_id': space_id,
                         'op': 'reg.exchange',
-                        'params': {'registrations': regs},
+                        'params': {'registrations': regs, 'profile': profile},
                     },
                 )
                 break
             except Exception:
                 continue
+
+    def _profile_sync_payload(self) -> Optional[Dict[str, Any]]:
+        try:
+            acct = self.get_account()
+            if not acct.get('initialized'):
+                return None
+            from .profile_roles import get_profile_role_store
+
+            account_pub = str(acct.get('account_pub') or '')
+            if not account_pub:
+                return None
+            return get_profile_role_store(self).export_self_profile(account_pub)
+        except Exception:
+            return None
 
     def sync_once(self) -> None:
         if not self.agent.available:
@@ -2048,6 +2106,7 @@ class MeshCoordinator:
                         )
 
                     if not (snap.get('policy') or {}).get('disbanded'):
+                        profile = self._profile_sync_payload()
                         reg_outer, _ = self.agent.call(
                             'net.rpc_call',
                             {
@@ -2055,13 +2114,30 @@ class MeshCoordinator:
                                 'endpoint': [ep[0], ep[1]],
                                 'space_id': sid,
                                 'op': 'reg.exchange',
-                                'params': {'registrations': list(local_regs.values())},
+                                'params': {
+                                    'registrations': list(local_regs.values()),
+                                    'profile': profile,
+                                },
                             },
                         )
                         rresp = reg_outer.get('response') or {}
                         r_regs = rresp.get('registrations')
                         if isinstance(r_regs, list) and self.store.merge_registrations(sid, r_regs) > 0:
                             changed_any = True
+                        remote_profile = rresp.get('profile')
+                        if isinstance(remote_profile, dict):
+                            peer_info = _all_devices_map(eff).get(pdkey)
+                            peer_account = str(peer_info[0] or '') if peer_info else ''
+                            if peer_account:
+                                try:
+                                    from .profile_roles import get_profile_role_store
+
+                                    if get_profile_role_store(self).merge_remote_profile(
+                                        peer_account, remote_profile
+                                    ):
+                                        changed_any = True
+                                except MeshError as exc:
+                                    log.debug('[group-mesh] ignored invalid peer profile: %s', exc.message)
                 except Exception:
                     continue
 

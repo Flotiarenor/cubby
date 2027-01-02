@@ -37,6 +37,7 @@ from shell.groupmesh.chat_store import ChatStore
 from shell.groupmesh.coordinator import MeshCoordinator
 from shell.groupmesh.profile_roles import ProfileRoleStore
 from shell.groupmesh.space_dag import SpaceStore, device_id_of
+from shell.groupmesh.stickers import StickerStore
 
 
 def _b64(tag: str) -> str:
@@ -2864,6 +2865,60 @@ class ProfileRolesReactionsTests(unittest.TestCase):
         status = space_api.get_status({'space_id': sid})
         self.assertTrue(status['success'], status)
 
+    def test_profile_and_media_export_merge_between_stores(self) -> None:
+        env = self._env('profilesync')
+        api = env['space_api']
+        store: SpaceStore = env['store']
+        acct = env['agent'].account_pub
+        png = b'\x89PNG\r\n\x1a\n' + b'p' * 48
+        banner = b'\x89PNG\r\n\x1a\n' + b'b' * 96
+        updated = api.update_profile({
+            'display_name': '同步昵称',
+            'bio': '同步简介',
+            'avatar_b64': base64.b64encode(png).decode('ascii'),
+            'avatar_mime': 'image/png',
+            'banner_b64': base64.b64encode(banner).decode('ascii'),
+            'banner_mime': 'image/png',
+        })
+        self.assertTrue(updated['success'], updated)
+        source = ProfileRoleStore(store)
+        record = source.export_self_profile(acct)
+        self.assertIsInstance(record, dict)
+        assert isinstance(record, dict)
+        target = ProfileRoleStore(self._tmp / 'profile-target')
+        self.assertTrue(target.merge_remote_profile(acct, record))
+        merged = target.get_all_profiles()[acct]
+        self.assertEqual(merged['display_name'], '同步昵称')
+        self.assertEqual(merged['bio'], '同步简介')
+        avatar = target.get_avatar(merged['avatar_sha256'])
+        self.assertEqual(base64.b64decode(avatar['data_b64']), png)
+        remote_banner = target.get_banner(merged['banner_sha256'])
+        self.assertEqual(base64.b64decode(remote_banner['data_b64']), banner)
+        stale = dict(record)
+        stale['updated_at'] = 0
+        stale['bio'] = '旧资料'
+        self.assertFalse(target.merge_remote_profile(acct, stale))
+        self.assertEqual(target.get_all_profiles()[acct]['bio'], '同步简介')
+
+    def test_account_reactions_replace_for_sync(self) -> None:
+        env = self._env('reactionsync')
+        store: SpaceStore = env['store']
+        acct = env['agent'].account_pub
+        sid = env['sid']
+        msg_id = 'a' * 64
+        source = ProfileRoleStore(store)
+        source.toggle_reaction(sid, 'general', msg_id, acct, '👍')
+        source.toggle_reaction(sid, 'general', msg_id, acct, '🔥')
+        mine = source.get_account_reactions(sid, 'general', acct)
+        self.assertEqual(mine, {msg_id: ['👍', '🔥']})
+        target = ProfileRoleStore(self._tmp / 'reaction-target')
+        self.assertTrue(target.replace_account_reactions(sid, 'general', acct, mine))
+        self.assertEqual(target.get_account_reactions(sid, 'general', acct), mine)
+        self.assertTrue(target.replace_account_reactions(sid, 'general', acct, {}))
+        self.assertEqual(target.get_account_reactions(sid, 'general', acct), {})
+        with self.assertRaises(MeshError):
+            target.replace_account_reactions(sid, 'general', acct, {'bad': ['👍']})
+
 
 class StickerPackTests(unittest.TestCase):
     """表情包导入、聊天收藏、发送、移除与默认收藏包保护。"""
@@ -3090,7 +3145,8 @@ class StickerPackTests(unittest.TestCase):
         self.assertEqual(message['body'], '')
         self.assertEqual(len(message['attachments']), 1)
         attachment = message['attachments'][0]
-        self.assertEqual(attachment['name'], f'__sticker__{sha[:8]}.gif')
+        pack_id = imported['pack']['pack_id']
+        self.assertEqual(attachment['name'], f'__sticker__{pack_id}__{sha[:8]}.gif')
         self.assertEqual(attachment['mime'], 'image/gif')
         self.assertEqual(attachment['kind'], 'image')
         self.assertEqual(attachment['sha256'], sha)
@@ -3180,6 +3236,39 @@ class StickerPackTests(unittest.TestCase):
         self.assertTrue(still_there['success'], still_there)
         deleted_again = api.delete_sticker_pack({'pack_id': pack_id})
         self.assertTrue(deleted_again['success'], deleted_again)
+
+    def test_remote_pack_view_roundtrip_and_import(self) -> None:
+        env = self._env('sticker_remote', '100.112.15.0/24')
+        api = env['stickers_api']
+        source = env['stickers_store']
+        folder = self._tmp / 'remote-src'
+        folder.mkdir()
+        png = b'\x89PNG\r\n\x1a\n' + b'remote-png'
+        gif = b'GIF89a' + b'remote-gif'
+        (folder / '1.png').write_bytes(png)
+        (folder / '2.gif').write_bytes(gif)
+        res = api.import_sticker_folder({
+            'folder_path': str(folder),
+            'name': '整套复制',
+        })
+        self.assertTrue(res['success'], res)
+        views = source._remote_pack_views()
+        pack = next(item for item in views if item['name'] == '整套复制')
+        self.assertEqual(pack['count'], 2)
+        target = StickerStore(root=self._tmp / 'remote-target')
+        imported_items = []
+        for item in pack['items']:
+            raw = (source.blobs_dir / item['sha256']).read_bytes()
+            imported_items.append(target.import_remote_blob(
+                item['sha256'], item['mime'], raw, item['name']
+            ))
+        imported = target.create_imported_pack(str(pack['name']), imported_items)
+        self.assertTrue(imported['success'], imported)
+        self.assertFalse(imported['already_exists'])
+        self.assertEqual(imported['pack']['count'], 2)
+        again = target.create_imported_pack(str(pack['name']), imported_items)
+        self.assertTrue(again['success'], again)
+        self.assertTrue(again['already_exists'])
 
 
 class TunServiceFlowTests(unittest.TestCase):

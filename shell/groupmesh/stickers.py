@@ -555,6 +555,263 @@ class StickerStore:
         except Exception as exc:
             return {'success': False, 'code': 'internal', 'error': str(exc)}
 
+    def _remote_pack_views(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            packs = self._load_packs_locked()
+        out: List[Dict[str, Any]] = []
+        for pack in packs:
+            if bool(pack.get('is_default')):
+                continue
+            view = self._pack_view(pack)
+            if not view['items']:
+                continue
+            out.append({
+                'pack_id': view['pack_id'],
+                'name': view['name'],
+                'count': view['count'],
+                'cover_sha256': view['cover_sha256'],
+                'items': [
+                    {
+                        'sha256': item['sha256'],
+                        'name': item['name'],
+                        'mime': item['mime'],
+                        'size': item['size'],
+                    }
+                    for item in view['items']
+                ],
+            })
+        return out
+
+    def _referenced_export_blob(self, sha256: str) -> bool:
+        with self._lock:
+            packs = self._load_packs_locked()
+        for pack in packs:
+            if bool(pack.get('is_default')):
+                continue
+            items = pack.get('items') or []
+            if any(isinstance(item, dict) and item.get('sha256') == sha256 for item in items):
+                return self._blob_path(sha256).is_file()
+        return False
+
+    def handle_inbound_rpc(
+        self,
+        op: str,
+        space_id: str,
+        peer_device_key: str,
+        params: Dict[str, Any],
+        payload: bytes = b'',
+    ) -> Tuple[Dict[str, Any], bytes]:
+        del payload
+        if self.store is None:
+            raise MeshError('unsupported', '表情包存储未连接到空间')
+        try:
+            snap = self.store.load_space_snapshot(space_id)
+        except Exception as exc:
+            raise MeshError('space_not_found', f'空间不存在: {space_id}') from exc
+        eff = snap.get('effective_roster')
+        devs = _all_devices_map(eff) if isinstance(eff, dict) else {}
+        if peer_device_key not in devs:
+            raise MeshError('forbidden', '对端设备不在空间当前有效名单内')
+        if op == 'sticker.list_packs':
+            return {'success': True, 'packs': self._remote_pack_views()}, b''
+        if op == 'sticker.fetch_blob':
+            sha = params.get('sha256')
+            if not _is_valid_sha256(sha):
+                raise MeshError('bad_request', 'sha256 必须是 64 位小写十六进制')
+            offset = params.get('offset', 0)
+            if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+                raise MeshError('bad_request', 'offset 必须是非负整数')
+            length = params.get('length', 256 * 1024)
+            if (
+                not isinstance(length, int)
+                or isinstance(length, bool)
+                or length < 1
+                or length > 256 * 1024
+            ):
+                raise MeshError('size_exceeded', '单次分块不能超过 256 KiB')
+            if not self._referenced_export_blob(str(sha)):
+                raise MeshError('not_found', '表情文件不存在')
+            path = self._blob_path(str(sha))
+            try:
+                size = int(path.stat().st_size)
+                if offset > size:
+                    raise MeshError('not_found', '表情文件偏移越界')
+                with open(path, 'rb') as handle:
+                    handle.seek(offset)
+                    chunk = handle.read(length)
+            except MeshError:
+                raise
+            except OSError as exc:
+                raise MeshError('not_found', '表情文件读取失败') from exc
+            meta = self._load_blob_meta(str(sha)) or self._detect_blob_meta(str(sha)) or {}
+            return {
+                'success': True,
+                'sha256': str(sha),
+                'offset': offset,
+                'size': size,
+                'mime': str(meta.get('mime') or ''),
+                'eof': offset + len(chunk) >= size,
+            }, chunk
+        raise MeshError('unsupported', f'未知的表情包 P2P 操作: {op}')
+
+    def import_remote_blob(
+        self,
+        sha256: str,
+        mime: Any,
+        data: bytes,
+        name: str = '',
+    ) -> Dict[str, Any]:
+        if not _is_valid_sha256(sha256):
+            raise MeshError('bad_request', 'sha256 必须是 64 位小写十六进制')
+        if not isinstance(data, (bytes, bytearray)):
+            raise MeshError('bad_request', '表情文件内容非法')
+        raw = bytes(data)
+        if not raw or len(raw) > MAX_STICKER_BYTES:
+            raise MeshError('size_exceeded', '表情文件大小超出限制')
+        detected = _detect_image_mime(raw)
+        if detected not in STICKER_MIME_WHITELIST:
+            raise MeshError('bad_request', '不支持的图片格式')
+        if isinstance(mime, str) and mime and mime != detected:
+            raise MeshError('bad_request', '表情文件 MIME 与内容不匹配')
+        if hashlib.sha256(raw).hexdigest() != sha256:
+            raise MeshError('bad_request', '表情文件摘要与声明不一致')
+        clean_name = str(name or '').strip()[:255] or f'{sha256[:8]}{_MIME_EXT.get(detected, "")}'
+        with self._lock:
+            self._save_blob_if_needed(sha256, raw, detected, clean_name)
+        return {
+            'success': True,
+            'sha256': sha256,
+            'mime': detected,
+            'size': len(raw),
+            'name': clean_name,
+        }
+
+    def read_local_blob(self, sha256: Any) -> Dict[str, Any]:
+        if not _is_valid_sha256(sha256):
+            raise MeshError('bad_request', 'sha256 必须是 64 位小写十六进制')
+        sha = str(sha256)
+        path = self._blob_path(sha)
+        if not path.is_file():
+            raise MeshError('not_found', '表情文件不存在')
+        try:
+            data = path.read_bytes()
+        except OSError as exc:
+            raise MeshError('not_found', '表情文件读取失败') from exc
+        if not data or len(data) > MAX_STICKER_BYTES:
+            raise MeshError('size_exceeded', '表情文件大小超出限制')
+        meta = self._load_blob_meta(sha) or {}
+        mime = str(meta.get('mime') or '') or _detect_image_mime(data)
+        if mime not in STICKER_MIME_WHITELIST:
+            raise MeshError('bad_request', '表情文件格式不受支持')
+        return {
+            'success': True,
+            'sha256': sha,
+            'mime': mime,
+            'size': len(data),
+            'data_b64': base64.b64encode(data).decode('ascii'),
+        }
+
+    def create_imported_pack(
+        self,
+        name: Any,
+        items: Any,
+    ) -> Dict[str, Any]:
+        if not isinstance(name, str):
+            raise MeshError('bad_request', '表情包名称必须是字符串')
+        pack_name = name.strip()
+        if not (1 <= len(pack_name) <= MAX_PACK_NAME_LENGTH):
+            raise MeshError('bad_request', '表情包名称长度需为 1~40 个字符')
+        if not isinstance(items, list) or not items:
+            raise MeshError('bad_request', '表情包没有可添加的表情')
+        cleaned: List[Dict[str, str]] = []
+        seen: set[str] = set()
+        for raw_item in items[:MAX_PACK_ITEMS]:
+            if not isinstance(raw_item, dict):
+                continue
+            sha = raw_item.get('sha256')
+            if not _is_valid_sha256(sha) or str(sha) in seen:
+                continue
+            if not self._blob_path(str(sha)).is_file():
+                continue
+            raw_name = raw_item.get('name')
+            item_name = (
+                raw_name.strip()[:255]
+                if isinstance(raw_name, str) and raw_name.strip()
+                else str(sha)[:8]
+            )
+            seen.add(str(sha))
+            cleaned.append({'sha256': str(sha), 'name': item_name})
+        if not cleaned:
+            raise MeshError('bad_request', '表情包没有可添加的表情')
+        signature = ([item['sha256'] for item in cleaned], pack_name)
+        with self._lock:
+            packs = self._load_packs_locked()
+            for pack in packs:
+                if bool(pack.get('is_default')):
+                    continue
+                pack_shas = [
+                    str(item.get('sha256') or '')
+                    for item in (pack.get('items') or [])
+                    if isinstance(item, dict)
+                ]
+                if (pack_shas, str(pack.get('name') or '')) == signature:
+                    return {
+                        'success': True,
+                        'already_exists': True,
+                        'pack': self._pack_view(pack),
+                    }
+            if len(packs) >= MAX_PACKS:
+                raise MeshError('bad_request', f'表情包组数量已达上限 {MAX_PACKS} 个')
+            pack_id = self._new_pack_id(packs)
+            pack = {
+                'pack_id': pack_id,
+                'name': pack_name,
+                'is_default': False,
+                'cover_sha256': cleaned[0]['sha256'],
+                'items': cleaned,
+            }
+            packs.append(pack)
+            self._save_packs_locked(packs)
+            return {
+                'success': True,
+                'already_exists': False,
+                'pack': self._pack_view(pack),
+            }
+
+    def find_equivalent_pack(self, name: Any, items: Any) -> Optional[Dict[str, Any]]:
+        if not isinstance(name, str) or not isinstance(items, list):
+            return None
+        pack_name = name.strip()
+        if not pack_name:
+            return None
+        clean_shas: List[str] = []
+        seen: set[str] = set()
+        for raw_item in items[:MAX_PACK_ITEMS]:
+            if not isinstance(raw_item, dict):
+                continue
+            sha = raw_item.get('sha256')
+            if not _is_valid_sha256(sha) or str(sha) in seen:
+                continue
+            seen.add(str(sha))
+            clean_shas.append(str(sha))
+        if not clean_shas:
+            return None
+        with self._lock:
+            packs = self._load_packs_locked()
+            for pack in packs:
+                if bool(pack.get('is_default')):
+                    continue
+                if str(pack.get('name') or '') != pack_name:
+                    continue
+                pack_shas = [
+                    str(item.get('sha256') or '')
+                    for item in (pack.get('items') or [])
+                    if isinstance(item, dict)
+                ]
+                if pack_shas == clean_shas:
+                    return self._pack_view(pack)
+        return None
+
     def import_folder(
         self,
         folder_path: Any,
@@ -833,6 +1090,7 @@ class StickerStore:
         sha256: Any,
         client_nonce: Any,
         reply_to: Any = '',
+        pack_id: Any = '',
     ) -> Dict[str, Any]:
         try:
             sid = str(space_id or '')
@@ -860,6 +1118,39 @@ class StickerStore:
                 raise MeshError('bad_request', '表情文件格式不受支持')
             ext = _MIME_EXT.get(mime, '.bin')
             name = f'__sticker__{sha[:8]}{ext}'
+            requested_pack = str(pack_id or '').strip()
+            with self._lock:
+                packs = self._load_packs_locked()
+                target_pack: Optional[Dict[str, Any]] = None
+                if requested_pack:
+                    candidate = next(
+                        (
+                            item for item in packs
+                            if str(item.get('pack_id') or '') == requested_pack
+                        ),
+                        None,
+                    )
+                    if candidate is not None and any(
+                        isinstance(entry, dict) and entry.get('sha256') == sha
+                        for entry in (candidate.get('items') or [])
+                    ):
+                        target_pack = candidate
+                if target_pack is None:
+                    for item in packs:
+                        if bool(item.get('is_default')):
+                            continue
+                        if any(
+                            isinstance(entry, dict) and entry.get('sha256') == sha
+                            for entry in (item.get('items') or [])
+                        ):
+                            target_pack = item
+                            break
+            if target_pack is not None and not bool(target_pack.get('is_default')):
+                safe_pack_id = re.sub(
+                    r'[^A-Za-z0-9_-]', '', str(target_pack.get('pack_id') or '')
+                )[:40]
+                if safe_pack_id:
+                    name = f'__sticker__{safe_pack_id}__{sha[:8]}{ext}'
             blobs = self._resolve_chat_blobs()
             if blobs is None:
                 raise MeshError('internal', '聊天附件组件不可用')

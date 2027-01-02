@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import os
 import re
 import threading
@@ -25,6 +26,7 @@ MAX_ROLE_NAME_LEN = 32
 MAX_ROLE_ICON_LEN = 8
 MAX_REACTION_EMOJI_LEN = 16
 MAX_REACTIONS_PER_MESSAGE = 24
+MAX_ACCOUNT_REACTION_MESSAGES = 1000
 
 _SPACE_ID_RE = re.compile(r'^[0-9a-f]{32}$')
 _CHANNEL_ID_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,31}$')
@@ -423,6 +425,129 @@ class ProfileRoleStore:
             profiles = self._load_profiles()
         return {acct: dict(item) for acct, item in profiles.items()}
 
+    def export_self_profile(self, account_pub: str) -> Optional[Dict[str, Any]]:
+        acct = _validate_account_pub(account_pub)
+        profiles = self.get_all_profiles()
+        current = profiles.get(acct)
+        if not isinstance(current, dict):
+            return None
+        payload: Dict[str, Any] = {
+            'account_pub': acct,
+            'display_name': str(current.get('display_name') or ''),
+            'bio': str(current.get('bio') or ''),
+            'avatar_sha256': str(current.get('avatar_sha256') or ''),
+            'banner_sha256': str(current.get('banner_sha256') or ''),
+            'updated_at': int(current.get('updated_at') or 0),
+        }
+        avatar_sha = payload['avatar_sha256']
+        if avatar_sha:
+            try:
+                avatar = self.get_avatar(avatar_sha)
+                payload['avatar'] = {
+                    'mime': avatar['mime'],
+                    'b64': avatar['data_b64'],
+                }
+            except MeshError:
+                pass
+        banner_sha = payload['banner_sha256']
+        if banner_sha:
+            try:
+                banner = self.get_banner(banner_sha)
+                payload['banner'] = {
+                    'mime': banner['mime'],
+                    'b64': banner['data_b64'],
+                }
+            except MeshError:
+                pass
+        return payload
+
+    def _store_remote_profile_media(
+        self,
+        kind: str,
+        expected_sha: str,
+        media: Any,
+        allowed_mimes: frozenset[str],
+        max_bytes: int,
+    ) -> None:
+        if not expected_sha or not isinstance(media, dict):
+            return
+        b64 = media.get('b64')
+        mime = media.get('mime')
+        if not isinstance(b64, str) or not b64:
+            return
+        if not isinstance(mime, str) or mime not in allowed_mimes:
+            raise MeshError('bad_request', f'{kind} MIME 非法')
+        try:
+            raw = base64.b64decode(b64, validate=True)
+        except Exception as exc:
+            raise MeshError('bad_request', f'{kind} Base64 非法: {exc}') from exc
+        if not raw or len(raw) > max_bytes:
+            raise MeshError('size_exceeded', f'{kind} 大小超出限制')
+        if _detect_image_mime(raw) != mime:
+            raise MeshError('bad_request', f'{kind} 文件魔数与 MIME 不匹配')
+        if hashlib.sha256(raw).hexdigest() != expected_sha:
+            raise MeshError('bad_request', f'{kind} 摘要与声明不一致')
+        base_dir = self.avatars_dir if kind == 'avatar' else self.banners_dir
+        blob_path = base_dir / expected_sha
+        if not blob_path.is_file():
+            _atomic_write_bytes(blob_path, raw)
+        meta_path = base_dir / f'{expected_sha}.json'
+        meta = read_json_or(meta_path, {})
+        if not isinstance(meta, dict) or meta.get('mime') != mime:
+            atomic_write_json(
+                meta_path,
+                {'sha256': expected_sha, 'mime': mime, 'size': len(raw)},
+            )
+
+    def merge_remote_profile(self, account_pub: str, record: Any) -> bool:
+        acct = _validate_account_pub(account_pub)
+        if not isinstance(record, dict):
+            raise MeshError('bad_request', '资料记录必须是对象')
+        claimed = str(record.get('account_pub') or '')
+        if claimed and claimed != acct:
+            raise MeshError('forbidden', '资料账号与已认证对端不一致')
+        raw_name = record.get('display_name', '')
+        raw_bio = record.get('bio', '')
+        if not isinstance(raw_name, str) or not isinstance(raw_bio, str):
+            raise MeshError('bad_request', '资料字段必须是字符串')
+        display_name = raw_name.strip()
+        if len(display_name) > MAX_DISPLAY_NAME_LEN or len(raw_bio) > MAX_BIO_LEN:
+            raise MeshError('bad_request', '资料字段超出长度限制')
+        avatar_sha = str(record.get('avatar_sha256') or '')
+        banner_sha = str(record.get('banner_sha256') or '')
+        if avatar_sha and not _HEX64_RE.fullmatch(avatar_sha):
+            raise MeshError('bad_request', 'avatar_sha256 非法')
+        if banner_sha and not _HEX64_RE.fullmatch(banner_sha):
+            raise MeshError('bad_request', 'banner_sha256 非法')
+        self._store_remote_profile_media(
+            'avatar', avatar_sha, record.get('avatar'), AVATAR_MIMES, MAX_AVATAR_BYTES
+        )
+        self._store_remote_profile_media(
+            'banner', banner_sha, record.get('banner'), BANNER_MIMES, MAX_BANNER_BYTES
+        )
+        raw_updated = record.get('updated_at')
+        incoming_updated = int(raw_updated) if _is_strict_int(raw_updated) else 0
+        path = self.profiles_path
+        changed = False
+        with _lock_for(path):
+            profiles = self._load_profiles()
+            existing = profiles.get(acct) or {}
+            existing_updated = int(existing.get('updated_at') or 0)
+            if incoming_updated < existing_updated:
+                return False
+            next_profile = {
+                'display_name': display_name,
+                'bio': raw_bio,
+                'avatar_sha256': avatar_sha,
+                'banner_sha256': banner_sha,
+                'updated_at': incoming_updated,
+            }
+            if existing != next_profile:
+                profiles[acct] = next_profile
+                atomic_write_json(path, profiles)
+                changed = True
+        return changed
+
     # ── space custom roles / tags ──────────────────────────────────────────
 
     def _roles_path(self, space_id: Any) -> Path:
@@ -786,6 +911,91 @@ class ProfileRoleStore:
             for msg_id, emoji_map in messages.items()
             if emoji_map
         }
+
+    def get_account_reactions(
+        self,
+        space_id: str,
+        channel_id: str,
+        account_pub: str,
+    ) -> Dict[str, List[str]]:
+        path = self._reactions_path(space_id, channel_id)
+        acct = _validate_account_pub(account_pub)
+        if not path.is_file():
+            return {}
+        with _lock_for(path):
+            messages = self._load_reactions(path)
+        out: Dict[str, List[str]] = {}
+        for msg_id, emoji_map in messages.items():
+            emojis = [
+                emoji
+                for emoji, reactors in emoji_map.items()
+                if acct in reactors
+            ]
+            if emojis:
+                out[msg_id] = sorted(emojis)
+        return out
+
+    def replace_account_reactions(
+        self,
+        space_id: str,
+        channel_id: str,
+        account_pub: str,
+        mine: Any,
+    ) -> bool:
+        path = self._reactions_path(space_id, channel_id)
+        acct = _validate_account_pub(account_pub)
+        if not isinstance(mine, dict):
+            raise MeshError('bad_request', 'mine 必须是对象')
+        if len(mine) > MAX_ACCOUNT_REACTION_MESSAGES:
+            raise MeshError('bad_request', '表情回应数量超出限制')
+        clean: Dict[str, List[str]] = {}
+        total = 0
+        for msg_id, raw_emojis in mine.items():
+            if not isinstance(msg_id, str) or not _HEX64_RE.fullmatch(msg_id):
+                raise MeshError('bad_request', 'msg_id 必须是 64 位小写十六进制')
+            if not isinstance(raw_emojis, list):
+                raise MeshError('bad_request', '表情回应必须是数组')
+            emojis: List[str] = []
+            for raw_emoji in raw_emojis:
+                if not isinstance(raw_emoji, str):
+                    raise MeshError('bad_request', 'emoji 必须是字符串')
+                clean_emoji = raw_emoji.strip()
+                if not (1 <= len(clean_emoji) <= MAX_REACTION_EMOJI_LEN):
+                    raise MeshError('bad_request', 'emoji 长度需为 1~16 个字符')
+                if clean_emoji not in emojis:
+                    emojis.append(clean_emoji)
+            if len(emojis) > MAX_REACTIONS_PER_MESSAGE:
+                raise MeshError('bad_request', '单条消息最多允许 24 种不同表情回应')
+            total += len(emojis)
+            if total > MAX_ACCOUNT_REACTION_MESSAGES * MAX_REACTIONS_PER_MESSAGE:
+                raise MeshError('bad_request', '表情回应数量超出限制')
+            if emojis:
+                clean[msg_id] = emojis
+        with _lock_for(path):
+            messages = self._load_reactions(path)
+            before = json.dumps(messages, sort_keys=True, ensure_ascii=False)
+            for msg_id, emoji_map in list(messages.items()):
+                for emoji, reactors in list(emoji_map.items()):
+                    remaining = [item for item in reactors if item != acct]
+                    if remaining:
+                        emoji_map[emoji] = remaining
+                    else:
+                        emoji_map.pop(emoji, None)
+                if not emoji_map:
+                    messages.pop(msg_id, None)
+            for msg_id, emojis in clean.items():
+                emoji_map = messages.setdefault(msg_id, {})
+                for emoji in emojis:
+                    reactors = list(emoji_map.get(emoji) or [])
+                    if acct not in reactors:
+                        reactors.append(acct)
+                    emoji_map[emoji] = reactors
+            after = json.dumps(messages, sort_keys=True, ensure_ascii=False)
+            if before == after:
+                return False
+            if messages or path.is_file():
+                self._save_reactions(path, messages)
+        return True
 
 
 def get_profile_role_store(coord: Any) -> ProfileRoleStore:
