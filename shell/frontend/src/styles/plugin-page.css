@@ -145,7 +145,7 @@ html[data-shell-glass="on"] .plugin-page--has-rail .plugin-status--rich {
   opacity: 0.72;
 }
 .plugin-rail-item.active .plugin-rail-pill {
-  height: 32px;
+  height: 34px;
   opacity: 1;
   background: var(--accent);
 }
@@ -286,10 +286,14 @@ html[data-shell-glass="on"] .plugin-page--has-rail .plugin-status--rich {
 }
 
 .plugin-page--has-rail .plugin-brand-icon {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  font-size: 17px;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  font-size: 16px;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 20%, transparent);
+  box-shadow: none;
 }
 
 .plugin-page--has-rail .plugin-brand-title {
@@ -443,7 +447,42 @@ html[data-shell-glass="on"] .plugin-page--has-rail .plugin-status--rich {
 }
 
 .plugin-page--has-rail .plugin-toolbar {
-  padding: 6px 18px;
+  padding: 6px 16px 6px 18px;
+}
+
+.plugin-page--has-rail .plugin-toolbar .plugin-actions {
+  gap: 4px;
+}
+
+.plugin-page--has-rail .plugin-freshness {
+  margin-right: 4px;
+}
+
+.plugin-page--has-rail .plugin-freshness .obx-fresh-status {
+  color: var(--text-muted);
+  opacity: 0.72;
+  transition: opacity var(--transition-fast, 0.15s ease);
+}
+
+.plugin-page--has-rail .plugin-freshness .obx-fresh:hover .obx-fresh-status {
+  opacity: 1;
+}
+
+.plugin-page--has-rail .plugin-freshness .obx-fresh-verify {
+  height: 28px;
+  padding: 0 8px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  border-radius: var(--radius-sm, 6px);
+  box-shadow: none;
+}
+
+.plugin-page--has-rail .plugin-freshness .obx-fresh-verify:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: transparent;
+  color: var(--text-primary);
 }
 
 .plugin-page--has-rail .plugin-title {
@@ -883,6 +922,10 @@ html[data-shell-glass="on"] .plugin-page--has-rail .plugin-status--rich {
   font-size: 0;
 }
 
+.plugin-toolbar.is-tight > .plugin-actions > .btn.plugin-action-icon {
+  padding: 0;
+}
+
 .plugin-toolbar.is-tight .plugin-actions .plugin-more-btn { padding: 0 7px; }
 
 .plugin-toolbar.is-tight > .plugin-leading > .btn .obx-icon,
@@ -1029,6 +1072,65 @@ html[data-shell-glass="on"] .plugin-page--has-rail .plugin-status--rich {
   justify-content: center;
   gap: 6px;
   font-size: 13px;
+}
+
+/* 纯图标幽灵动作按钮（manifest toolbar 声明 iconOnly: true 时启用） */
+.plugin-toolbar .btn.plugin-action-icon {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  gap: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  border-radius: var(--radius-sm, 6px);
+  box-shadow: none;
+  transition: background var(--transition-fast, 0.15s ease), color var(--transition-fast, 0.15s ease);
+}
+
+.plugin-toolbar .btn.plugin-action-icon .obx-icon {
+  width: 17px;
+  height: 17px;
+}
+
+.plugin-toolbar .btn.plugin-action-icon:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: transparent;
+  color: var(--text-primary);
+}
+
+.plugin-toolbar .btn.plugin-action-icon.active {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: transparent;
+  color: var(--accent);
+}
+
+.plugin-toolbar .btn.plugin-action-icon.active:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--accent);
+}
+
+.plugin-toolbar .btn.plugin-action-icon.btn-primary {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: transparent;
+  color: var(--accent);
+}
+
+.plugin-toolbar .btn.plugin-action-icon.btn-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--accent);
+}
+
+.plugin-action-label-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .plugin-content {

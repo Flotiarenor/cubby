@@ -92,8 +92,11 @@
                     <div id="chat-channel-topic"></div>
                   </div>
                   <div class="gm-chat-corner-actions">
-                    <button type="button" class="btn btn-sm" id="btn-chat-archived" hidden>已归档</button>
-                    <button type="button" class="btn btn-sm" id="btn-chat-manage" hidden>频道管理</button>
+                    <button type="button" class="btn btn-sm gm-chat-corner-btn" id="btn-chat-archived" title="已归档频道" aria-label="已归档频道" hidden>已归档</button>
+                    <button type="button" class="btn btn-sm gm-chat-corner-btn gm-chat-corner-icon-btn" id="btn-chat-manage" title="频道管理" aria-label="频道管理" hidden>
+                      <svg class="obx-icon" aria-hidden="true"><use href="#sliders-horizontal"></use></svg>
+                      <span class="gm-sr-only">频道管理</span>
+                    </button>
                   </div>
                   <div id="chat-notices" class="gm-chat-notices" role="status" aria-live="polite" hidden></div>
                   <div id="chat-messages" class="gm-chat-messages obx-scroll" aria-live="polite"></div>

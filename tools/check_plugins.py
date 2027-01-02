@@ -127,7 +127,7 @@ _ALLOWED_CHROME_NAV_KEYS = frozenset({
 _ALLOWED_CHROME_NAV_ACTION_KEYS = frozenset({'id', 'title', 'icon'})
 _ALLOWED_CHROME_ITEM_KEYS = frozenset({'id', 'label', 'icon', 'badge', 'badgeVariant', 'meta', 'visible'})
 _ALLOWED_CHROME_ACTION_KEYS = frozenset({
-    'id', 'label', 'icon', 'variant', 'kind', 'placement', 'visible', 'disabled', 'active',
+    'id', 'label', 'icon', 'variant', 'kind', 'placement', 'visible', 'disabled', 'active', 'iconOnly',
 })
 _ALLOWED_CHROME_SEARCH_KEYS = frozenset({'placeholder', 'enabled'})
 _ALLOWED_CHROME_STATUS_KEYS = frozenset({'kind', 'items'})
@@ -279,7 +279,7 @@ def _check_chrome_schema(frontend: dict, where: str) -> List[str]:
                     or action['placement'] not in _CHROME_ACTION_PLACEMENTS):
                 errors.append(
                     f'{at}.placement 必须是 {sorted(_CHROME_ACTION_PLACEMENTS)} 之一')
-            for key in ('visible', 'disabled', 'active'):
+            for key in ('visible', 'disabled', 'active', 'iconOnly'):
                 if key in action and not isinstance(action[key], bool):
                     errors.append(f'{at}.{key} 必须是 true/false')
 

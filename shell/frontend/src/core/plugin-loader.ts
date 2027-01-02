@@ -66,6 +66,8 @@ export interface PluginChromeToolbarAction {
   visible?: boolean
   disabled?: boolean
   active?: boolean
+  /** 仅渲染图标按钮（无文字标签，保留 title / aria-label；溢出到「更多」菜单时仍显示完整标签）。 */
+  iconOnly?: boolean
 }
 
 export interface PluginChromeSearch {

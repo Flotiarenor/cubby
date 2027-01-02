@@ -405,7 +405,9 @@
     return '<div class="gm-chat-reactions">' + pills +
       '<button type="button" class="gm-reaction-pill gm-reaction-add"' +
         ' data-chat-emoji-menu="' + Core.escapeHtml(msgId) + '"' +
-        ' title="添加表情回应" aria-label="添加表情回应">+</button>' +
+        ' title="添加表情回应" aria-label="添加表情回应">' +
+        Core.iconSvg('smile') +
+      '</button>' +
     '</div>';
   };
 

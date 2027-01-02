@@ -57,10 +57,10 @@
         }
       ],
       "toolbar": [
-        { "id": "invite", "label": "邀请成员", "icon": "icon:plus", "variant": "primary" },
-        { "id": "members", "label": "成员列表", "icon": "icon:users" },
-        { "id": "refresh", "label": "刷新状态", "icon": "icon:refresh-cw" },
-        { "id": "settings", "label": "设置", "icon": "icon:settings" }
+        { "id": "invite", "label": "邀请成员", "icon": "icon:plus", "iconOnly": true },
+        { "id": "members", "label": "成员列表", "icon": "icon:users", "iconOnly": true },
+        { "id": "refresh", "label": "刷新状态", "icon": "icon:refresh-cw", "iconOnly": true },
+        { "id": "settings", "label": "设置", "icon": "icon:settings", "iconOnly": true }
       ],
       "status": true,
       "freshness": { "unit": "项" }

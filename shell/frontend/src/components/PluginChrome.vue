@@ -308,6 +308,7 @@ function actionClass(action: PluginChromeToolbarAction): Record<string, boolean>
     'btn-danger': action.variant === 'danger',
     active: !!action.active,
     'plugin-action-disabled': !!action.disabled,
+    'plugin-action-icon': !!(action.iconOnly && action.icon),
   }
 }
 
@@ -1000,7 +1001,12 @@ onBeforeUnmount(() => {
                 @click="runAction(action)"
               >
                 <Icon v-if="action.icon" :name="action.icon" />
-                {{ action.label }}
+                <span
+                  v-if="action.iconOnly && action.icon"
+                  class="plugin-action-label-sr"
+                  aria-hidden="true"
+                >{{ action.label }}</span>
+                <template v-else>{{ action.label }}</template>
               </button>
             </template>
             <div
@@ -1064,11 +1070,17 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="btn"
+            :class="{ 'plugin-action-icon': !!(item.action.iconOnly && item.action.icon) }"
             :data-measure-action="item.index"
             tabindex="-1"
           >
             <Icon v-if="item.action.icon" :name="item.action.icon" />
-            {{ item.action.label }}
+            <span
+              v-if="item.action.iconOnly && item.action.icon"
+              class="plugin-action-label-sr"
+              aria-hidden="true"
+            >{{ item.action.label }}</span>
+            <template v-else>{{ item.action.label }}</template>
           </button>
         </template>
         <button
