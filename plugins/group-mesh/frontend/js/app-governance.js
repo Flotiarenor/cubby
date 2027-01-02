@@ -634,13 +634,30 @@
 
     function roleCheckRow(role, disabled) {
       var checked = assigned.indexOf(role.id) >= 0;
-      var detail = role.kind === 'permission' ? permissionSummary(role) : '仅展示';
+      var safeColor = sanitizeHexColor(role.color);
+      var detailHtml = '';
+      if (role.kind === 'permission') {
+        var perms = Array.isArray(role.permissions) ? role.permissions : [];
+        if (perms.length) {
+          detailHtml = perms.map(function (p) {
+            return '<span class="gm-member-role-perm-pill">' + escapeHtml(PERMISSION_LABELS[p] || p) + '</span>';
+          }).join('');
+        } else {
+          detailHtml = '<span class="gm-hint-inline">' + escapeHtml(permissionSummary(role)) + '</span>';
+        }
+      } else {
+        detailHtml = '<span class="gm-hint-inline">仅展示标识，不授予管理权限</span>';
+      }
       return (
-        '<label class="gm-member-role-check' + (disabled ? ' is-disabled' : '') + '">' +
-          '<input type="checkbox" data-member-role-check="1" data-member-acct="' + escapeHtml(acct) + '"' +
-            ' data-role-id="' + escapeHtml(role.id) + '"' + (checked ? ' checked' : '') + (disabled ? ' disabled' : '') + '>' +
-          '<span class="gm-member-role-check-name">' + (role.icon ? (escapeHtml(role.icon) + ' ') : '') + escapeHtml(role.name) + '</span>' +
-          '<span class="gm-member-role-check-detail">' + escapeHtml(detail) + '</span>' +
+        '<label class="gm-member-role-check' + (checked ? ' is-checked' : '') + (disabled ? ' is-disabled' : '') + '">' +
+          '<span class="gm-member-role-check-head">' +
+            '<input type="checkbox" data-member-role-check="1" data-member-acct="' + escapeHtml(acct) + '"' +
+              ' data-role-id="' + escapeHtml(role.id) + '"' + (checked ? ' checked' : '') + (disabled ? ' disabled' : '') + '>' +
+            (safeColor ? ('<span class="gm-gov-role-dot" style="background:' + escapeHtml(safeColor) + '"></span>') : '') +
+            (role.icon ? ('<span class="gm-member-role-check-ico" aria-hidden="true">' + escapeHtml(role.icon) + '</span>') : '') +
+            '<span class="gm-member-role-check-name">' + escapeHtml(role.name) + '</span>' +
+          '</span>' +
+          '<span class="gm-member-role-check-detail">' + detailHtml + '</span>' +
         '</label>'
       );
     }
@@ -650,7 +667,7 @@
         '<div class="gm-gov-member-head">' +
           '<div class="gm-gov-member-identity">' +
             avatarCircleHtml(prof.display_name, acct, 'gm-avatar-lg', prof.avatar_url, prof.avatar_sha256) +
-            '<div>' +
+            '<div class="gm-gov-member-identity-meta">' +
               '<h3>' + escapeHtml(prof.display_name) + '</h3>' +
               '<button type="button" class="gm-profile-id gm-mono" data-copy-text="' + escapeHtml(acct) + '" title="点击复制 ID">' +
                 escapeHtml(shortKey(acct)) + ' · 复制 ID' +
@@ -658,7 +675,7 @@
             '</div>' +
           '</div>' +
           (canKickAccount(acct)
-            ? '<button type="button" class="btn btn-sm btn-danger" data-kick-member="' + escapeHtml(acct) + '">移出空间</button>'
+            ? '<button type="button" class="btn btn-sm btn-danger gm-gov-member-kick" data-kick-member="' + escapeHtml(acct) + '">移出空间</button>'
             : '') +
         '</div>' +
 
@@ -667,14 +684,14 @@
           (ownerTarget
             ? '<div class="gm-hint-inline">频道主拥有全部权限。</div>'
             : (permRoles.length
-              ? permRoles.map(function (r) { return roleCheckRow(r, !editableRoles); }).join('')
+              ? '<div class="gm-member-role-list">' + permRoles.map(function (r) { return roleCheckRow(r, !editableRoles); }).join('') + '</div>'
               : '<div class="gm-hint-inline">暂无权限身份</div>')) +
         '</div>' +
 
         '<div class="gm-gov-subblock">' +
           '<div class="gm-gov-perm-group-title">展示标签</div>' +
           (displayRoles.length
-            ? displayRoles.map(function (r) { return roleCheckRow(r, !editableRoles); }).join('')
+            ? '<div class="gm-member-role-list">' + displayRoles.map(function (r) { return roleCheckRow(r, !editableRoles); }).join('') + '</div>'
             : '<div class="gm-hint-inline">暂无展示标签</div>') +
         '</div>' +
 

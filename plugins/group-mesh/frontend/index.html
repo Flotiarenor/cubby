@@ -220,11 +220,11 @@
             <!-- 频道 5：安全与网络诊断 -->
             <section class="gm-panel" data-panel="diagnostics" id="panel-diagnostics"
                      data-title="安全与网络诊断"
-                     data-sub="本机账号安全、虚拟网卡服务、局域网诊断与连接摘要">
+                     data-sub="账号安全、虚拟网卡服务、当前空间连接与局域网状态">
               <div class="gm-page-inner">
-                <div class="gm-grid">
-                  <section class="gm-card">
-                    <div class="gm-card-head">
+                <div class="gm-grid gm-diag-grid">
+                  <section class="gm-card gm-diag-card">
+                    <div class="gm-card-head gm-diag-card-head">
                       <div class="gm-card-title">
                         <h2>账号与安全</h2>
                       </div>
@@ -233,8 +233,8 @@
                     <div id="account-diag-body" class="gm-body"></div>
                   </section>
 
-                  <section class="gm-card">
-                    <div class="gm-card-head">
+                  <section class="gm-card gm-diag-card">
+                    <div class="gm-card-head gm-diag-card-head">
                       <div class="gm-card-title">
                         <h2>虚拟网卡与隧道服务</h2>
                       </div>
@@ -243,20 +243,23 @@
                     <div id="tun-diag-body" class="gm-body"></div>
                   </section>
 
-                  <section class="gm-card gm-card-wide" id="space-conn-summary-card">
-                    <div class="gm-card-head">
+                  <section class="gm-card gm-card-wide gm-diag-card" id="space-conn-summary-card">
+                    <div class="gm-card-head gm-diag-card-head">
                       <div class="gm-card-title">
-                        <h2>当前空间连接摘要</h2>
+                        <h2>当前空间连接</h2>
                       </div>
                       <div id="space-conn-summary-actions" class="gm-actions"></div>
                     </div>
                     <div id="space-conn-summary-body" class="gm-body"></div>
                   </section>
 
-                  <section class="gm-card gm-card-wide" id="lan-diag-card">
-                    <div class="gm-card-head">
+                  <section class="gm-card gm-card-wide gm-diag-card" id="lan-diag-card">
+                    <div class="gm-card-head gm-diag-card-head">
                       <div class="gm-card-title">
-                        <h2>局域网网关状态（实测）</h2>
+                        <h2>局域网网关状态</h2>
+                      </div>
+                      <div id="lan-diag-actions" class="gm-actions">
+                        <button type="button" class="btn btn-sm" data-lan-action="refresh">刷新状态</button>
                       </div>
                     </div>
                     <div id="lan-diag-body" class="gm-body"></div>

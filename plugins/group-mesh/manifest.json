@@ -51,7 +51,7 @@
           "id": "security",
           "collapsible": true,
           "items": [
-            { "id": "governance", "label": "空间管理", "icon": "icon:shield" },
+            { "id": "governance", "label": "空间管理", "icon": "icon:settings-2" },
             { "id": "diagnostics", "label": "安全与网络诊断", "icon": "icon:stethoscope" }
           ]
         }

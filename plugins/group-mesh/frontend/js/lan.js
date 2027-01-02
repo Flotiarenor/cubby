@@ -612,6 +612,15 @@
     box.innerHTML = html;
   }
 
+  function diagRowHtml(key, valHtml) {
+    return (
+      '<div class="gm-diag-row">' +
+        '<div class="gm-diag-key">' + esc(key) + '</div>' +
+        '<div class="gm-diag-val">' + valHtml + '</div>' +
+      '</div>'
+    );
+  }
+
   function renderDiagnostics(st) {
     var box = el('lan-diag-body');
     if (!box) { return; }
@@ -621,68 +630,93 @@
     }
     if (state.unsupported) {
       box.innerHTML =
-        '<div class="gm-banner gm-banner-muted">局域网状态尚未接入，这里不会显示伪造的成功结果。</div>';
+        '<div class="gm-banner gm-banner-muted">局域网网关暂未接入。</div>';
       return;
     }
     var gateway = state.gateway || {};
     var gatewayInterfaces = Array.isArray(gateway.interfaces) ? gateway.interfaces : [];
     var rooms = Array.isArray(gateway.rooms) ? gateway.rooms : [];
     var counters = gateway.counters && typeof gateway.counters === 'object' ? gateway.counters : {};
-    var counterItems = Object.keys(counters).map(function (key) {
-      return '<div class="gm-kv-key">' + esc(key) + '</div><div class="gm-kv-val gm-mono">' +
-        esc(String(counters[key])) + '</div>';
-    }).join('');
+    var counterKeys = Object.keys(counters);
+    var lastError = gateway.last_error ? String(gateway.last_error) : (state.error || '');
+    var errorBarHtml = lastError
+      ? ('<div class="gm-banner gm-banner-error gm-diag-error-bar" role="status">' +
+          '<div class="gm-banner-text"><strong>最近错误：</strong>' + esc(lastError) + '</div>' +
+        '</div>')
+      : '';
+
     var ifaceHtml = gatewayInterfaces.length
-      ? gatewayInterfaces.map(function (item) {
+      ? '<div class="gm-diag-sublist">' + gatewayInterfaces.map(function (item) {
           var raw = item && typeof item === 'object' ? item : {};
-          return '<div class="gm-row-item">' +
-            '<div>' +
-              '<strong>' + esc(raw.name || raw.ipv4 || '网卡') + '</strong> ' +
-              '<span class="gm-mono">' + esc(String(raw.ipv4 || '')) + '</span> ' +
-              '<span class="gm-hint-inline">' +
-                '监听组播：' + (raw.multicast_joined ? '已加入' : '未加入') +
-                ' · 本机回环公告：' + (raw.loopback_seen ? '已收到' : '尚未收到') +
+          return '<div class="gm-diag-probe-row">' +
+            '<div class="gm-diag-probe-main">' +
+              '<strong>' + esc(raw.name || raw.ipv4 || '网卡') + '</strong>' +
+              (raw.ipv4 ? ('<span class="gm-diag-code gm-mono">' + esc(String(raw.ipv4)) + '</span>') : '') +
+            '</div>' +
+            '<div class="gm-diag-probe-badges">' +
+              '<span class="gm-badge ' + (raw.multicast_joined ? 'gm-badge-ok' : 'gm-badge-muted') + '">' +
+                '组播：' + (raw.multicast_joined ? '已加入' : '未加入') +
+              '</span>' +
+              '<span class="gm-badge ' + (raw.loopback_seen ? 'gm-badge-ok' : 'gm-badge-muted') + '">' +
+                '回环公告：' + (raw.loopback_seen ? '已收到' : '未收到') +
               '</span>' +
             '</div>' +
-            (raw.last_error ? ('<div class="gm-row-sub">' + esc(String(raw.last_error)) + '</div>') : '') +
+            (raw.last_error ? ('<div class="gm-diag-probe-err">' + esc(String(raw.last_error)) + '</div>') : '') +
           '</div>';
-        }).join('')
-      : '<div class="gm-hint-inline">后端尚未返回网卡探测结果。</div>';
+        }).join('') + '</div>'
+      : '<div class="gm-hint-inline">暂无网卡探测结果。</div>';
+
     var roomsHtml = rooms.length
-      ? rooms.map(function (room) {
+      ? '<div class="gm-diag-sublist">' + rooms.map(function (room) {
           var raw = room && typeof room === 'object' ? room : {};
-          return '<div class="gm-row-item">' +
-            '<div>' +
-              '<strong>' + esc(raw.motd || '未命名房间') + '</strong> ' +
-              '<span class="gm-badge">' + esc(roomStateLabel(raw.state)) + '</span> ' +
-              '<span class="gm-hint-inline">来源：' + esc(sourceLabel(raw.source)) +
-                ' · 转发端口：<span class="gm-mono">' + esc(String(raw.forward_port || '-')) + '</span>' +
-                (raw.expires_at !== undefined && raw.expires_at !== null
-                  ? (' · 到期：<span class="gm-mono">' + esc(String(raw.expires_at)) + '</span>')
-                  : '') +
+          return '<div class="gm-diag-probe-row">' +
+            '<div class="gm-diag-probe-main">' +
+              '<strong>' + esc(raw.motd || '未命名房间') + '</strong>' +
+              '<span class="gm-badge gm-badge-accent">' + esc(sourceLabel(raw.source)) + '</span>' +
+              '<span class="gm-badge ' + ((raw.state === 'active' || raw.state === 'offering') ? 'gm-badge-ok' : 'gm-badge-muted') + '">' +
+                esc(roomStateLabel(raw.state)) +
               '</span>' +
             '</div>' +
+            '<div class="gm-diag-probe-badges">' +
+              '<span class="gm-diag-code gm-mono">端口 ' + esc(String(raw.forward_port || '-')) + '</span>' +
+              (raw.expires_at !== undefined && raw.expires_at !== null
+                ? ('<span class="gm-hint-inline">到期 <span class="gm-mono">' + esc(String(raw.expires_at)) + '</span></span>')
+                : '') +
+            '</div>' +
           '</div>';
-        }).join('')
-      : '<div class="gm-hint-inline">后端当前未报告可用房间。</div>';
+        }).join('') + '</div>'
+      : '<div class="gm-hint-inline">当前没有可用房间。</div>';
+
+    var debugHtml = counterKeys.length
+      ? ('<details class="gm-diag-debug">' +
+          '<summary>高级调试信息</summary>' +
+          '<div class="gm-diag-debug-grid">' +
+            counterKeys.map(function (key) {
+              return '<div class="gm-diag-debug-item">' +
+                '<span class="gm-diag-debug-key gm-mono">' + esc(key) + '</span>' +
+                '<span class="gm-diag-debug-val gm-mono">' + esc(String(counters[key])) + '</span>' +
+              '</div>';
+            }).join('') +
+          '</div>' +
+        '</details>')
+      : '';
+
     box.innerHTML =
-      '<div class="gm-kv">' +
-        '<div class="gm-kv-key">本机发现</div><div class="gm-kv-val">' +(state.receiveEnabled ? '已开启' : '未开启') + '</div>' +
-        '<div class="gm-kv-key">本机发布</div><div class="gm-kv-val">' + (state.publishHost ? '已允许' : '未允许') + '</div>' +
-        '<div class="gm-kv-key">公告可见范围</div><div class="gm-kv-val">' +
-          (state.announceScope === 'lan' ? '同网段可见（会向物理局域网广播）' : '仅本机（隐私默认）') + '</div>' +
-        '<div class="gm-kv-key">同网段转发</div><div class="gm-kv-val">' +
-          (state.lanShareToSubnet ? '已开启（有安全风险）' : '关闭') + '</div>' +
-        '<div class="gm-kv-key">已发现房间</div><div class="gm-kv-val">' + esc(String(rooms.length)) + ' 个</div>' +
-        '<div class="gm-kv-key">最近错误</div><div class="gm-kv-val">' +
-          esc(gateway.last_error ? String(gateway.last_error) : (state.error || '无')) + '</div>' +
+      errorBarHtml +
+      '<div class="gm-kv-list gm-kv-list--2col">' +
+        diagRowHtml('本机发现', '<span class="gm-badge ' + (state.receiveEnabled ? 'gm-badge-ok' : 'gm-badge-muted') + '">' +
+          (state.receiveEnabled ? '已开启' : '未开启') + '</span>') +
+        diagRowHtml('本机发布', '<span class="gm-badge ' + (state.publishHost ? 'gm-badge-ok' : 'gm-badge-muted') + '">' +
+          (state.publishHost ? '已允许' : '未允许') + '</span>') +
+        diagRowHtml('公告可见范围', '<span class="gm-badge ' + (state.announceScope === 'lan' ? 'gm-badge-warn' : 'gm-badge-ok') + '">' +
+          (state.announceScope === 'lan' ? '同网段可见' : '仅本机') + '</span>') +
+        diagRowHtml('同网段转发', '<span class="gm-badge ' + (state.lanShareToSubnet ? 'gm-badge-danger' : 'gm-badge-muted') + '">' +
+          (state.lanShareToSubnet ? '已开启' : '关闭') + '</span>') +
+        diagRowHtml('已发现房间', '<span class="gm-diag-strong">' + esc(String(rooms.length)) + ' 个</span>') +
       '</div>' +
       '<div class="gm-lan-diag-section"><h3>接口探测</h3>' + ifaceHtml + '</div>' +
-      '<div class="gm-lan-diag-section"><h3>房间与到期</h3>' + roomsHtml + '</div>' +
-      (counterItems
-        ? ('<div class="gm-lan-diag-section"><h3>计数器（实测）</h3><div class="gm-kv">' + counterItems + '</div></div>')
-        : '') +
-      '<div class="gm-actions"><button type="button" class="btn btn-sm" data-lan-action="refresh">刷新局域网状态</button></div>';
+      '<div class="gm-lan-diag-section"><h3>房间列表</h3>' + roomsHtml + '</div>' +
+      debugHtml;
   }
 
   function renderAll() {

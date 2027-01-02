@@ -395,6 +395,15 @@
     return '<span class="gm-badge">' + escapeHtml(String(tier)) + '</span>';
   }
 
+  function diagRowHtml(key, valHtml) {
+    return (
+      '<div class="gm-diag-row">' +
+        '<div class="gm-diag-key">' + escapeHtml(key) + '</div>' +
+        '<div class="gm-diag-val">' + valHtml + '</div>' +
+      '</div>'
+    );
+  }
+
   function renderDiagnosticsPanel(st) {
     var acct = st.account || {};
     var tun = st.tun || { daemon: {}, service: {}, local: {} };
@@ -414,16 +423,24 @@
 
     var acctBody = el('account-diag-body');
     if (acctBody) {
+      var roleTag = acct.primary
+        ? '<span class="gm-badge gm-badge-owner">主设备</span>'
+        : '<span class="gm-badge gm-badge-muted">关联设备</span>';
+      var deviceNameText = acct.device_name ? ('<span class="gm-diag-inline-text">' + escapeHtml(acct.device_name) + '</span>') : '';
+      var listeningHtml = node.listening
+        ? '<span class="gm-diag-code gm-mono">' + escapeHtml(node.listening) + '</span>'
+        : '<span class="gm-badge gm-badge-muted">未监听</span>';
+      var deviceIdHtml = acct.device_id
+        ? '<button type="button" class="gm-vip-pill" data-copy-text="' + escapeHtml(acct.device_id) + '" title="点击复制设备标识">' + escapeHtml(acct.device_id) + '</button>'
+        : '<span class="gm-hint-inline">-</span>';
       acctBody.innerHTML =
-        '<div class="gm-kv">' +
-          '<div class="gm-kv-key">账号昵称</div><div class="gm-kv-val">' + escapeHtml(acct.name || '-') + '</div>' +
-          '<div class="gm-kv-key">本机角色</div><div class="gm-kv-val">' +
-            (acct.primary ? '<span class="gm-badge gm-badge-owner">主设备</span>' : '<span class="gm-badge">关联设备</span>') +
-            ' · ' + escapeHtml(acct.device_name || '-') + '</div>' +
-          '<div class="gm-kv-key">本地密钥保护</div><div class="gm-kv-val">' + protectorBadgeHtml(acct.protector) + '</div>' +
-          '<div class="gm-kv-key">连接安全</div><div class="gm-kv-val"><span class="gm-badge gm-badge-ok">端到端加密已开启</span></div>' +
-          '<div class="gm-kv-key">监听端点</div><div class="gm-kv-val gm-mono">' + escapeHtml(node.listening || '未监听') + '</div>' +
-          '<div class="gm-kv-key">设备标识</div><div class="gm-kv-val gm-mono">' + escapeHtml(acct.device_id || '-') + '</div>' +
+        '<div class="gm-kv-list">' +
+          diagRowHtml('账号昵称', '<span class="gm-diag-strong">' + escapeHtml(acct.name || '-') + '</span>') +
+          diagRowHtml('本机角色', roleTag + deviceNameText) +
+          diagRowHtml('本地密钥保护', protectorBadgeHtml(acct.protector)) +
+          diagRowHtml('连接安全', '<span class="gm-badge gm-badge-ok">端到端加密已开启</span>') +
+          diagRowHtml('监听端点', listeningHtml) +
+          diagRowHtml('设备标识', deviceIdHtml) +
         '</div>';
     }
 
@@ -443,19 +460,24 @@
     var tunBody = el('tun-diag-body');
     if (tunBody) {
       var d = tun.daemon || {};
+      var svcStatusText = (tun.service && tun.service.status_text) || '-';
+      var svcBadgeCls = (tun.service && tun.service.running)
+        ? 'gm-badge-ok'
+        : (d.available ? 'gm-badge-ok' : 'gm-badge-muted');
       var pqBadge = d.available
         ? (d.data_plane_pq
           ? '<span class="gm-badge gm-badge-ok">虚拟隧道加密已就绪</span>'
-          : '<span class="gm-badge gm-badge-muted">等待对端连入后自动协商密钥</span>')
+          : '<span class="gm-badge gm-badge-muted">等待对端协商密钥</span>')
         : '<span class="gm-badge gm-badge-muted">守护进程未运行</span>';
+      var activeSpaces = (tun.local && tun.local.active_spaces) || 0;
+      var tunRoleText = (tun.local && tun.local.tun_role === 'hub') ? '中继节点' : '普通直连节点';
       tunBody.innerHTML =
-        '<div class="gm-kv">' +
-          '<div class="gm-kv-key">服务状态</div><div class="gm-kv-val">' + escapeHtml((tun.service && tun.service.status_text) || '-') + '</div>' +
-          '<div class="gm-kv-key">虚拟网卡</div><div class="gm-kv-val gm-mono">' +
-            escapeHtml(d.interface_name || 'cubby0') + ' · 已启用空间 ' + escapeHtml(String((tun.local && tun.local.active_spaces) || 0)) + ' 个</div>' +
-          '<div class="gm-kv-key">隧道保护</div><div class="gm-kv-val">' + pqBadge + '</div>' +
-          '<div class="gm-kv-key">节点转发角色</div><div class="gm-kv-val">' +
-            escapeHtml((tun.local && tun.local.tun_role === 'hub') ? '中继节点' : '普通直连节点') + '</div>' +
+        '<div class="gm-kv-list">' +
+          diagRowHtml('服务状态', '<span class="gm-badge ' + svcBadgeCls + '">' + escapeHtml(svcStatusText) + '</span>') +
+          diagRowHtml('虚拟网卡', '<span class="gm-diag-code gm-mono">' + escapeHtml(d.interface_name || 'cubby0') + '</span>' +
+            '<span class="gm-hint-inline">已启用 ' + escapeHtml(String(activeSpaces)) + ' 个空间</span>') +
+          diagRowHtml('隧道保护', pqBadge) +
+          diagRowHtml('节点转发角色', '<span class="gm-badge gm-badge-muted">' + escapeHtml(tunRoleText) + '</span>') +
         '</div>';
     }
 
@@ -481,19 +503,27 @@
     var myVip = localVirtualIp(st);
     var roleMeta = roleBadgeInfo(sp.role, sp.disbanded);
     var connText = '未开启';
-    if (sp.tun_effective === 'conflict') { connText = '分叉停用'; }
-    else if (sp.tun_effective === true) { connText = '已连入虚拟网'; }
-    else if (sp.tun_desired) { connText = '等待守护进程'; }
+    var connCls = 'gm-badge-muted';
+    if (sp.tun_effective === 'conflict') { connText = '分叉停用'; connCls = 'gm-badge-danger'; }
+    else if (sp.tun_effective === true) { connText = '已连入虚拟网'; connCls = 'gm-badge-ok'; }
+    else if (sp.tun_desired) { connText = '等待守护进程'; connCls = 'gm-badge-warn'; }
+
+    var vipHtml = myVip
+      ? '<button type="button" class="gm-vip-pill" data-copy-text="' + escapeHtml(myVip) + '" title="点击复制虚拟 IP">' + escapeHtml(myVip) + '</button>'
+      : '<span class="gm-hint-inline">-</span>';
+    var subnetHtml = sp.subnet
+      ? '<span class="gm-subnet-pill gm-mono">' + escapeHtml(sp.subnet) + '</span>'
+      : '<span class="gm-hint-inline">-</span>';
 
     body.innerHTML =
-      '<div class="gm-kv">' +
-        '<div class="gm-kv-key">当前空间</div><div class="gm-kv-val">' + escapeHtml(sp.name || '-') +
-          ' <span class="' + escapeHtml(roleMeta.cls) + '">' + escapeHtml(roleMeta.text) + '</span></div>' +
-        '<div class="gm-kv-key">连接状态</div><div class="gm-kv-val">' + escapeHtml(connText) + '</div>' +
-        '<div class="gm-kv-key">虚拟子网</div><div class="gm-kv-val gm-mono">' + escapeHtml(sp.subnet || '-') + '</div>' +
-        '<div class="gm-kv-key">本机虚拟 IP</div><div class="gm-kv-val gm-mono">' + escapeHtml(myVip || '-') + '</div>' +
-        '<div class="gm-kv-key">成员与设备</div><div class="gm-kv-val">' +
-          escapeHtml(String(sp.member_count || 0)) + ' 人 · ' + escapeHtml(String(sp.device_count || 0)) + ' 台</div>' +
+      '<div class="gm-kv-list gm-kv-list--2col">' +
+        diagRowHtml('当前空间', '<span class="gm-diag-strong">' + escapeHtml(sp.name || '-') + '</span>' +
+          '<span class="' + escapeHtml(roleMeta.cls) + '">' + escapeHtml(roleMeta.text) + '</span>') +
+        diagRowHtml('连接状态', '<span class="gm-badge ' + connCls + '">' + escapeHtml(connText) + '</span>') +
+        diagRowHtml('虚拟子网', subnetHtml) +
+        diagRowHtml('本机虚拟 IP', vipHtml) +
+        diagRowHtml('成员与设备', '<span class="gm-diag-inline-text">' +
+          escapeHtml(String(sp.member_count || 0)) + ' 人 · ' + escapeHtml(String(sp.device_count || 0)) + ' 台</span>') +
       '</div>';
   }
 
