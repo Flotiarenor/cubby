@@ -192,24 +192,7 @@ class ImageViewerPlugin(PluginBase):
         changed = set(changed_keys)
         self.books.invalidate()
         if _const.ROOT_KEYS & changed:
-            rooted = 'root_dir' in changed
-            new_dir = self.setting('root_dir')
-            root = (Path(str(new_dir)).resolve()
-                    if rooted and new_dir and Path(str(new_dir)).is_dir()
-                    else self.paths.root)
-            self.paths.rebind(root)
-            self.dir_labels.rebind()
-            self.album_config.rebind()
-            if rooted:
-                # 缓存/缩略图库/命名空间都挂在第一根下，换根后全部重来
-                self.thumbs.rebind()
-            # 换根后目录索引的落点也要跟着换（顺序：先 rebind 再丢引擎，见 rebind_engine）
-            _freshness.rebind_engine(self)
-            self.albums.reset_index()
-            self.listing.clear_cache()
-            # 目录集合可能变了：把目录事实标脏（保留集合、`list_albums` 以 stale 出图），
-            # 真正的重建由下一趟被动同步做。这里**不**触发全树枚举。
-            self.albums.invalidate()
+            _freshness.apply_root_change(self, changed)
         if _const.SORT_KEYS & changed:
             self.listing.clear_cache()
             # 排序 / 封面规则变化不影响目录集合，只丢条目与相册索引
