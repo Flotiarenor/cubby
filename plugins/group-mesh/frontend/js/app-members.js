@@ -53,12 +53,36 @@
   if (typeof state.memberRolesAccount !== 'string') { state.memberRolesAccount = ''; }
   if (typeof state.memberRolesQuery !== 'string') { state.memberRolesQuery = ''; }
   if (typeof state.rolesHeadId !== 'string') { state.rolesHeadId = ''; }
+  if (!state.systemRoleOverrides || typeof state.systemRoleOverrides !== 'object') {
+    state.systemRoleOverrides = {};
+  }
 
   function implicitRole(id) {
+    var override = (state.systemRoleOverrides && state.systemRoleOverrides[id]) || null;
     if (id === 'owner') {
-      return { id: 'owner', role_id: 'owner', name: '频道主', color: '#22d3ee', icon: DEFAULT_OWNER_ICON, kind: 'display', permissions: [], is_system: true, position: 0 };
+      return {
+        id: 'owner',
+        role_id: 'owner',
+        name: (override && override.name) || '频道主',
+        color: (override && override.color) || '#22d3ee',
+        icon: override ? String(override.icon || '') : DEFAULT_OWNER_ICON,
+        kind: 'display',
+        permissions: [],
+        is_system: true,
+        position: 0
+      };
     }
-    return { id: 'member', role_id: 'member', name: '普通成员', color: '', icon: '', kind: 'display', permissions: [], is_system: true, position: 999 };
+    return {
+      id: 'member',
+      role_id: 'member',
+      name: (override && override.name) || '普通成员',
+      color: (override && override.color) || '#94a3b8',
+      icon: override ? String(override.icon || '') : '',
+      kind: 'display',
+      permissions: [],
+      is_system: true,
+      position: 9999
+    };
   }
 
   function defaultSystemRoles() {
@@ -133,12 +157,18 @@
     }
     var roles = [];
     var known = {};
+    var sysOverrides = {};
     list.forEach(function (item, idx) {
       var norm = normalizeRoleItem(item, idx);
       if (!norm) { return; }
+      if (norm.id === 'owner' || norm.id === 'member') {
+        sysOverrides[norm.id] = norm;
+        return;
+      }
       roles.push(norm);
       known[norm.id] = norm;
     });
+    state.systemRoleOverrides = sysOverrides;
     roles.sort(function (a, b) {
       if (a.sort_order !== b.sort_order) { return a.sort_order - b.sort_order; }
       return a.id.localeCompare(b.id);
@@ -187,6 +217,7 @@
       state.rolesSpaceId = sid;
       state.roleAssignments = {};
       state.roles = [];
+      state.systemRoleOverrides = {};
       state.rolesHeadId = '';
       state.memberRolesAccount = '';
       state.govRoleId = '';

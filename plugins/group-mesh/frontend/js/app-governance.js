@@ -302,19 +302,22 @@
     }
     var editable = canManageRoles();
     var selected = ensureSelectedRole();
-    var draft = state.govRoleDraft || createDraftFromRole(selected);
+    if (!state.govRoleDraft) {
+      state.govRoleDraft = createDraftFromRole(selected);
+    }
+    var draft = state.govRoleDraft;
     var permRoles = state.roles.filter(function (r) { return r.kind === 'permission'; });
     var displayRoles = state.roles.filter(function (r) { return r.kind === 'display'; });
 
     var listHtml =
       '<div class="gm-gov-role-list-head">' +
         '<strong>身份组</strong>' +
-        (editable
+        (editable && state.govRoleId !== '__new__'
           ? '<button type="button" class="btn btn-sm btn-primary" id="btn-gov-new-role">+ 新建身份组</button>'
           : '') +
       '</div>' +
       '<div class="gm-gov-role-group">' +
-        '<div class="gm-gov-role-group-title">系统基线（只读）</div>' +
+        '<div class="gm-gov-role-group-title">系统基线</div>' +
         roleListRowHtml(implicitRole('owner'), { reorderable: false }) +
         roleListRowHtml(implicitRole('member'), { reorderable: false }) +
       '</div>' +
@@ -357,24 +360,21 @@
         '<div class="gm-gov-detail-head">' +
           '<div class="gm-gov-detail-title">' +
             pillHtml(selected.name, selected.icon, selected.color) +
-            '<span class="gm-badge gm-badge-muted">系统基线 · 只读</span>' +
+            '<span class="gm-badge gm-badge-muted">系统基线</span>' +
+            '<span class="gm-hint-inline">' + escapeHtml(String(countMembersForRole(selected.id))) + ' 人</span>' +
           '</div>' +
         '</div>' +
         '<div class="gm-gov-detail-card">' +
-          '<div class="gm-hint">' +
+          renderRoleDisplayFormHtml(draft, editable, false) +
+          '<div class="gm-hint-inline">' +
             (isOwnerSys
-              ? '频道主为空间创建者，默认拥有全部管理权限（部分策略与解散操作仅限主设备执行）。'
-              : '所有已入册成员默认归属于此基线，具备空间访问与基础协作能力。') +
+              ? '顺序固定在最高位，默认拥有全部管理权限，仅支持调整名称、图标与配色。'
+              : '顺序固定在最低位，为未分配其他身份成员的默认基线，仅支持调整名称、图标与配色。') +
           '</div>' +
-          '<div class="gm-gov-kv-line"><span>成员数</span><strong>' + escapeHtml(String(countMembersForRole(selected.id))) + ' 人</strong></div>' +
-          (isOwnerSys
-            ? '<div class="gm-gov-subblock">' +
-                '<div class="gm-gov-perm-group-title">默认权限</div>' +
-                '<div class="gm-gov-perm-chips">' +
-                  ROLE_PERMISSIONS.map(function (p) {
-                    return '<span class="gm-badge gm-badge-ok">' + escapeHtml(p[1]) + '</span>';
-                  }).join('') +
-                '</div>' +
+          (editable
+            ? '<div class="gm-actions gm-gov-detail-actions">' +
+                '<button type="button" class="btn btn-sm" id="btn-gov-role-reset">重置</button>' +
+                '<button type="button" class="btn btn-sm btn-primary" id="btn-gov-role-save">保存</button>' +
               '</div>'
             : '') +
         '</div>';

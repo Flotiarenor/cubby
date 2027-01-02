@@ -21,6 +21,8 @@ from .agent_bridge import AgentBridge, MeshError
 from .space_roles import (
     MAX_ROLES_PER_MEMBER,
     ROLE_ID_RE,
+    SYSTEM_BASELINE_DEFAULTS,
+    SYSTEM_BASELINE_ROLE_IDS,
     admin_perms_from_roles,
     assignments_to_map,
     default_space_roles,
@@ -1304,9 +1306,17 @@ class SpaceStore:
             if rid and not ROLE_ID_RE.fullmatch(rid):
                 raise MeshError('bad_request', '非法身份标识')
             existing = by_id.get(rid) if rid else None
-            if rid and existing is None:
+            if rid in SYSTEM_BASELINE_ROLE_IDS:
+                base_def = existing or SYSTEM_BASELINE_DEFAULTS[rid]
+                target_kind = 'display'
+                target_name = base_def['name'] if name is None else name
+                target_perms = []
+                target_color = base_def['color'] if color is None else color
+                target_icon = base_def['icon'] if icon is None else icon
+                target_position = int(SYSTEM_BASELINE_DEFAULTS[rid]['position'])
+            elif rid and existing is None:
                 raise MeshError('not_found', f'身份不存在: {rid}')
-            if existing is not None:
+            elif existing is not None:
                 if kind is not None and kind != existing['kind']:
                     raise MeshError('bad_request', '身份类型创建后不可修改')
                 target_kind = existing['kind']
@@ -1384,6 +1394,8 @@ class SpaceStore:
             if not isinstance(role_id, str) or not role_id.strip():
                 raise MeshError('bad_request', '缺少 role_id')
             rid = role_id.strip()
+            if rid in SYSTEM_BASELINE_ROLE_IDS:
+                raise MeshError('bad_request', '系统基线身份不可删除')
             roles = normalize_role_definitions(policy.get('roles') or [])
             if not any(role['role_id'] == rid for role in roles):
                 raise MeshError('not_found', f'身份不存在: {rid}')

@@ -31,9 +31,34 @@ PERMISSION_LABELS: Dict[str, str] = {
     'manage_network': '管理空间局域网发现',
 }
 
+OWNER_ROLE_ID = 'owner'
+MEMBER_ROLE_ID = 'member'
+SYSTEM_BASELINE_ROLE_IDS = frozenset({OWNER_ROLE_ID, MEMBER_ROLE_ID})
+SYSTEM_BASELINE_DEFAULTS: Dict[str, Dict[str, Any]] = {
+    OWNER_ROLE_ID: {
+        'role_id': OWNER_ROLE_ID,
+        'name': '频道主',
+        'kind': 'display',
+        'permissions': [],
+        'color': '#22d3ee',
+        'icon': '👑',
+        'position': 0,
+    },
+    MEMBER_ROLE_ID: {
+        'role_id': MEMBER_ROLE_ID,
+        'name': '普通成员',
+        'kind': 'display',
+        'permissions': [],
+        'color': '#94a3b8',
+        'icon': '',
+        'position': 9999,
+    },
+}
+
 ADMIN_ROLE_ID = 'admin'
 SENIOR_ADMIN_ROLE_ID = 'senior_admin'
-ROLE_ID_RE = re.compile(r'^(?:admin|senior_admin|role_[0-9a-f]{8})$')
+ROLE_ID_RE = re.compile(r'^(?:owner|member|admin|senior_admin|role_[0-9a-f]{8})$')
+ASSIGNABLE_ROLE_ID_RE = re.compile(r'^(?:admin|senior_admin|role_[0-9a-f]{8})$')
 COLOR_RE = re.compile(r'^#[0-9a-fA-F]{6}$')
 MAX_ROLES = 64
 MAX_ROLE_NAME_LEN = 32
@@ -87,7 +112,7 @@ def _strict_int(value: Any) -> bool:
 
 def _validate_role_id(role_id: Any) -> str:
     if not isinstance(role_id, str) or not ROLE_ID_RE.fullmatch(role_id):
-        raise MeshError('bad_request', '身份标识必须是 admin / senior_admin / role_<8位小写十六进制>')
+        raise MeshError('bad_request', '身份标识必须是 owner / member / admin / senior_admin / role_<8位小写十六进制>')
     return role_id
 
 
@@ -115,6 +140,11 @@ def normalize_role_definition(raw: Any) -> Dict[str, Any]:
             raise MeshError('bad_request', f'身份权限重复: {perm}')
         perms.append(perm)
     perms.sort()
+    if role_id in SYSTEM_BASELINE_ROLE_IDS:
+        if kind != 'display':
+            raise MeshError('bad_request', '系统基线身份仅允许修改显示外观')
+        if perms:
+            raise MeshError('bad_request', '系统基线身份不能携带自定义权限列表')
     if kind == 'display' and perms:
         raise MeshError('bad_request', '展示标签不能携带权限')
     if kind == 'permission' and not perms:
@@ -126,9 +156,14 @@ def normalize_role_definition(raw: Any) -> Dict[str, Any]:
     if not isinstance(icon, str) or len(icon) > MAX_ROLE_ICON_LEN:
         raise MeshError('bad_request', '身份图标最多 8 个字符')
     position = raw.get('position')
-    clean_position = int(position) if isinstance(position, int) and not isinstance(position, bool) else -1
-    if clean_position < 0:
-        raise MeshError('bad_request', '身份排序位置必须是非负整数')
+    if role_id == OWNER_ROLE_ID:
+        clean_position = 0
+    elif role_id == MEMBER_ROLE_ID:
+        clean_position = 9999
+    else:
+        clean_position = int(position) if isinstance(position, int) and not isinstance(position, bool) else -1
+        if clean_position < 0:
+            raise MeshError('bad_request', '身份排序位置必须是非负整数')
     return {
         'role_id': role_id,
         'name': clean_name,
@@ -194,6 +229,8 @@ def normalize_role_assignments(
         for rid in raw_ids:
             if not isinstance(rid, str) or rid not in roles:
                 raise MeshError('bad_request', f'身份不存在: {rid!r}')
+            if rid in SYSTEM_BASELINE_ROLE_IDS:
+                raise MeshError('bad_request', '系统基线身份不可手动分配')
             if rid in ids:
                 raise MeshError('bad_request', f'成员身份重复: {rid}')
             if rid not in ids:

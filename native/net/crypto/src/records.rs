@@ -410,7 +410,9 @@ fn validate_space_policy_unsigned(map: &Map<String, Value>) -> Result<Vec<u8>, C
             }
         }
         let role_id = require_str(role, "role_id")?;
-        let valid_role_id = role_id == "admin"
+        let is_system_baseline = role_id == "owner" || role_id == "member";
+        let valid_role_id = is_system_baseline
+            || role_id == "admin"
             || role_id == "senior_admin"
             || (role_id.starts_with("role_")
                 && role_id.len() == 13
@@ -461,6 +463,11 @@ fn validate_space_policy_unsigned(map: &Map<String, Value>) -> Result<Vec<u8>, C
                     "duplicate role permission: {perm_str}"
                 )));
             }
+        }
+        if is_system_baseline && kind != "display" {
+            return Err(CryptoError::BadRequest(
+                "system baseline role must use display kind".to_owned(),
+            ));
         }
         if kind == "display" && !perms.is_empty() {
             return Err(CryptoError::BadRequest(
