@@ -223,13 +223,20 @@
 
   function refresh() {
     if (!state.spaceId || state.disposed) { return Promise.resolve(); }
-    if (state.loading) { return Promise.resolve(); }
+    if (state.loading) {
+      state.refreshPending = true;
+      return Promise.resolve();
+    }
     state.loading = true;
     return Promise.all([
       loadInterfaces(),
       loadGatewayStatus()
     ]).then(function () {
       state.loading = false;
+      if (state.refreshPending) {
+        state.refreshPending = false;
+        return refresh();
+      }
     });
   }
 

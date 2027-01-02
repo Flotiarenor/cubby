@@ -70,6 +70,9 @@
         state.epoch = res.epoch;
       }
       renderAll();
+      if (window.GroupMeshLan && typeof window.GroupMeshLan.refresh === 'function') {
+        try { window.GroupMeshLan.refresh(); } catch (_e) { /* 局域网卡片刷新失败不阻塞状态刷新 */ }
+      }
       if (state.activeSpaceId && state.activeSpaceId !== state.rolesFetchedSpaceId && state.rolesSupported) {
         state.rolesFetchedSpaceId = state.activeSpaceId;
         loadSpaceRoles(state.activeSpaceId);
