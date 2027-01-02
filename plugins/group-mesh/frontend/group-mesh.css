@@ -1195,6 +1195,12 @@ body,
 }
 
 #app .gm-profile-bio {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--gm-radius-sm);
+  background: var(--bg-surface);
   font-size: 12.5px;
   line-height: 1.5;
   color: var(--text-secondary);
@@ -5159,4 +5165,69 @@ html[data-shell-glass="on"] #app .gm-lan-room {
     z-index: 20;
     box-shadow: var(--shadow-lg);
   }
+}
+
+/* 活动展示：个人资料浮卡与成员列表外侧 */
+#app .gm-member-row-sub--activity {
+  color: var(--text-secondary);
+}
+
+#app .gm-profile-activity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--gm-radius-sm);
+  background: var(--bg-surface);
+  min-width: 0;
+}
+
+#app .gm-profile-activity-icon {
+  width: 48px;
+  height: 48px;
+  flex: none;
+  box-sizing: border-box;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--bg-app);
+  object-fit: contain;
+}
+
+#app .gm-profile-activity-icon--fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+#app .gm-profile-activity-body {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+#app .gm-profile-activity-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#app .gm-profile-activity-time {
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--success);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

@@ -19,6 +19,7 @@
 | `plugins/group-mesh/backend/files_api.py` | 按空间隔离的共享文件夹、远端浏览、流式传输、物化、镜像与统一刷新 | `FilesApi`、`add_share`、`remove_share`、`refresh_share_roots`、`list_peers`、`list_remote`、`download_remote`、`upload_remote`、`upload_status`、`cancel_upload`、`materialize_remote`、`mirror_share`、`remote_cache`、`clear_remote_cache`、`freshness_spec` |
 | `plugins/group-mesh/backend/chat_api.py` | 多文字频道、签名消息、未读状态、表情回应与聊天附件分块上传/拉取/导出（存储位于 `shell/groupmesh/chat_store.py` 与 `chat_blobs.py`） | `ChatApi`、`list_channels`、`create_channel`、`update_channel`、`list_messages`、`send_message`、`mark_channel_read`、`toggle_reaction`、`chat_begin_attachment_upload`、`chat_append_attachment_chunk`、`chat_finish_attachment_upload`、`chat_abort_attachment_upload`、`fetch_chat_attachment`、`get_chat_attachment_status`、`get_chat_attachment_thumb`、`save_chat_attachment` |
 | `plugins/group-mesh/backend/stickers_api.py` | 表情包分组、本地目录导入、聊天收藏与发送接口（存储位于 `shell/groupmesh/stickers.py`） | `StickersApi`、`list_sticker_packs`、`import_sticker_folder`、`add_sticker_from_chat`、`remove_sticker`、`delete_sticker_pack`、`send_sticker` |
+| `plugins/group-mesh/backend/activity_api.py` | 本机活动探测 API：前台应用/游戏快照（仅本机预览，不跨设备分发） | `ActivityApi`、`get_self_activity` |
 | `plugins/group-mesh/frontend/index.html` | 四类内容面板、常驻横幅、首屏引导、右侧成员抽屉、资料浮卡与内容弹窗 | `#app`、`#gm-banners`、`#onboarding-stage`、`#workspace-stage`、`#gm-content`、`#gm-panels`、`#panel-overview`、`#panel-files`、`#panel-chat`、`#panel-diagnostics`、`#member-drawer`、`#gm-profile-popover`、`#space-hub-modal`、`#invite-modal`、`#announcement-modal`、`#service-modal`、`#pair-modal`、`#recovery-modal`、`#upload-modal`、`#mirror-modal`、`#channel-modal`、`#profile-modal`、`#role-modal` |
 | `plugins/group-mesh/frontend/network-location.html` | 网络位置提供方嵌入页：空间 → 设备 → 共享项（进入共享项内选择文件夹）→ 宿主代开本地目录四步选择，全部文件接口按空间传 `space_id` | `#nl-spaces`、`#nl-peers`、`#nl-shares`、`#nl-share-browser`、`#nl-folder-up`、`#nl-folder-path`、`#nl-folders`、`#nl-folder-select`、`#nl-folder-back`、`#nl-share-selected`、`#nl-dest-input`、`#nl-dest`、`#nl-pick`、`#nl-run`、`#nl-cancel`、`#nl-note`、`cubby:network-location`、`FolderPicker.openDirBrowser`、`list_spaces`、`list_peers`、`list_remote`、`mirror_share` |
 | `plugins/group-mesh/frontend/group-mesh.css` | 插件自有样式与 `--gm-*` 变量 | `--gm-radius`、`--gm-radius-sm`、`--gm-accent-soft`、`--gm-success-soft`、`--gm-warn-soft`、`--gm-danger-soft`、`--gm-drawer-width`、`--gm-peers-width`、`.gm-main`、`.gm-banners`、`.gm-banner`、`.gm-onboarding`、`.gm-workspace`、`.gm-panel`、`.gm-card`、`.gm-tun-strip`、`.gm-announcement`、`.gm-service-grid`、`.gm-remote`、`.gm-member-drawer`、`.gm-person-card`、`.gm-chat-surface`、`.gm-vplayer` |
@@ -38,6 +39,7 @@
 | `plugins/group-mesh/frontend/js/app-members.js` | 成员资料/身份组数据模型与身份组管理弹窗 | `syncProfilesAndRolesFromStatus`、`mergeRolesPayload`、`getMemberProfileInfo`、`openRolesModal`、`toggleMemberRole` |
 | `plugins/group-mesh/frontend/js/app-profile-ui.js` | 成员资料浮卡、资料编辑与头像圆形/横幅矩形裁剪交互 | `openProfilePopover`、`renderProfilePopover`、`openProfileEditModal`、`saveProfileFromModal`、`openProfileCrop`、`bindProfileEditorControls` |
 | `plugins/group-mesh/frontend/js/app-panels.js` | 横幅、引导、概览/诊断面板、治理与成员抽屉渲染 | `renderBanners`、`renderOnboarding`、`renderOverviewPanel`、`renderDiagnosticsPanel`、`renderGovernanceCard`、`renderMemberDrawer` |
+| `plugins/group-mesh/frontend/js/app-activity.js` | 活动轮询与成员列表/个人资料浮卡的展示数据（只读本机接口，不上传、不共享） | `startActivityPreview`、`stopActivityPreview`、`refreshActivityPreview`、`activitySummaryText`、`activityIconUrl` |
 | `plugins/group-mesh/frontend/js/app-chrome.js` | 三侧栏 `cubby:chrome` 上报、视图解析与面板切换 | `pushChrome`、`setPanel`、`resolveViewTarget`、`onChatChannelsChanged` |
 | `plugins/group-mesh/frontend/js/app-sync.js` | 全量渲染、`get_status` 刷新与 `wait_changed` 长轮询 | `renderAll`、`refresh`、`startWatchLoop`、`stopWatchLoop`、`freshnessChanged` |
 | `plugins/group-mesh/frontend/js/app-actions.js` | 弹窗/宿主动作分发、DOM 事件绑定与全局点击委托 | `handleHostAction`、`bindDomEvents`、`handleDelegatedClick`、`openSpaceHub` |
@@ -81,6 +83,7 @@
 | `add_share` / `remove_share` / `refresh_share_roots` | `space_id`（必传）、`share_id?`、`path?`、`read?`、`write?`、`max_bytes?` | `success`、`space_id`、`share_id?`、`roots?`、`scanned_at?`、`action?` | 管理空间本机共享目录及扫描容量 |
 | `list_peers` / `list_remote` / `download_remote` / `upload_remote` / `upload_status` / `cancel_upload` / `materialize_remote` / `mirror_share` / `remote_cache` / `clear_remote_cache` | `space_id`（必传）、`device_id?`、`share_id?`、`path?`、`local_path?`、`remote_path?`、`task_id?`、`destination?`、`overwrite?` | `success`、`space_id` 及对应 `peers`、`shares`、`entries`、`local_path`、`task`、`root`、`fetched`、`unchanged`、`items` | 按空间有效（LCA）ACL 浏览与传输成员共享文件 |
 | `get_node_status` / `get_settings` / `save_settings` | 无 / 设置字典 | `running`、`listening`、`port`、`bind` / 设置键值 | 查询控制面监听地址 / 壳统一设置读写 |
+| `get_self_activity` | 无 | `success`、`supported`、`enabled`、`activity`（`kind`、`source`、`app_id`、`exe`、`name`、`icon`；游戏带 `started_at`/`elapsed_seconds`，音乐带 `title`/`artist`，配置了外部格式时带 `outer`）、`suppressed?` | 读取活动快照：受 `activity_visible`（总开关）、`activity_source`（`auto` 或候选 `app_id`）控制。候选项由 `get_settings_schema` 按当前运行情况动态生成：先游戏（Steam 路径识别，Alt-Tab 后保持到进程退出），再音乐软件，最后其他有可见窗口且含标题的软件；`auto` 时游戏优先、没有游戏时取正在播放的音乐，选中音乐软件且正在播放时覆盖游戏，选中其他软件则展示该软件。外部显示格式按来源 `app_id` 存在设置存储的 `activity_formats` 中：模板只渲染成成员列表外侧的 `outer`（支持 `{name}` = 应用/歌曲名、`{time}` = 已持续时间；个人资料浮卡仍显示默认应用名），只跟随对应应用/游戏/音乐软件，切换来源不复制，换回时自动恢复；`get_settings` 的 `activity_custom_text` 是当前所选来源的模板编辑值。音乐优先读 SMTC（歌名/歌手来自媒体属性）；SMTC 没有会话时，对已知音乐软件（网易云/QQ/酷狗/酷我/汽水/Apple Music/iTunes/Spotify 等）用 WASAPI 会话 State=Active 且峰值不为零判定正在播放，并取可见窗口标题作为歌名。仅本机展示，不跨设备分发 |
 
 壳按名调用的成员：
 
@@ -129,10 +132,11 @@ DOM 结构树（`plugins/group-mesh/frontend/index.html`）：
 14. `js/app-members.js`：资料/身份组模型与角色弹窗，依赖 core、avatars
 15. `js/app-profile-ui.js`：资料浮卡与编辑交互，依赖 core、avatars、members
 16. `js/app-panels.js`：面板与成员抽屉渲染，依赖 core、avatars、members
-17. `js/app-chrome.js`：三侧栏同步与视图切换，依赖 core
-18. `js/app-sync.js`：全量渲染与长轮询，依赖 core、members、panels、profile-ui、chrome
-19. `js/app-actions.js`：动作与事件委托，依赖以上 app-* 模块
-20. `js/app.js`：初始化 `ChromeClient`、注入插件依赖、执行首屏 `get_status` 并启动长轮询
+17. `js/app-activity.js`：本机活动预览轮询与概览卡片渲染，依赖 core
+18. `js/app-chrome.js`：三侧栏同步与视图切换，依赖 core
+19. `js/app-sync.js`：全量渲染与长轮询，依赖 core、members、panels、profile-ui、chrome
+20. `js/app-actions.js`：动作与事件委托，依赖以上 app-* 模块
+21. `js/app.js`：初始化 `ChromeClient`、注入插件依赖、执行首屏 `get_status` 并启动长轮询
 
 动态渲染的类名与属性清单：
 

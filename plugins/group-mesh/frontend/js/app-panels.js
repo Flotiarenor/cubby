@@ -638,9 +638,21 @@
         var prof = getMemberProfileInfo(m.account_pub || '');
         var devs = Array.isArray(m.devices) ? m.devices : [];
         var devSummary = devs.map(function (d) { return d.device_name || '设备'; }).join(' · ');
-        var subText = prof.bio
-          ? prof.bio.replace(/\s+/g, ' ').trim()
-          : (devSummary || (devs.length + ' 台已登记设备'));
+        var isSelfMember = m.account_pub === myAcct;
+        var activity = (isSelfMember && state.activityEnabled !== false) ? state.selfActivity : null;
+        var subText;
+        var subClass = 'gm-member-row-sub';
+        if (activity) {
+          // 有活动时覆盖个人简介，成员列表外侧直接展示“正在玩 X · 已持续 …”。
+          subText = App.activitySummaryText
+            ? App.activitySummaryText(activity)
+            : String(activity.name || '');
+          subClass += ' gm-member-row-sub--activity';
+        } else {
+          subText = prof.bio
+            ? prof.bio.replace(/\s+/g, ' ').trim()
+            : (devSummary || (devs.length + ' 台已登记设备'));
+        }
         var nameStyle = prof.role_color ? (' style="color:' + escapeHtml(prof.role_color) + '"') : '';
         return (
           '<button type="button" class="gm-member-row" data-open-profile="' + escapeHtml(m.account_pub || '') + '">' +
@@ -650,7 +662,7 @@
                 escapeHtml(prof.display_name) +
                 (m.account_pub === myAcct ? '<span class="gm-self-tag">我</span>' : '') +
               '</span>' +
-              '<span class="gm-member-row-sub">' + escapeHtml(subText) + '</span>' +
+              '<span class="' + subClass + '">' + escapeHtml(subText) + '</span>' +
             '</span>' +
           '</button>'
         );

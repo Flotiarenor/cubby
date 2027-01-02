@@ -59,3 +59,14 @@ noiseprotocol==0.3.1
 # 目前不会收集它，打包后 cryptography 导入失败；50.0.1 的 abi3 轮子可正常打包。
 cryptography==50.0.1
 keyring==25.7.0
+
+# --- Windows 系统媒体控制（group-mesh 活动展示读取正在播放的播放器，仅 Windows 安装）---
+winrt-runtime==4.2.1; sys_platform == "win32"
+winrt-Windows.Foundation==4!10.0.28000.3231; sys_platform == "win32"
+winrt-Windows.Foundation.Collections==4!10.0.28000.3231; sys_platform == "win32"
+winrt-Windows.Media.Control==4!10.0.28000.3231; sys_platform == "win32"
+winrt-Windows.Storage.Streams==4!10.0.28000.3231; sys_platform == "win32"
+# WASAPI 音频会话检测（已知音乐软件未开启 SMTC 时兜底）；仅 Windows 安装
+pycaw==20260927; sys_platform == "win32"
+comtypes==1.5.1; sys_platform == "win32"
+psutil==7.2.2; sys_platform == "win32"

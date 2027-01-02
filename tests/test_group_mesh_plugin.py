@@ -61,6 +61,7 @@ EXPECTED_V2_APIS = {
     'publish_service',
     'withdraw_service',
     'wait_changed',
+    'get_self_activity',
     'get_settings',
     'save_settings',
     'add_share',
@@ -142,6 +143,37 @@ class GroupMeshV2PluginTests(unittest.TestCase):
         protected = {p.resolve() for p in plugin.get_protected_paths()}
         self.assertIn((plugin.get_data_root() / 'identity').resolve(), protected)
         self.assertIn((plugin.get_data_root() / 'account').resolve(), protected)
+
+    def test_activity_custom_labels_follow_source_app(self) -> None:
+        plugin = self._boot_plugin('activity_labels')
+        api = plugin.register_api()
+        dsh = 'app:d:\\demo\\dsh.exe'
+        self.assertTrue(api['save_settings']({'activity_source': dsh, 'activity_custom_text': '正在填写提示词'})['success'])
+        self.assertEqual(api['get_settings']()['activity_custom_text'], '正在填写提示词')
+        # 切到别的来源：旧文案不会带过去
+        self.assertTrue(api['save_settings']({'activity_source': 'music:qqmusic.exe', 'activity_custom_text': '正在填写提示词'})['success'])
+        self.assertEqual(api['get_settings']()['activity_custom_text'], '')
+        # 换回原来源：它自己的文案自动恢复
+        self.assertTrue(api['save_settings']({'activity_source': dsh, 'activity_custom_text': ''})['success'])
+        self.assertEqual(api['get_settings']()['activity_custom_text'], '正在填写提示词')
+        # 在同一来源下改成新文案
+        self.assertTrue(api['save_settings']({'activity_source': dsh, 'activity_custom_text': '正在写代码'})['success'])
+        self.assertEqual(api['get_settings']()['activity_custom_text'], '正在写代码')
+        # 清空：恢复默认文案
+        self.assertTrue(api['save_settings']({'activity_source': dsh, 'activity_custom_text': ''})['success'])
+        self.assertEqual(api['get_settings']()['activity_custom_text'], '')
+        # 弹窗里清空旧来源模板后直接切换并保存：删除与新来源模板在同一次保存里落盘
+        self.assertTrue(api['save_settings']({'activity_source': dsh, 'activity_custom_text': '正在写代码'})['success'])
+        self.assertTrue(api['save_settings']({'activity_source': 'music:qqmusic.exe', 'activity_custom_text': '正在优雅地听{name}'})['success'])
+        res = api['save_settings']({
+            'activity_source': 'music:qqmusic.exe',
+            'activity_custom_text': '正在优雅地听{name}',
+            '__option_drafts': {'activity_source': {dsh: {'activity_custom_text': ''}}},
+        })
+        self.assertTrue(res['success'])
+        formats = plugin.setting('activity_formats') or {}
+        self.assertNotIn(dsh, formats)
+        self.assertEqual(formats.get('music:qqmusic.exe'), '正在优雅地听{name}')
 
     def test_device_pairing_confirmation_and_personal_space_auto_enrollment(self) -> None:
         primary = self._boot_plugin('primary')

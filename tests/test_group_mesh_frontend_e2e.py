@@ -116,6 +116,7 @@ class GroupMeshV2FrontendE2ETest(unittest.TestCase):
             '    if (method === "remote_cache") return Promise.resolve({success:true, items:[], total_bytes:0});\n'
             '    if (method === "get_space_history") return Promise.resolve({success:true, history:[{roster_id:"abcdef1234567890", version:1, subnet:"100.88.14.0/24", policy_version:1, created_at:1700000000, is_head:true}]});\n'
             '    if (method === "get_invite") return Promise.resolve({success:true, invite:"cubby:stub_invite_code"});\n'
+            '    if (method === "get_self_activity") return Promise.resolve({success:true, supported:true, activity:{kind:"game", source:"steam", app_id:"steam:730", exe:"D:/SteamLibrary/steamapps/common/Counter-Strike 2/cs2.exe", name:"Counter-Strike 2", started_at:1700000000, elapsed_seconds:3725, icon:null}});\n'
             '    if (method === "wait_changed") return new Promise(function(){});\n'
             '    return Promise.resolve({success:true});\n'
             '  }\n'
@@ -247,6 +248,11 @@ class GroupMeshV2FrontendE2ETest(unittest.TestCase):
         self.assertIn('阿泽平板', text_for(self.driver, 'pair-requests-banner'))
         self.assertIn('并发分叉', text_for(self.driver, 'conflict-banner'))
         self.assertIn('小林', text_for(self.driver, 'pending-join-banner'))
+        # 活动不占空间大厅卡片：只在成员列表外侧覆盖简介，并在个人资料浮卡中展示。
+        self.assertEqual(
+            self.driver.execute_script("return document.getElementById('activity-self-card') ? 1 : 0;"),
+            0,
+        )
 
         # 切换到 diagnostics 频道并展开右侧按人聚合成员侧栏
         self.driver.execute_script(
@@ -258,7 +264,14 @@ class GroupMeshV2FrontendE2ETest(unittest.TestCase):
             "  origin: location.origin, source: window}));"
         )
         self.assertTrue(wait_until(lambda: '端到端加密' in text_for(self.driver, 'account-diag-body')))
-        self.assertTrue(wait_until(lambda: '随身本' in text_for(self.driver, 'member-drawer-body')))
+        self.assertTrue(wait_until(lambda: '正在玩 Counter-Strike 2' in text_for(self.driver, 'member-drawer-body')))
+        self.assertNotIn('已持续', text_for(self.driver, 'member-drawer-body'))
+        self.driver.execute_script(
+            "document.querySelector('#member-drawer-body .gm-member-row[data-open-profile=\"acct_owner\"]').click();"
+        )
+        self.assertTrue(wait_until(lambda: '正在玩 Counter-Strike 2' in text_for(self.driver, 'profile-popover')))
+        self.assertIn('已持续 1 小时 2 分', text_for(self.driver, 'profile-popover'))
+        self.assertIn('随身本', text_for(self.driver, 'profile-popover'))
 
 
 if __name__ == '__main__':

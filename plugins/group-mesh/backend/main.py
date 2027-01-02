@@ -22,6 +22,7 @@ _tun_api = load_sibling(__file__, 'tun_api', 'group_mesh')
 _files_api = load_sibling(__file__, 'files_api', 'group_mesh')
 _chat_api = load_sibling(__file__, 'chat_api', 'group_mesh')
 _stickers_api = load_sibling(__file__, 'stickers_api', 'group_mesh')
+_activity_api = load_sibling(__file__, 'activity_api', 'group_mesh')
 
 
 class GroupMeshPlugin(PluginBase):
@@ -51,6 +52,11 @@ class GroupMeshPlugin(PluginBase):
             rules,
             chat_api=self.chat,
             is_protected=self.is_protected_path,
+        )
+        self.activity = _activity_api.ActivityApi(
+            rules,
+            setting_getter=self.setting,
+            formats_getter=lambda: self.setting('activity_formats'),
         )
 
     def register_api(self) -> Dict[str, Callable]:
@@ -146,7 +152,22 @@ class GroupMeshPlugin(PluginBase):
             'publish_manual_lan_room': self.tun.publish_manual_lan_room,
             'withdraw_lan_room': self.tun.withdraw_lan_room,
             'get_lan_gateway_status': self.tun.get_lan_gateway_status,
+            'get_self_activity': self.activity.get_self_activity,
         }
+
+    def get_settings_schema(self) -> List[Dict[str, Any]]:
+        """壳设置弹窗每次打开时调用：活动来源下拉框按当前运行的应用动态生成。"""
+        return _const.build_settings_schema(self.activity.source_options())
+
+    def get_settings(self) -> Dict[str, Any]:
+        return self.activity.get_settings_with_formats(super().get_settings())
+
+    def save_settings(self, settings: Dict[str, Any]) -> Dict[str, Any]:
+        return self.activity.apply_save(
+            settings,
+            super().save_settings,
+            lambda formats: self.update_setting('activity_formats', formats),
+        )
 
     # ── 壳按名调用的钩子 ──────────────────────────────────────────────────
 

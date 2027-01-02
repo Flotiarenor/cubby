@@ -38,6 +38,8 @@
   var bindDomEvents = App.bindDomEvents;
   var pushChrome = App.pushChrome;
   var handleHostAction = App.handleHostAction;
+  var startActivityPreview = App.startActivityPreview;
+  var stopActivityPreview = App.stopActivityPreview;
 
   function postChrome(payload) {
     if (!window.ChromeClient || typeof window.ChromeClient.post !== 'function') { return; }
@@ -59,6 +61,7 @@
           }).catch(function () {});
         }
         startWatchLoop();
+        if (typeof startActivityPreview === 'function') { startActivityPreview(); }
       });
     }
     if (typeof window.PluginLifecycle.onHide === 'function') {
@@ -66,6 +69,7 @@
         state.visible = false;
         if (window.GroupMeshChat) { window.GroupMeshChat.setVisible(false); }
         stopWatchLoop();
+        if (typeof stopActivityPreview === 'function') { stopActivityPreview(); }
         if (window.GroupMeshFiles) { window.GroupMeshFiles.stopPolling(); }
       });
     }
@@ -74,6 +78,7 @@
         state.disposed = true;
         state.visible = false;
         stopWatchLoop();
+        if (typeof stopActivityPreview === 'function') { stopActivityPreview(); }
         if (window.GroupMeshFiles) { window.GroupMeshFiles.stopPolling(); }
         if (window.GroupMeshChat) { window.GroupMeshChat.stopPolling(); }
         if (window.GroupMeshLan) { window.GroupMeshLan.stopPolling(); }
@@ -161,6 +166,7 @@
     bindDomEvents();
     bindLifecycle();
     setPanel('overview');
+    if (typeof startActivityPreview === 'function') { startActivityPreview(); }
     refresh().then(function () {
       startWatchLoop();
     });

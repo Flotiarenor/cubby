@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 
 from shell.groupmesh.agent_bridge import MeshError
 
@@ -45,7 +45,7 @@ class MeshRules:
 
 RULES = MeshRules()
 
-SETTINGS_SCHEMA: List[Dict[str, Any]] = [
+_BASE_SETTINGS_SCHEMA: List[Dict[str, Any]] = [
     {
         'key': 'port',
         'label': '监听端口',
@@ -145,3 +145,59 @@ SETTINGS_SCHEMA: List[Dict[str, Any]] = [
         'help': '物化占位文件首次读取时允许自动拉取的最大体积（0 表示不限制）。',
     },
 ]
+
+_DEFAULT_SOURCE_OPTIONS: List[Dict[str, Any]] = [
+    {'value': 'auto', 'label': '自动（游戏优先）'},
+]
+
+
+def _activity_fields(source_options: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+    options = list(source_options) if source_options else list(_DEFAULT_SOURCE_OPTIONS)
+    return [
+        {
+            'key': 'activity_visible',
+            'label': '展示当前活动',
+            'type': 'switch',
+            'default': True,
+            'section': 'activity',
+            'sectionTitle': '活动展示',
+            'sectionDescription': '在成员列表与个人资料页展示活动；成员列表里会用活动覆盖个人简介的位置。',
+            'sectionOrder': 30,
+            'order': 10,
+            'help': '关闭后不展示任何活动；开启后按下面的选择展示。',
+        },
+        {
+            'key': 'activity_source',
+            'label': '选择展示',
+            'type': 'select',
+            'default': 'auto',
+            'options': options,
+            'section': 'activity',
+            'sectionTitle': '活动展示',
+            'sectionDescription': '在成员列表与个人资料页展示活动；成员列表里会用活动覆盖个人简介的位置。',
+            'sectionOrder': 30,
+            'order': 20,
+            'help': '优先列出正在运行的游戏与音乐软件，其次是其他软件。默认为自动：游戏优先，没有游戏时展示正在播放的音乐；选中音乐软件后优先展示它，选中其他软件则展示该软件。',
+        },
+        {
+            'key': 'activity_custom_text',
+            'label': '外部显示格式',
+            'type': 'text',
+            'default': '',
+            'placeholder': '例如：我爬塔 / 爬塔{time} / 正在优雅地听{name}',
+            'section': 'activity',
+            'sectionTitle': '活动展示',
+            'sectionDescription': '在成员列表与个人资料页展示活动；成员列表里会用活动覆盖个人简介的位置。',
+            'sectionOrder': 30,
+            'order': 30,
+            'help': '只改成员列表外侧的文案，个人资料里仍显示原来的应用名。支持 {name}（应用名或歌名）与 {time}（已持续时间）；每个应用/游戏/音乐软件分别保存，切换来源不会带上，换回时自动恢复，留空恢复默认。刚在上方切换来源时，先保存一次再回来填写。',
+        },
+    ]
+
+
+def build_settings_schema(source_options: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+    """生成完整设置 schema；``source_options`` 为活动下拉框的动态候选项。"""
+    return [*_BASE_SETTINGS_SCHEMA, *_activity_fields(source_options)]
+
+
+SETTINGS_SCHEMA: List[Dict[str, Any]] = build_settings_schema()

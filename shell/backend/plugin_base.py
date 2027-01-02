@@ -537,6 +537,14 @@ class PluginBase(ABC):
         """
         return mask_secrets(self.settings_schema, self._raw_settings())
 
+    def get_settings_schema(self) -> List[Dict[str, Any]]:
+        """壳设置弹窗读取字段声明的入口；默认返回静态 ``settings_schema``。
+
+        需要动态选项的插件可覆写本方法（例如按当前运行的应用生成下拉候选项）；
+        基类的读写校验仍使用类上的静态 ``settings_schema``。
+        """
+        return self.settings_schema
+
     def save_settings(self, settings: Dict[str, Any]) -> Dict[str, Any]:
         """按 `settings_schema` 校验、写入 SettingsStore、检测变更并通知插件。
 

@@ -315,6 +315,9 @@
     var target = resolveViewTarget(requested);
     applyViewTarget(target);
     pushChrome();
+    if (state.panel === 'overview' && typeof App.refreshActivityPreview === 'function') {
+      App.refreshActivityPreview();
+    }
   }
 
   function onChatChannelsChanged() {

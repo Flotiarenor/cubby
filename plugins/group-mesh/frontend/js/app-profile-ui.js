@@ -66,6 +66,41 @@
         : (prof.system_role === 'member')
     );
     var devices = (member && Array.isArray(member.devices)) ? member.devices : [];
+    var selfActivity = (isSelf && state.activityEnabled !== false) ? state.selfActivity : null;
+    var activityHtml = '';
+    if (selfActivity) {
+      var actIcon = App.activityIconUrl ? App.activityIconUrl(selfActivity.icon) : '';
+      var actName = String(selfActivity.name || '应用');
+      var actElapsed = selfActivity.kind !== 'music' && typeof App.formatActivityElapsed === 'function'
+        ? App.formatActivityElapsed(selfActivity.elapsed_seconds)
+        : '';
+      var actPrefix = selfActivity.kind === 'game' ? '正在玩 ' : (selfActivity.kind === 'music' ? '正在听 ' : '正在用 ');
+      if (selfActivity.kind === 'custom') { actPrefix = ''; }
+      var actTitle = actPrefix + actName;
+      var actDetail = '';
+      if (selfActivity.kind === 'music') {
+        if (selfActivity.title) {
+          actDetail = String(selfActivity.title) + (selfActivity.artist ? ' - ' + String(selfActivity.artist) : '');
+        }
+      } else if (selfActivity.kind !== 'custom' && actElapsed) {
+        actDetail = '已持续 ' + actElapsed;
+      }
+      activityHtml =
+        '<div class="gm-profile-activity">' +
+          (actIcon
+            ? '<img class="gm-profile-activity-icon" src="' + escapeHtml(actIcon) + '" alt="">'
+            : '<span class="gm-profile-activity-icon gm-profile-activity-icon--fallback" aria-hidden="true">' +
+                escapeHtml(actName.slice(0, 1)) + '</span>') +
+          '<div class="gm-profile-activity-body">' +
+            '<div class="gm-profile-activity-name" title="' + escapeHtml(actTitle) + '">' +
+              escapeHtml(actTitle) +
+            '</div>' +
+            (actDetail
+              ? '<div class="gm-profile-activity-time">' + escapeHtml(actDetail) + '</div>'
+              : '') +
+          '</div>' +
+        '</div>';
+    }
 
     var pills = [];
     pills.push(
@@ -167,6 +202,7 @@
         '<div class="gm-profile-bio' + (prof.bio ? '' : ' is-empty') + '">' +
           escapeHtml(prof.bio || (isSelf ? '点击「编辑资料」写一句个人简介吧' : '暂无个人简介')) +
         '</div>' +
+        activityHtml +
         '<div class="gm-profile-pills">' + pills.join('') + '</div>' +
         tagPickerHtml +
         (devices.length
