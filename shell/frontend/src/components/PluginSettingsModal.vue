@@ -37,6 +37,10 @@ const emit = defineEmits<{
 
 const overlayRef = ref<HTMLElement | null>(null)
 const dialogRef = ref<HTMLElement | null>(null)
+interface DirectoryFieldHandle {
+  commitNetworkLocations?: () => Promise<boolean>
+}
+const directoryFieldRefs = ref<DirectoryFieldHandle[] | null>(null)
 const { focusFirstField } = useDialogFocus({
   overlay: overlayRef,
   container: dialogRef,
@@ -398,6 +402,16 @@ async function saveSettings(): Promise<void> {
       return
     }
     toastSuccess('设置已保存')
+    const fields = Array.isArray(directoryFieldRefs.value)
+      ? directoryFieldRefs.value
+      : (directoryFieldRefs.value ? [directoryFieldRefs.value] : [])
+    for (const field of fields) {
+      try {
+        await field?.commitNetworkLocations?.()
+      } catch {
+        /* 来源登记提交失败不影响设置已保存 */
+      }
+    }
     emit('saved')
     emit('close')
   } catch (e) {
@@ -580,6 +594,7 @@ onMounted(async () => {
                 :empty-text="field.emptyText || '未添加任何目录'"
                 :local-only="field.local_only === true"
                 :mount="dialogRef"
+                ref="directoryFieldRefs"
                 @update:paths="setDirectoryPaths(field.key, $event)"
               />
 

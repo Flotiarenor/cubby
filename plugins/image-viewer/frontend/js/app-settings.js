@@ -222,6 +222,10 @@ Object.assign(ImageViewer.prototype, {
                 });
                 if (this.currentPath) await Bridge.call('clear_folder_settings', this.currentPath);
             }
+            if (!isFolderOnly && this.rootsPicker
+                && typeof this.rootsPicker.commitNetworkLocations === 'function') {
+                await this.rootsPicker.commitNetworkLocations();
+            }
             this._clearSettingsErrors();
             this.currentSettings = {
                 ...(this.currentSettings || {}), ...settings,

@@ -325,6 +325,28 @@ window.FolderPicker = (function () {
     }
   }
 
+  /** 合并登记：只写入当前列表里的来源，并删除已从本列表移除的目录登记。 */
+  function reconcileNetworkLocations(current, currentPaths, sources, removedKeys) {
+    const byKey = new Map();
+    const removed = removedKeys instanceof Set ? removedKeys : new Set();
+    (Array.isArray(current) ? current : []).forEach((item) => {
+      const localPath = normalize(item && item.localPath);
+      if (localPath) byKey.set(networkKey(localPath), item);
+    });
+    (currentPaths || []).forEach((path) => {
+      const cleanPath = normalize(path);
+      if (!cleanPath) return;
+      const key = networkKey(cleanPath);
+      const source = sources.get(key);
+      if (source) byKey.set(key, Object.assign({ localPath: cleanPath }, source));
+      else if (removed.has(key)) byKey.delete(key);
+    });
+    removed.forEach((key) => {
+      if (!sources.has(key)) byKey.delete(key);
+    });
+    return Array.from(byKey.values());
+  }
+
   /**
    * 提供方 → 宿主 的「请帮我打开目录选择器」请求。
    *
@@ -523,6 +545,8 @@ window.FolderPicker = (function () {
     // 本地目录 → 来源描述（团体 / 用户 / 共享目录 / 下级目录）。从壳级登记异步载入，
     // 载入后重绘；保存设置或重启应用后仍能把目录行显示为「网络位置」。
     const networkSources = new Map();
+    // 只在设置保存成功时提交登记：取消/关闭弹窗不会把“移除网络位置”写进壳登记。
+    const removedPaths = new Set();
 
     loadNetworkLocations().then((list) => {
       let changed = false;
@@ -578,14 +602,7 @@ window.FolderPicker = (function () {
       listBox.innerHTML = rows || `<div class="iv-roots-empty">${Utils.escapeHtml(options.emptyText || '未添加任何目录')}</div>`;
       listBox.querySelectorAll('.iv-root-remove').forEach((btn) => {
         btn.addEventListener('click', () => {
-          const removed = paths.splice(Number(btn.dataset.index), 1);
-          if (removed.length && networkSources.has(networkKey(removed[0]))) {
-            networkSources.delete(networkKey(removed[0]));
-            networkLabels.delete(normalize(removed[0]));
-            void deleteNetworkLocation(removed[0]);
-          }
-          render();
-          notify();
+          removePath(btn.dataset.index);
         });
       });
     }
@@ -611,6 +628,31 @@ window.FolderPicker = (function () {
       render();
       notify();
       return true;
+    }
+
+    function removePath(index) {
+      const removed = paths.splice(Number(index), 1);
+      if (removed.length) {
+        const key = networkKey(removed[0]);
+        networkSources.delete(key);
+        networkLabels.delete(normalize(removed[0]));
+        removedPaths.add(key);
+      }
+      render();
+      notify();
+    }
+
+    async function commitNetworkLocations() {
+      if (!window.Bridge || typeof Bridge.callSystem !== 'function') return false;
+      try {
+        const current = await loadNetworkLocations();
+        const next = reconcileNetworkLocations(current, paths, networkSources, removedPaths);
+        await Bridge.callSystem('system_set_network_locations', next);
+        removedPaths.clear();
+        return true;
+      } catch (e) {
+        return false;
+      }
     }
 
     addBtn.addEventListener('click', () => { if (addPath(input.value)) input.value = ''; });
@@ -640,8 +682,9 @@ window.FolderPicker = (function () {
       if (addPath(picked.path)) {
         if (picked.label) networkLabels.set(normalize(picked.path), picked.label);
         if (picked.source) {
-          networkSources.set(networkKey(picked.path), picked.source);
-          void saveNetworkLocation(picked.path, picked.source);
+          const key = networkKey(picked.path);
+          networkSources.set(key, picked.source);
+          removedPaths.delete(key);
         }
         render();
       }
@@ -654,6 +697,8 @@ window.FolderPicker = (function () {
       input,
       render,
       addPath,
+      removePath,
+      commitNetworkLocations,
       getPaths: () => paths,
       setPaths(list) {
         paths.length = 0;
@@ -683,6 +728,7 @@ window.FolderPicker = (function () {
     loadNetworkLocations,
     saveNetworkLocation,
     deleteNetworkLocation,
+    reconcileNetworkLocations,
     providerRow,
   };
 })();
