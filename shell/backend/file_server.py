@@ -38,6 +38,7 @@ from shell.backend.auth import (
 )
 from shell.backend.file_dialog import pick_path
 from shell.backend.media_catalog import classify_file, list_subdirectories
+from shell.backend.network_locations import NetworkLocationStore
 from shell.backend.paths import get_config_dir
 from shell.backend.plugin_manager import PluginManager
 from shell.backend.principal import (
@@ -52,13 +53,31 @@ from shell.backend.protected_paths import normalize as normalize_path
 from shell.backend.shell_info import ShellInfo, background_library_dir
 from shell.backend.shell_prefs import ShellPrefs
 from shell.backend.window_state import (
+    close_window as window_close,
+)
+from shell.backend.window_state import (
     get_state as window_get_fullscreen,
+)
+from shell.backend.window_state import (
+    get_window_state as window_get_state,
+)
+from shell.backend.window_state import (
+    minimize_window as window_minimize,
 )
 from shell.backend.window_state import (
     set_fullscreen as window_set_fullscreen,
 )
 from shell.backend.window_state import (
+    start_window_drag as window_start_drag,
+)
+from shell.backend.window_state import (
+    start_window_resize as window_start_resize,
+)
+from shell.backend.window_state import (
     toggle_fullscreen as window_toggle_fullscreen,
+)
+from shell.backend.window_state import (
+    toggle_maximize_window as window_toggle_maximize,
 )
 
 log = logging.getLogger(__name__)
@@ -137,10 +156,12 @@ _PLUGIN_BOOTSTRAP_SCRIPT = (
     # 插件侧不写代码；据此让出底色的规则在 base.css。
     'var sg = pd.getAttribute("data-shell-glass") || "off";'
     'document.documentElement.setAttribute("data-shell-glass", sg);'
+    'document.documentElement.classList.toggle("has-bg-image", pd.classList.contains("has-bg-image") || sg === "on");'
     'new MutationObserver(function(){'
     'var nsg = pd.getAttribute("data-shell-glass") || "off";'
     'document.documentElement.setAttribute("data-shell-glass", nsg);'
-    '}).observe(pd, {attributes:true,attributeFilter:["data-shell-glass"]});'
+    'document.documentElement.classList.toggle("has-bg-image", pd.classList.contains("has-bg-image") || nsg === "on");'
+    '}).observe(pd, {attributes:true,attributeFilter:["data-shell-glass","class"]});'
     # 壳的外观变量：写进本页根元素，并**记住写下过哪些键**。
     # 记住是为了能在下一次广播里清掉不再出现的键 —— 只写不清的话，设置页"恢复默认"
     # 清掉的变量会一直挂在插件页根元素上，压住 variables.css 的默认值。
@@ -570,6 +591,20 @@ _ADMIN_ONLY_API = frozenset({
     # 读路径是 serve_shell 注入为首屏状态，因此非管理员页面照常拿到生效值。
     'system_get_shell_prefs',
     'system_set_shell_prefs',
+    # 网络位置来源元数据：包含本地目录绝对路径与用户 / 共享目录名称，读路径是
+    # 壳级事实，写路径直接写壳自己的配置文件，因此与壳偏好同属管理员专属。
+    'system_get_network_locations',
+    'system_set_network_locations',
+    # 窗口控制会直接操作宿主桌面窗口：关闭会结束宿主进程，最小化/最大化/原生拖动
+    # 也会干扰正在使用这台机器的人。只读的 system_get_window_state /
+    # system_get_window_fullscreen 不在此列，前端用它们判断浏览器模式与同步状态。
+    'system_toggle_fullscreen',
+    'system_set_window_fullscreen',
+    'system_minimize_window',
+    'system_toggle_maximize_window',
+    'system_close_window',
+    'system_start_window_drag',
+    'system_start_window_resize',
     'system_clear_thumb_caches',
     'system_open_log_dir',
     # 应用内检查更新：会联网访问 GitHub、把安装包写进 `<数据根>/updates/`，并且（后续版本）
@@ -620,6 +655,7 @@ def create_app(config: dict, plugin_manager: PluginManager) -> Flask:
     # 写路径走 system_set_shell_prefs（见 shell/backend/shell_prefs.py）。
     # 桌面模式在 main.py 建**同一个配置目录**的实例，两边共用同一份落盘与同一把锁。
     shell_prefs = ShellPrefs(str(get_config_dir()))
+    network_locations = NetworkLocationStore(str(get_config_dir()))
 
     def _protected_paths() -> List[Path]:
         r"""当前必须拒绝返回的路径：壳自己的凭据 + 插件申报的受保护路径。
@@ -862,6 +898,12 @@ def create_app(config: dict, plugin_manager: PluginManager) -> Flask:
             'system_toggle_fullscreen': window_toggle_fullscreen,
             'system_set_window_fullscreen': window_set_fullscreen,
             'system_get_window_fullscreen': window_get_fullscreen,
+            'system_get_window_state': window_get_state,
+            'system_minimize_window': window_minimize,
+            'system_toggle_maximize_window': window_toggle_maximize,
+            'system_close_window': window_close,
+            'system_start_window_drag': window_start_drag,
+            'system_start_window_resize': window_start_resize,
             # 插件设置弹窗里 type:"directory" 字段的浏览入口（shell/folder-picker.js）：
             # 浏览本机绝对路径，走共享基建（与 image-viewer 的 browse_dir 同一套实现；
             # 空路径/哨兵 = 盘符层）。管理员专属，判据见 `_ADMIN_ONLY_API`。
@@ -883,6 +925,8 @@ def create_app(config: dict, plugin_manager: PluginManager) -> Flask:
             # 读路径是 serve_shell 注入的 __CUBBY_SHELL_STATE__（零往返）。
             'system_get_shell_prefs': shell_prefs.read,
             'system_set_shell_prefs': shell_prefs.apply_patch,
+            'system_get_network_locations': network_locations.read,
+            'system_set_network_locations': network_locations.set_locations,
         })
         # 统一刷新基建（同步 / 校验）：方法表来自 plugin_manager 一处定义，
         # 桌面模式的 ShellAPI 更新同一张表（见 freshness_api_methods 的说明）
@@ -1142,6 +1186,51 @@ def create_app(config: dict, plugin_manager: PluginManager) -> Flask:
     def serve_file(filepath):
         # 兼容旧路径：/files/<path>
         return serve_media_file(filepath, request.args.get('plugin', ''))
+
+    @app.route('/api/group-mesh/chat-blob/<space_id>/<sha256>')
+    def serve_group_mesh_chat_blob(space_id: str, sha256: str):
+        instance = plugin_manager.get_plugin_instance('group-mesh')
+        chat_api = getattr(instance, 'chat', None) if instance is not None else None
+        blobs = getattr(chat_api, 'blobs', None) if chat_api is not None else None
+        if blobs is None:
+            abort(404)
+        try:
+            info = blobs.get_attachment_preview_info(space_id, sha256)
+        except Exception:
+            abort(403)
+        if not isinstance(info, dict) or not info.get('success'):
+            abort(404)
+        blob_path = blobs.blob_path(space_id, sha256)
+        if blob_path is None or not blob_path.is_file():
+            abort(404)
+        raw_headers = info.get('headers')
+        headers: dict = raw_headers if isinstance(raw_headers, dict) else {}
+        content_type = str(headers.get('Content-Type') or 'application/octet-stream')
+        resp = send_file(blob_path, mimetype=content_type, conditional=True)
+        resp.headers['X-Content-Type-Options'] = 'nosniff'
+        resp.headers['Cache-Control'] = 'private, max-age=86400'
+        disposition = headers.get('Content-Disposition')
+        if isinstance(disposition, str) and disposition:
+            resp.headers['Content-Disposition'] = disposition
+        return resp
+
+    @app.route('/api/group-mesh/sticker-blob/<sha256>')
+    def serve_group_mesh_sticker_blob(sha256: str):
+        instance = plugin_manager.get_plugin_instance('group-mesh')
+        stickers_api = getattr(instance, 'stickers', None) if instance is not None else None
+        store = getattr(stickers_api, 'store', None) if stickers_api is not None else None
+        if store is None:
+            abort(404)
+        try:
+            blob_path, mime = store.resolve_blob_for_http(sha256)
+        except Exception:
+            abort(404)
+        if blob_path is None or not blob_path.is_file():
+            abort(404)
+        resp = send_file(blob_path, mimetype=mime, conditional=True)
+        resp.headers['X-Content-Type-Options'] = 'nosniff'
+        resp.headers['Cache-Control'] = 'private, max-age=86400'
+        return resp
 
     @app.route('/file')
     def serve_file_query():

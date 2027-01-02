@@ -63,6 +63,42 @@ class ChromeToolbarPlacementTest(unittest.TestCase):
         self.assertTrue(any('未知字段' in error for error in errors), errors)
 
 
+class ChromeNavHeaderActionTest(unittest.TestCase):
+    def _errors(self, header_action: object) -> list:
+        return _check_chrome_schema(
+            {
+                'chrome': {
+                    'brand': {'icon': 'icon:test', 'title': '测试'},
+                    'nav': [{
+                        'id': 'g',
+                        'headerAction': header_action,
+                        'items': [{'id': 'i', 'label': '项'}],
+                    }],
+                }
+            },
+            'p',
+        )
+
+    def test_valid_header_action_is_accepted(self):
+        self.assertEqual(
+            self._errors({'id': 'new-channel', 'title': '新建频道', 'icon': 'icon:plus'}),
+            [],
+        )
+
+    def test_invalid_header_action_is_reported(self):
+        bad_cases = (
+            (['new-channel'], 'headerAction 必须是对象'),
+            ({'id': 'New Channel', 'title': '新建'}, 'headerAction.id'),
+            ({'id': 'new', 'title': '   '}, 'headerAction.title'),
+            ({'id': 'new', 'title': '新建', 'icon': 'plus'}, 'headerAction.icon'),
+            ({'id': 'new', 'title': '新建', 'mystery': 1}, '未知字段'),
+        )
+        for action, needle in bad_cases:
+            with self.subTest(action=action):
+                errors = self._errors(action)
+                self.assertTrue(any(needle in error for error in errors), errors)
+
+
 _CHROME_BASE = {
     'brand': {'icon': 'icon:test', 'title': '测试'},
     'nav': [{'id': 'g', 'items': [{'id': 'i', 'label': '项'}]}],
@@ -154,12 +190,16 @@ class RemovedChromeFieldsTests(unittest.TestCase):
         self.assertTrue(any('未知字段' in error and 'content' in error for error in errors),
                         errors)
 
-    def test_nav_dynamic_is_unknown_field(self):
-        errors = self._errors(nav=[{
+    def test_nav_dynamic_accepts_bool_and_rejects_non_bool(self):
+        ok_errors = self._errors(nav=[{
             'id': 'g', 'dynamic': True, 'items': [{'id': 'i', 'label': '项'}],
         }])
-        self.assertTrue(any('未知字段' in error and 'dynamic' in error for error in errors),
-                        errors)
+        self.assertEqual(ok_errors, [], ok_errors)
+        bad_errors = self._errors(nav=[{
+            'id': 'g', 'dynamic': 'yes', 'items': [{'id': 'i', 'label': '项'}],
+        }])
+        self.assertTrue(any('dynamic' in error and 'true/false' in error for error in bad_errors),
+                        bad_errors)
 
     def test_status_kind_text_is_rejected(self):
         errors = self._errors(status={'kind': 'text'})

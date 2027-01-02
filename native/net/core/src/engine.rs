@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
@@ -13,12 +14,184 @@ use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::config::{ConfigError, Ipv4Cidr, TunnelConfig};
-use crate::ipc::{TunnelStatus, VirtualSpaceStatus};
+use crate::ipc::{BroadcastDropCounters, TunnelStatus, VirtualSpaceStatus};
 use crate::peer_table::PeerTable;
 
 const BUFFER_SIZE: usize = 70_000;
 const TIMER_TICK_INTERVAL: Duration = Duration::from_millis(250);
 const MAX_FLUSH_PACKETS: usize = 256;
+const RAW_REFLECT_MAX_LEN: usize = 1400;
+const RAW_SPACE_RATE: f64 = 30.0;
+const RAW_SPACE_BURST: f64 = 60.0;
+const RAW_PEER_RATE: f64 = 10.0;
+const RAW_PEER_BURST: f64 = 10.0;
+const RAW_TOTAL_RATE: f64 = 100.0;
+const RAW_TOTAL_BURST: f64 = 100.0;
+const RAW_MINECRAFT_MULTICAST: Ipv4Addr = Ipv4Addr::new(224, 0, 2, 60);
+const RAW_MINECRAFT_PORT: u16 = 4445;
+
+#[derive(Debug, Clone)]
+struct TokenBucket {
+    tokens: f64,
+    capacity: f64,
+    rate: f64,
+    last: Instant,
+}
+
+impl TokenBucket {
+    fn new(rate: f64, burst: f64, now: Instant) -> Self {
+        Self {
+            tokens: burst,
+            capacity: burst,
+            rate,
+            last: now,
+        }
+    }
+
+    fn refill(&mut self, now: Instant) {
+        let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
+        if elapsed > 0.0 {
+            self.tokens = (self.tokens + elapsed * self.rate).min(self.capacity);
+            self.last = now;
+        }
+    }
+}
+
+struct SpaceRawState {
+    space_bucket: TokenBucket,
+    peer_buckets: HashMap<String, TokenBucket>,
+    reflected: u64,
+    dropped: BroadcastDropCounters,
+}
+
+impl SpaceRawState {
+    fn new(now: Instant) -> Self {
+        Self {
+            space_bucket: TokenBucket::new(RAW_SPACE_RATE, RAW_SPACE_BURST, now),
+            peer_buckets: HashMap::new(),
+            reflected: 0,
+            dropped: BroadcastDropCounters::default(),
+        }
+    }
+}
+
+struct RawReflectState {
+    spaces: BTreeMap<String, SpaceRawState>,
+    total_bucket: TokenBucket,
+}
+
+impl RawReflectState {
+    fn new() -> Self {
+        let now = Instant::now();
+        Self {
+            spaces: BTreeMap::new(),
+            total_bucket: TokenBucket::new(RAW_TOTAL_RATE, RAW_TOTAL_BURST, now),
+        }
+    }
+
+    fn reconcile(&mut self, config: &TunnelConfig, now: Instant) {
+        let active: BTreeSet<String> = config
+            .enabled_virtual_spaces()
+            .into_iter()
+            .filter(|space| space.lan_broadcast_reflect)
+            .map(|space| space.space_id.clone())
+            .collect();
+        self.spaces.retain(|id, _| active.contains(id));
+        for id in active {
+            self.spaces
+                .entry(id)
+                .or_insert_with(|| SpaceRawState::new(now));
+        }
+    }
+
+    fn ensure_space(&mut self, space_id: &str, now: Instant) -> &mut SpaceRawState {
+        self.spaces
+            .entry(space_id.to_owned())
+            .or_insert_with(|| SpaceRawState::new(now))
+    }
+
+    fn reflected(&self, space_id: &str) -> u64 {
+        self.spaces
+            .get(space_id)
+            .map(|state| state.reflected)
+            .unwrap_or(0)
+    }
+
+    fn dropped(&self, space_id: &str) -> BroadcastDropCounters {
+        self.spaces
+            .get(space_id)
+            .map(|state| state.dropped.clone())
+            .unwrap_or_default()
+    }
+
+    fn record_malformed(&mut self, space_id: &str, now: Instant) {
+        self.ensure_space(space_id, now).dropped.record_malformed();
+    }
+
+    fn record_too_large(&mut self, space_id: &str, now: Instant) {
+        self.ensure_space(space_id, now).dropped.record_too_large();
+    }
+
+    fn record_rate(&mut self, space_id: &str, now: Instant) {
+        self.ensure_space(space_id, now).dropped.record_rate();
+    }
+
+    fn record_unknown_dest(&mut self, space_id: &str, now: Instant) {
+        self.ensure_space(space_id, now)
+            .dropped
+            .record_unknown_dest();
+    }
+
+    fn record_cross_space(&mut self, space_id: &str, now: Instant) {
+        self.ensure_space(space_id, now)
+            .dropped
+            .record_cross_space();
+    }
+
+    fn record_no_peer(&mut self, space_id: &str, now: Instant) {
+        self.ensure_space(space_id, now).dropped.record_no_peer();
+    }
+
+    fn record_reflected(&mut self, space_id: &str, now: Instant) {
+        self.ensure_space(space_id, now).reflected += 1;
+    }
+
+    fn has_token(&mut self, space_id: &str, peer_id: &str, now: Instant) -> bool {
+        self.total_bucket.refill(now);
+        if self.total_bucket.tokens < 1.0 {
+            return false;
+        }
+        let state = self.ensure_space(space_id, now);
+        state.space_bucket.refill(now);
+        let peer_bucket = state
+            .peer_buckets
+            .entry(peer_id.to_owned())
+            .or_insert_with(|| TokenBucket::new(RAW_PEER_RATE, RAW_PEER_BURST, now));
+        peer_bucket.refill(now);
+        state.space_bucket.tokens >= 1.0 && peer_bucket.tokens >= 1.0
+    }
+
+    fn consume_token(&mut self, space_id: &str, peer_id: &str, now: Instant) -> bool {
+        self.total_bucket.refill(now);
+        if self.total_bucket.tokens < 1.0 {
+            return false;
+        }
+        let state = self.ensure_space(space_id, now);
+        state.space_bucket.refill(now);
+        let peer_bucket = state
+            .peer_buckets
+            .entry(peer_id.to_owned())
+            .or_insert_with(|| TokenBucket::new(RAW_PEER_RATE, RAW_PEER_BURST, now));
+        peer_bucket.refill(now);
+        if state.space_bucket.tokens < 1.0 || peer_bucket.tokens < 1.0 {
+            return false;
+        }
+        state.space_bucket.tokens -= 1.0;
+        peer_bucket.tokens -= 1.0;
+        self.total_bucket.tokens -= 1.0;
+        true
+    }
+}
 
 #[derive(Debug)]
 pub enum EngineError {
@@ -258,6 +431,8 @@ impl TunnelEngine {
         let mut udp_buf = vec![0u8; BUFFER_SIZE];
         let mut send_errors = AtomicU64::new(0);
         let mut applied_config_id: u64 = 1;
+        let mut raw_reflect = RawReflectState::new();
+        raw_reflect.reconcile(&config, Instant::now());
         let mut ticker = tokio::time::interval(TIMER_TICK_INTERVAL);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         'engine: loop {
@@ -278,6 +453,7 @@ impl TunnelEngine {
                         config: &config,
                         is_dual_stack_v6,
                         send_errors: &mut send_errors,
+                        raw_reflect: &mut raw_reflect,
                     };
                     plane.handle_outbound(&packet).await;
                 }
@@ -294,6 +470,7 @@ impl TunnelEngine {
                         config: &config,
                         is_dual_stack_v6,
                         send_errors: &mut send_errors,
+                        raw_reflect: &mut raw_reflect,
                     };
                     plane.handle_udp(&datagram, src_addr).await;
                 }
@@ -308,6 +485,7 @@ impl TunnelEngine {
                         config: &config,
                         is_dual_stack_v6,
                         send_errors: &mut send_errors,
+                        raw_reflect: &mut raw_reflect,
                     };
                     plane.process_timers().await;
                 }
@@ -318,6 +496,7 @@ impl TunnelEngine {
                         &mut peer_table,
                         &mut static_secret,
                         &mut static_public,
+                        &mut raw_reflect,
                     );
                     if result.is_ok() {
                         applied_config_id += 1;
@@ -325,7 +504,13 @@ impl TunnelEngine {
                     let _ = reply.send(result);
                 }
                 EngineEvent::Command(Some(EngineCommand::Status(reply))) => {
-                    let status = build_status(&config, &peer_table, &socket, applied_config_id);
+                    let status = build_status(
+                        &config,
+                        &peer_table,
+                        &socket,
+                        applied_config_id,
+                        &raw_reflect,
+                    );
                     let _ = reply.send(status);
                 }
                 EngineEvent::Command(Some(EngineCommand::Stop(reply))) => {
@@ -400,6 +585,7 @@ fn apply_reconcile(
     peer_table: &mut PeerTable,
     static_secret: &mut StaticSecret,
     static_public: &mut PublicKey,
+    raw_reflect: &mut RawReflectState,
 ) -> Result<(), EngineError> {
     new_config.validate()?;
     let private_key = new_config.private_key_bytes()?;
@@ -409,6 +595,7 @@ fn apply_reconcile(
     *static_secret = new_secret;
     *static_public = new_public;
     *config = new_config.clone();
+    raw_reflect.reconcile(new_config, Instant::now());
     Ok(())
 }
 
@@ -417,6 +604,7 @@ fn build_status(
     peer_table: &PeerTable,
     socket: &UdpSocket,
     applied_config_id: u64,
+    raw_reflect: &RawReflectState,
 ) -> TunnelStatus {
     let listen_port = socket
         .local_addr()
@@ -434,6 +622,9 @@ fn build_status(
             enabled: space.enabled,
             address_present: space.enabled,
             forwarding_active: space.enabled && space.hub_forwarding,
+            lan_broadcast_reflect: space.lan_broadcast_reflect,
+            broadcast_reflected: raw_reflect.reflected(&space.space_id),
+            broadcast_dropped: raw_reflect.dropped(&space.space_id),
         })
         .collect();
     let primary_vip = config
@@ -478,6 +669,7 @@ struct DataPlane<'a> {
     config: &'a TunnelConfig,
     is_dual_stack_v6: bool,
     send_errors: &'a AtomicU64,
+    raw_reflect: &'a mut RawReflectState,
 }
 
 impl DataPlane<'_> {
@@ -509,6 +701,9 @@ impl DataPlane<'_> {
     }
 
     async fn handle_outbound(&mut self, packet: &[u8]) {
+        if self.handle_raw_outbound(packet).await {
+            return;
+        }
         let Some((src_ip, dst_ip)) = ipv4_endpoints(packet) else {
             return;
         };
@@ -547,6 +742,163 @@ impl DataPlane<'_> {
         if let (Some(endpoint), Some(data)) = (endpoint, outbound) {
             let _ = self.send_datagram(&data, endpoint).await;
         }
+    }
+
+    /// Handles IPv4 UDP broadcast/multicast packets emitted by this machine's
+    /// own virtual space VIP. Returns true when the packet was consumed by the
+    /// raw reflector path (reflected or explicitly dropped), false to continue
+    /// with normal unicast peer routing.
+    async fn handle_raw_outbound(&mut self, packet: &[u8]) -> bool {
+        if !self.config.is_v3() {
+            return false;
+        }
+        if packet.len() < 20 || packet[0] >> 4 != 4 {
+            return false;
+        }
+        let Ok(src_bytes) = <[u8; 4]>::try_from(&packet[12..16]) else {
+            return false;
+        };
+        let Ok(dst_bytes) = <[u8; 4]>::try_from(&packet[16..20]) else {
+            return false;
+        };
+        let src_ip = Ipv4Addr::from(src_bytes);
+        let dst_ip = Ipv4Addr::from(dst_bytes);
+        let Some(space) = self
+            .config
+            .enabled_virtual_spaces()
+            .into_iter()
+            .find(|space| space.local_vip == src_ip && space.lan_broadcast_reflect)
+        else {
+            return false;
+        };
+        let space_id = space.space_id.clone();
+        let space_subnet = space.subnet.clone();
+        if !is_broadcast_or_multicast(dst_ip) {
+            return false;
+        }
+        let now = Instant::now();
+        if packet.len() > RAW_REFLECT_MAX_LEN {
+            self.raw_reflect.record_too_large(&space_id, now);
+            return true;
+        }
+        if packet.len() < 28 || (packet[0] & 0x0f) != 5 {
+            self.raw_reflect.record_malformed(&space_id, now);
+            return true;
+        }
+        let total_len = u16::from_be_bytes([packet[2], packet[3]]) as usize;
+        if total_len > RAW_REFLECT_MAX_LEN {
+            self.raw_reflect.record_too_large(&space_id, now);
+            return true;
+        }
+        if total_len != packet.len() {
+            self.raw_reflect.record_malformed(&space_id, now);
+            return true;
+        }
+        if packet[9] != 17 {
+            self.raw_reflect.record_malformed(&space_id, now);
+            return true;
+        }
+        let frag = u16::from_be_bytes([packet[6], packet[7]]);
+        if frag & 0x3fff != 0 {
+            self.raw_reflect.record_malformed(&space_id, now);
+            return true;
+        }
+        let udp_len = u16::from_be_bytes([packet[24], packet[25]]) as usize;
+        if udp_len < 8 || 20 + udp_len != packet.len() {
+            self.raw_reflect.record_malformed(&space_id, now);
+            return true;
+        }
+        let udp_checksum = u16::from_be_bytes([packet[26], packet[27]]);
+        if udp_checksum != 0 && !udp_checksum_valid(&packet[12..20], &packet[20..]) {
+            self.raw_reflect.record_malformed(&space_id, now);
+            return true;
+        }
+        let dst_port = u16::from_be_bytes([packet[22], packet[23]]);
+        let Ok(cidr) = Ipv4Cidr::parse(&space_subnet) else {
+            self.raw_reflect.record_malformed(&space_id, now);
+            return true;
+        };
+        if !raw_destination_allowed(dst_ip, dst_port, cidr) {
+            let reason = self.classify_destination_drop(&space_id, cidr, dst_ip);
+            match reason {
+                RawDestDrop::CrossSpace => self.raw_reflect.record_cross_space(&space_id, now),
+                RawDestDrop::UnknownDest => self.raw_reflect.record_unknown_dest(&space_id, now),
+            }
+            return true;
+        }
+        let peer_keys = self.peer_table.keys();
+        let mut eligible: Vec<([u8; 32], String)> = Vec::new();
+        for key in peer_keys {
+            let Some(peer) = self.peer_table.peer(&key) else {
+                continue;
+            };
+            let scoped_32 = peer.scoped_allowed_ips.iter().any(|(sid, cidr)| {
+                sid.as_deref() == Some(space_id.as_str()) && cidr.prefix_len() == 32
+            });
+            if !scoped_32 || peer.endpoint.is_none() {
+                continue;
+            }
+            eligible.push((key, peer.device_id.clone()));
+        }
+        if eligible.is_empty() {
+            self.raw_reflect.record_no_peer(&space_id, now);
+            return true;
+        }
+        let mut delivered = 0usize;
+        let mut rate_limited = false;
+        for (key, peer_id) in eligible {
+            if !self.raw_reflect.has_token(&space_id, &peer_id, now) {
+                self.raw_reflect.record_rate(&space_id, now);
+                rate_limited = true;
+                continue;
+            }
+            let (endpoint, outbound) = {
+                let Some(peer) = self.peer_table.peer_mut(&key) else {
+                    continue;
+                };
+                let mut buffer = vec![0u8; BUFFER_SIZE];
+                let result = peer.tunn.encapsulate(packet, &mut buffer);
+                let outbound = match result {
+                    TunnResult::WriteToNetwork(data) => Some(data.to_vec()),
+                    _ => None,
+                };
+                (peer.endpoint, outbound)
+            };
+            if let (Some(endpoint), Some(data)) = (endpoint, outbound) {
+                if self.raw_reflect.consume_token(&space_id, &peer_id, now) {
+                    self.raw_reflect.record_reflected(&space_id, now);
+                    let _ = self.send_datagram(&data, endpoint).await;
+                    delivered += 1;
+                }
+            }
+        }
+        if delivered == 0 && !rate_limited {
+            self.raw_reflect.record_no_peer(&space_id, now);
+        }
+        true
+    }
+
+    fn classify_destination_drop(
+        &self,
+        space_id: &str,
+        _own_cidr: Ipv4Cidr,
+        dst_ip: Ipv4Addr,
+    ) -> RawDestDrop {
+        for other in self.config.enabled_virtual_spaces() {
+            if other.space_id == space_id {
+                continue;
+            }
+            let Ok(cidr) = Ipv4Cidr::parse(&other.subnet) else {
+                continue;
+            };
+            if dst_ip == subnet_broadcast(cidr)
+                || (dst_ip.is_multicast() && cidr.contains(dst_ip))
+                || (other.local_vip == dst_ip)
+            {
+                return RawDestDrop::CrossSpace;
+            }
+        }
+        RawDestDrop::UnknownDest
     }
 
     async fn handle_udp(&mut self, datagram: &[u8], src_addr: SocketAddr) {
@@ -616,6 +968,10 @@ impl DataPlane<'_> {
                         .and_then(|peer| peer.matching_space_for_source_ip(source_ip))
                         .map(str::to_owned);
                     let Some(space_id) = matched_space_id else {
+                        let now = Instant::now();
+                        if let Some(raw_sid) = self.raw_space_for_destination(dst_ip) {
+                            self.raw_reflect.record_malformed(&raw_sid, now);
+                        }
                         return;
                     };
                     let Some(space) = self
@@ -629,8 +985,65 @@ impl DataPlane<'_> {
                     let Ok(space_cidr) = Ipv4Cidr::parse(&space.subnet) else {
                         return;
                     };
+                    let now = Instant::now();
+                    let broadcast_or_multicast =
+                        is_broadcast_or_multicast(dst_ip) || dst_ip == subnet_broadcast(space_cidr);
+                    if broadcast_or_multicast {
+                        if !space.lan_broadcast_reflect {
+                            // Broadcast/multicast is never re-broadcast by a plain hub.
+                            return;
+                        }
+                        let source_allowed = self.peer_table.peer(&key).is_some_and(|peer| {
+                            peer.scoped_allowed_ips.iter().any(|(sid, cidr)| {
+                                sid.as_deref() == Some(space_id.as_str())
+                                    && cidr.contains(source_ip)
+                            })
+                        });
+                        if !source_allowed {
+                            self.raw_reflect.record_malformed(&space_id, now);
+                            return;
+                        }
+                        if let Err(reason) = validate_raw_packet(&packet, dst_ip, space_cidr, true)
+                        {
+                            match reason {
+                                RawDropReason::Malformed => {
+                                    self.raw_reflect.record_malformed(&space_id, now)
+                                }
+                                RawDropReason::TooLarge => {
+                                    self.raw_reflect.record_too_large(&space_id, now)
+                                }
+                                RawDropReason::CrossSpace => {
+                                    self.raw_reflect.record_cross_space(&space_id, now)
+                                }
+                                RawDropReason::UnknownDest => {
+                                    self.raw_reflect.record_unknown_dest(&space_id, now)
+                                }
+                                RawDropReason::Rate | RawDropReason::NoPeer => {
+                                    self.raw_reflect.record_malformed(&space_id, now)
+                                }
+                            }
+                            return;
+                        }
+                        if let Some(peer) = self.peer_table.peer_mut(&key) {
+                            peer.endpoint = Some(src_addr);
+                        }
+                        let _ = self.packet_io.send_packet(&packet).await;
+                        return;
+                    }
                     // Cross-space isolation: drop immediately if dst_ip leaves `space_id`'s /24!
                     if !space_cidr.contains(dst_ip) {
+                        if space.lan_broadcast_reflect {
+                            let reason =
+                                self.classify_destination_drop(&space_id, space_cidr, dst_ip);
+                            match reason {
+                                RawDestDrop::CrossSpace => {
+                                    self.raw_reflect.record_cross_space(&space_id, now)
+                                }
+                                RawDestDrop::UnknownDest => {
+                                    self.raw_reflect.record_unknown_dest(&space_id, now)
+                                }
+                            }
+                        }
                         return;
                     }
                     if let Some(peer) = self.peer_table.peer_mut(&key) {
@@ -661,6 +1074,32 @@ impl DataPlane<'_> {
                 }
             }
         }
+    }
+
+    fn raw_space_for_destination(&self, dst_ip: Ipv4Addr) -> Option<String> {
+        for space in self.config.enabled_virtual_spaces() {
+            if !space.lan_broadcast_reflect {
+                continue;
+            }
+            let Ok(cidr) = Ipv4Cidr::parse(&space.subnet) else {
+                continue;
+            };
+            if dst_ip == subnet_broadcast(cidr)
+                || (cidr.contains(dst_ip) && dst_ip.octets()[3] == 255)
+                || dst_ip == Ipv4Addr::BROADCAST
+            {
+                return Some(space.space_id.clone());
+            }
+        }
+        if dst_ip == Ipv4Addr::BROADCAST || dst_ip == RAW_MINECRAFT_MULTICAST {
+            return self
+                .config
+                .enabled_virtual_spaces()
+                .into_iter()
+                .find(|s| s.lan_broadcast_reflect)
+                .map(|s| s.space_id.clone());
+        }
+        None
     }
 
     fn decapsulate(
@@ -820,4 +1259,117 @@ fn ipv4_endpoints(packet: &[u8]) -> Option<(Ipv4Addr, Ipv4Addr)> {
     let src: [u8; 4] = packet[12..16].try_into().ok()?;
     let dst: [u8; 4] = packet[16..20].try_into().ok()?;
     Some((Ipv4Addr::from(src), Ipv4Addr::from(dst)))
+}
+
+enum RawDestDrop {
+    CrossSpace,
+    UnknownDest,
+}
+
+enum RawDropReason {
+    Malformed,
+    TooLarge,
+    CrossSpace,
+    UnknownDest,
+    #[allow(dead_code)]
+    Rate,
+    #[allow(dead_code)]
+    NoPeer,
+}
+
+fn is_broadcast_or_multicast(ip: Ipv4Addr) -> bool {
+    ip == Ipv4Addr::BROADCAST || ip.is_multicast() || ip.octets()[3] == 255
+}
+
+fn subnet_broadcast(cidr: Ipv4Cidr) -> Ipv4Addr {
+    let prefix = cidr.prefix_len();
+    let mask = if prefix == 0 {
+        0u32
+    } else {
+        u32::MAX << (32 - prefix)
+    };
+    Ipv4Addr::from(u32::from(cidr.network()) | !mask)
+}
+
+fn raw_destination_allowed(dst_ip: Ipv4Addr, dst_port: u16, cidr: Ipv4Cidr) -> bool {
+    dst_ip == subnet_broadcast(cidr)
+        || dst_ip == Ipv4Addr::BROADCAST
+        || (dst_ip == RAW_MINECRAFT_MULTICAST && dst_port == RAW_MINECRAFT_PORT)
+}
+
+fn validate_raw_packet(
+    packet: &[u8],
+    dst_ip: Ipv4Addr,
+    space_cidr: Ipv4Cidr,
+    allow_local_vip: bool,
+) -> Result<(), RawDropReason> {
+    if packet.len() > RAW_REFLECT_MAX_LEN {
+        return Err(RawDropReason::TooLarge);
+    }
+    if packet.len() < 28 || packet[0] >> 4 != 4 || (packet[0] & 0x0f) != 5 {
+        return Err(RawDropReason::Malformed);
+    }
+    let total_len = u16::from_be_bytes([packet[2], packet[3]]) as usize;
+    if total_len > RAW_REFLECT_MAX_LEN {
+        return Err(RawDropReason::TooLarge);
+    }
+    if total_len != packet.len() {
+        return Err(RawDropReason::Malformed);
+    }
+    if packet[9] != 17 {
+        return Err(RawDropReason::Malformed);
+    }
+    let frag = u16::from_be_bytes([packet[6], packet[7]]);
+    if frag & 0x3fff != 0 {
+        return Err(RawDropReason::Malformed);
+    }
+    let udp_len = u16::from_be_bytes([packet[24], packet[25]]) as usize;
+    if udp_len < 8 || 20 + udp_len != packet.len() {
+        return Err(RawDropReason::Malformed);
+    }
+    let udp_checksum = u16::from_be_bytes([packet[26], packet[27]]);
+    if udp_checksum != 0 && !udp_checksum_valid(&packet[12..20], &packet[20..]) {
+        return Err(RawDropReason::Malformed);
+    }
+    let dst_port = u16::from_be_bytes([packet[22], packet[23]]);
+    if raw_destination_allowed(dst_ip, dst_port, space_cidr) {
+        return Ok(());
+    }
+    if allow_local_vip && space_cidr.contains(dst_ip) && dst_ip.octets()[3] != 255 {
+        return Ok(());
+    }
+    if dst_ip.is_multicast() {
+        return Err(RawDropReason::UnknownDest);
+    }
+    if !space_cidr.contains(dst_ip) {
+        return Err(RawDropReason::CrossSpace);
+    }
+    Err(RawDropReason::UnknownDest)
+}
+
+fn add_ones_complement(sum: &mut u32, bytes: &[u8]) {
+    let mut index = 0usize;
+    while index + 1 < bytes.len() {
+        *sum += u16::from_be_bytes([bytes[index], bytes[index + 1]]) as u32;
+        index += 2;
+    }
+    if index < bytes.len() {
+        *sum += u16::from_be_bytes([bytes[index], 0]) as u32;
+    }
+}
+
+fn udp_checksum_valid(ip_ports: &[u8], udp_segment: &[u8]) -> bool {
+    if udp_segment.len() < 8 {
+        return false;
+    }
+    let mut sum = 0u32;
+    add_ones_complement(&mut sum, ip_ports);
+    sum += 17;
+    let udp_len = u16::from_be_bytes([udp_segment[4], udp_segment[5]]) as u32;
+    sum += udp_len;
+    add_ones_complement(&mut sum, udp_segment);
+    while sum >> 16 != 0 {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    (sum & 0xffff) == 0xffff
 }

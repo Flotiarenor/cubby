@@ -178,6 +178,39 @@ export function freshnessOverviewErrorText(error) {
 /** `rail.items` 单次上报的条数上限（防内容页灌入异常大列表撑坏侧栏）。 */
 export const RAIL_ITEMS_MAX = 64;
 
+/** 导航分组头动作 id 的合法形状（受控短名，不能伪装成壳保留动作）。 */
+export const NAV_HEADER_ACTION_ID_RE = /^[a-z0-9-]{1,32}$/;
+
+const NAV_HEADER_ACTION_TITLE_MAX = 64;
+const NAV_HEADER_ACTION_ICON_RE = /^icon:[a-z0-9-]+$/;
+
+/**
+ * 归一化导航分组头动作（`ui.nav[groupId].headerAction`）。
+ *
+ * 只接受 `{ id: string, icon?: string, title: string }`：`id` 必须匹配
+ * {@link NAV_HEADER_ACTION_ID_RE}，`title` 去首尾空白后 1..64 个字符，`icon`
+ * 若提供则只接受 `icon:<name>`。任何不合法输入（含 null / 数组 / 缺字段 /
+ * 越界 id / 非 icon: 图标）都返回 null，由调用方按“清除动作”处理。
+ *
+ * @param {unknown} value
+ * @returns {{id: string, title: string, icon?: string}|null}
+ */
+export function normalizeNavHeaderAction(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const id = typeof value.id === 'string' ? value.id : '';
+  if (!NAV_HEADER_ACTION_ID_RE.test(id)) return null;
+  const title = typeof value.title === 'string' ? value.title.trim() : '';
+  if (!title || Array.from(title).length > NAV_HEADER_ACTION_TITLE_MAX) return null;
+  const action = { id, title };
+  if (value.icon !== undefined && value.icon !== null) {
+    if (typeof value.icon !== 'string' || !NAV_HEADER_ACTION_ICON_RE.test(value.icon)) {
+      return null;
+    }
+    action.icon = value.icon;
+  }
+  return action;
+}
+
 /**
  * 把一条 `cubby:chrome` 补丁并进当前状态，返回新状态（不修改入参）。
  *
@@ -188,7 +221,9 @@ export const RAIL_ITEMS_MAX = 64;
  * - `freshness_scope` 先按 {@link normalizeFreshnessScope} 归一化；非法值落成空串
  *   （=「全部根」）而**不保留旧值**：旧值只在错误的目录上同步，比全根同步更糟；
  * - `badges` 整份替换并丢掉空值 —— 内容页靠"发一个空值"来清除某个角标；
- * - `actions` / `nav` / `search` 按键合并，内容页只发变化的那几项；
+ * - `actions` / `nav` / `search` 按键合并，内容页只发变化的那几项；`nav` 的组
+ *   patch 整组替换（`items` 与 `headerAction` 必须同发），`headerAction` 为
+ *   null / 省略 / 非法时清除，合法时才保留；
  * - `status` 缺失字段回退成空文本与 `idle`；
  * - `statusItems` 只接受数组（不是数组就不是"清空数组"，而是发错了，保持旧值）。
  *
@@ -248,14 +283,28 @@ export function mergeChromeState(state, data) {
   if (data.actions && typeof data.actions === 'object') {
     next.actions = { ...(next.actions || {}), ...data.actions }
   }
-  if (data.nav && typeof data.nav === 'object') {
-    next.nav = { ...(next.nav || {}), ...data.nav }
+  if (data.nav && typeof data.nav === 'object' && !Array.isArray(data.nav)) {
+    const nav = { ...(next.nav || {}) }
+    Object.entries(data.nav).forEach(([key, patch]) => {
+      if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return
+      const merged = { ...patch }
+      if (Object.prototype.hasOwnProperty.call(merged, 'headerAction')) {
+        const action = normalizeNavHeaderAction(merged.headerAction)
+        if (action) merged.headerAction = action
+        else delete merged.headerAction
+      }
+      nav[key] = merged
+    })
+    next.nav = nav
   }
   if (data.search && typeof data.search === 'object') {
     next.search = { ...(next.search || {}), ...data.search }
   }
   if (Array.isArray(data.statusItems)) {
     next.statusItems = data.statusItems
+  }
+  if (typeof data.modalOpen === 'boolean') {
+    next.modalOpen = data.modalOpen
   }
   return next
 }

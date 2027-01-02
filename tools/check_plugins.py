@@ -114,14 +114,17 @@ RUNTIME_FIELD_READERS: Dict[str, List[Tuple[str, str]]] = {
     'frontend.chrome': [('shell/backend/plugin_manager.py', "frontend.get('chrome')")],
 }
 
-# 白名单只收有运行期读取方的字段：`content`（内容归属枚举）、`nav[].dynamic`、
+# 白名单只收有运行期读取方的字段：`content`（内容归属枚举）与
 # `status.kind: "text"` 曾经可声明但从未被壳读取，已从白名单与插件 manifest 删除 ——
-# 与 RUNTIME_FIELD_READERS"每个字段都必须有读取方"是同一条原则。
+# `nav[].dynamic` 由 `tools/plugin_ui_audit.py` 与动态频道组消费，在此保留并校验为布尔值。
 _ALLOWED_CHROME_KEYS = frozenset({
     'brand', 'rail', 'nav', 'sidebarOrder', 'toolbar', 'search', 'status', 'freshness', 'extensions',
 })
 _ALLOWED_CHROME_BRAND_KEYS = frozenset({'icon', 'title', 'subtitle', 'accent'})
-_ALLOWED_CHROME_NAV_KEYS = frozenset({'id', 'section', 'visible', 'collapsible', 'collapsed', 'items'})
+_ALLOWED_CHROME_NAV_KEYS = frozenset({
+    'id', 'section', 'visible', 'collapsible', 'collapsed', 'dynamic', 'items', 'headerAction',
+})
+_ALLOWED_CHROME_NAV_ACTION_KEYS = frozenset({'id', 'title', 'icon'})
 _ALLOWED_CHROME_ITEM_KEYS = frozenset({'id', 'label', 'icon', 'badge', 'badgeVariant', 'meta', 'visible'})
 _ALLOWED_CHROME_ACTION_KEYS = frozenset({
     'id', 'label', 'icon', 'variant', 'kind', 'placement', 'visible', 'disabled', 'active',
@@ -183,9 +186,30 @@ def _check_chrome_schema(frontend: dict, where: str) -> List[str]:
                 errors.append(f'{where} frontend.chrome.nav[{gi}].section 必须是字符串')
             if 'id' in group and (not isinstance(group['id'], str) or not group['id'].strip()):
                 errors.append(f'{where} frontend.chrome.nav[{gi}].id 必须是非空字符串')
-            for bool_key in ('visible', 'collapsible', 'collapsed'):
+            for bool_key in ('visible', 'collapsible', 'collapsed', 'dynamic'):
                 if bool_key in group and not isinstance(group[bool_key], bool):
                     errors.append(f'{where} frontend.chrome.nav[{gi}].{bool_key} 必须是 true/false')
+            if 'headerAction' in group:
+                action = group['headerAction']
+                at = f'{where} frontend.chrome.nav[{gi}].headerAction'
+                if not isinstance(action, dict):
+                    errors.append(f'{at} 必须是对象')
+                else:
+                    unknown = set(action) - _ALLOWED_CHROME_NAV_ACTION_KEYS
+                    if unknown:
+                        errors.append(f'{at} 含未知字段 {sorted(unknown)}')
+                    action_id = action.get('id')
+                    if not isinstance(action_id, str) or not re.fullmatch(r'[a-z0-9-]{1,32}', action_id):
+                        errors.append(f'{at}.id 必须匹配 [a-z0-9-]{{1,32}}')
+                    title = action.get('title')
+                    if not isinstance(title, str) or not title.strip() or len(title.strip()) > 64:
+                        errors.append(f'{at}.title 必须是 1~64 个字符的非空字符串')
+                    icon = action.get('icon')
+                    if icon is not None and (
+                        not isinstance(icon, str)
+                        or not re.fullmatch(r'icon:[a-z0-9-]+', icon)
+                    ):
+                        errors.append(f'{at}.icon 必须是 icon:<名字>')
             items = group.get('items')
             if not isinstance(items, list) or not items:
                 errors.append(f'{where} frontend.chrome.nav[{gi}].items 必须是非空数组')

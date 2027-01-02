@@ -18,7 +18,7 @@ import { getGlass, GLASS_LIMITS } from '../core/background'
 import { pluginAlpha, setPluginAlpha } from '../core/shell-prefs'
 import { toastError, toastSuccess } from '../core/toast'
 import { useDialogFocus } from '../core/use-dialog-focus'
-import type { SchemaField, SchemaFieldOption } from '../core/plugin-content'
+import type { SchemaField, SchemaFieldOption, SchemaFieldValue } from '../core/plugin-content'
 import SettingsDirectoryField from './SettingsDirectoryField.vue'
 import ShellSwitch from './ShellSwitch.vue'
 import '../styles/settings-modal.css'
@@ -37,6 +37,10 @@ const emit = defineEmits<{
 
 const overlayRef = ref<HTMLElement | null>(null)
 const dialogRef = ref<HTMLElement | null>(null)
+interface DirectoryFieldHandle {
+  commitNetworkLocations?: () => Promise<boolean>
+}
+const directoryFieldRefs = ref<DirectoryFieldHandle[] | null>(null)
 const { focusFirstField } = useDialogFocus({
   overlay: overlayRef,
   container: dialogRef,
@@ -140,6 +144,8 @@ const draft = reactive<Record<string, string | number | boolean>>({})
 const dirs = reactive<Record<string, string[]>>({})
 /** 凭据的显式清除：勾选后提交空串，不再用"省略空值"表达清除。 */
 const clearedSecrets = reactive<Record<string, boolean>>({})
+/** select 切换时记住每个选项下关联字段的草稿（例如各来源自己的外部显示格式），保存时一并提交。 */
+const optionDrafts = reactive<Record<string, Record<string, Record<string, SchemaFieldValue>>>>({})
 const loading = ref(true)
 const saving = ref(false)
 const error = ref('')
@@ -254,7 +260,58 @@ function numberValue(key: string): number {
 }
 
 function setText(key: string, ev: Event): void {
-  draft[key] = eventValue(ev)
+  const next = eventValue(ev)
+  const field = schema.value.find(item => item.key === key)
+  if (field && field.type === 'select') {
+    const prev = String(draft[key] ?? '')
+    if (prev !== next) snapshotOptionDraft(field, prev)
+  }
+  draft[key] = next
+  applyOptionValues(key)
+}
+
+/** 记住某个选项当前关联字段的草稿值，切走后再切回来时恢复。 */
+function optionDependentKeys(field: SchemaField): string[] {
+  const keys = new Set<string>()
+  ;(field.options || []).forEach(option => {
+    if (typeof option === 'object' && option.values) {
+      Object.keys(option.values).forEach(depKey => keys.add(depKey))
+    }
+  })
+  return Array.from(keys)
+}
+
+function snapshotOptionDraft(field: SchemaField, value: string): void {
+  const keys = optionDependentKeys(field)
+  if (!keys.length) return
+  const snapshot: Record<string, SchemaFieldValue> = {}
+  keys.forEach(depKey => {
+    const current = draft[depKey]
+    if (typeof current === 'string' || typeof current === 'number' || typeof current === 'boolean') {
+      snapshot[depKey] = current
+    }
+  })
+  if (!optionDrafts[field.key]) optionDrafts[field.key] = {}
+  optionDrafts[field.key][value] = snapshot
+}
+
+/** select 选项可携带 `values`：选中后把关联字段的草稿值同步过去（按来源回填等）。 */
+function applyOptionValues(key: string): void {
+  const field = schema.value.find(item => item.key === key)
+  if (!field || field.type !== 'select') return
+  const value = textValue(key)
+  const pending = optionDrafts[key] && optionDrafts[key][value]
+  if (pending) {
+    Object.entries(pending).forEach(([depKey, depValue]) => {
+      draft[depKey] = depValue
+    })
+    return
+  }
+  const selected = (field.options || []).find(option => optionValue(option) === value)
+  if (!selected || typeof selected !== 'object' || !selected.values) return
+  Object.entries(selected.values).forEach(([depKey, value]) => {
+    draft[depKey] = value
+  })
 }
 
 function setNumber(key: string, ev: Event): void {
@@ -348,6 +405,7 @@ async function loadSettings(): Promise<void> {
   Object.keys(draft).forEach(key => { delete draft[key] })
   Object.keys(dirs).forEach(key => { delete dirs[key] })
   Object.keys(clearedSecrets).forEach(key => { delete clearedSecrets[key] })
+  Object.keys(optionDrafts).forEach(key => { delete optionDrafts[key] })
   try {
     const [rawSchema, rawValues] = await Promise.all([
       bridge.call(`${props.plugin}__get_settings_schema`),
@@ -390,7 +448,14 @@ async function saveSettings(): Promise<void> {
   saveError.value = ''
   clearFieldErrors()
   try {
-    const result = await bridge.call(`${props.plugin}__save_settings`, collect())
+    const payload = collect()
+    const pending: Record<string, Record<string, Record<string, SchemaFieldValue>>> = {}
+    Object.keys(optionDrafts).forEach(selectKey => {
+      const perOption = optionDrafts[selectKey]
+      if (perOption && Object.keys(perOption).length) pending[selectKey] = perOption
+    })
+    if (Object.keys(pending).length) payload.__option_drafts = pending
+    const result = await bridge.call(`${props.plugin}__save_settings`, payload)
     if (result && result.success === false) {
       // 后端返回字段级 errors 时保留弹窗，把文案挂到对应输入框；不要只用 toast
       // 报一句汇总后让用户自己猜是哪一项。
@@ -398,6 +463,16 @@ async function saveSettings(): Promise<void> {
       return
     }
     toastSuccess('设置已保存')
+    const fields = Array.isArray(directoryFieldRefs.value)
+      ? directoryFieldRefs.value
+      : (directoryFieldRefs.value ? [directoryFieldRefs.value] : [])
+    for (const field of fields) {
+      try {
+        await field?.commitNetworkLocations?.()
+      } catch {
+        /* 来源登记提交失败不影响设置已保存 */
+      }
+    }
     emit('saved')
     emit('close')
   } catch (e) {
@@ -580,6 +655,7 @@ onMounted(async () => {
                 :empty-text="field.emptyText || '未添加任何目录'"
                 :local-only="field.local_only === true"
                 :mount="dialogRef"
+                ref="directoryFieldRefs"
                 @update:paths="setDirectoryPaths(field.key, $event)"
               />
 

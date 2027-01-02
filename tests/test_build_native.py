@@ -47,6 +47,7 @@ class BuildNativeNetworkTests(unittest.TestCase):
         completed = mock.MagicMock(returncode=0)
         with mock.patch.object(build_native, 'NATIVE_NET_DIR', self.root / 'net'), \
              mock.patch.object(build_native.shutil, 'which', return_value='cargo'), \
+             mock.patch.object(build_native, 'app_version', return_value='9.8.7'), \
              mock.patch.object(build_native.subprocess, 'run', return_value=completed) as run, \
              contextlib.redirect_stdout(io.StringIO()):
             code = build_native._cargo_build_net()
@@ -58,6 +59,7 @@ class BuildNativeNetworkTests(unittest.TestCase):
              '--bin', 'cubby-mesh-agent'],
         )
         self.assertEqual(kwargs['cwd'], self.root / 'net')
+        self.assertEqual(kwargs['env']['CUBBY_APP_VERSION'], '9.8.7')
 
     def test_cargo_build_net_reports_missing_cargo_and_failure(self):
         with mock.patch.object(build_native.shutil, 'which', return_value=None), \

@@ -10,8 +10,13 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 import PluginExtensions from './PluginExtensions.vue'
 import type { SchemaAction } from '../core/plugin-content'
-import { freshnessEventScope, freshnessSyncTarget } from '../core/plugin-chrome-protocol'
+import {
+  freshnessEventScope,
+  freshnessSyncTarget,
+  normalizeNavHeaderAction,
+} from '../core/plugin-chrome-protocol'
 import type {
+  PluginChromeNavHeaderAction,
   PluginChromeNavItem,
   PluginChromeRailItem,
   PluginChromeSpec,
@@ -87,6 +92,10 @@ function onRailFooter(): void {
   const footer = railFooter.value
   emit('action', 'chrome:rail-footer', { id: footer?.id || 'add' })
 }
+
+function onModalDimClick(): void {
+  emit('action', 'chrome:modal-close')
+}
 const ui = computed<PluginChromeState>(() => props.state || {
   title: brand.value.title || props.plugin.displayName,
   subtitle: brand.value.subtitle || '',
@@ -115,7 +124,9 @@ const collapsedOverrides = ref<Record<string, boolean>>({})
 /** 运行期导航补丁：组可按 group id / 序号替换 items 或整体显隐；项按 item id 显隐/改徽标。 */
 const navGroups = computed(() => (chrome.value.nav || []).map((group, index) => {
   const key = group.id || String(index)
-  const groupPatch = (ui.value.nav || {})[key] || {}
+  const navOverrides = ui.value.nav || {}
+  const hasGroupPatch = Object.prototype.hasOwnProperty.call(navOverrides, key)
+  const groupPatch = navOverrides[key] || {}
   const items = (groupPatch.items || group.items || [])
     .map((item: PluginChromeNavItem) => {
       const patch = (ui.value.nav || {})[item.id] || {}
@@ -132,6 +143,13 @@ const navGroups = computed(() => (chrome.value.nav || []).map((group, index) => 
     .filter(item => item.visible !== false)
   const collapsible = groupPatch.collapsible !== undefined ? !!groupPatch.collapsible : !!group.collapsible
   const defaultCollapsed = groupPatch.collapsed !== undefined ? !!groupPatch.collapsed : !!group.collapsed
+  // 组 patch 整组替换：有运行期 patch 时，headerAction 未随组 patch 一起来即清除；
+  // 还没有运行期 patch（首帧）才回退到 manifest 的静态声明。
+  const headerAction = hasGroupPatch
+    ? (Object.prototype.hasOwnProperty.call(groupPatch, 'headerAction')
+      ? normalizeNavHeaderAction(groupPatch.headerAction)
+      : null)
+    : normalizeNavHeaderAction(group.headerAction)
   return {
     key,
     sectionKey: 'nav:' + key,
@@ -139,9 +157,14 @@ const navGroups = computed(() => (chrome.value.nav || []).map((group, index) => 
     visible: groupPatch.visible !== undefined ? groupPatch.visible : group.visible,
     collapsible,
     defaultCollapsed,
+    dynamic: !!group.dynamic,
+    headerAction,
     items,
   }
-}).filter(group => group.visible !== false && group.items.length > 0))
+}).filter(group => (
+  group.visible !== false
+  && (group.items.length > 0 || !!group.headerAction || group.dynamic)
+)))
 
 function isGroupCollapsed(group: { key: string; collapsible: boolean; defaultCollapsed: boolean }): boolean {
   if (!group.collapsible) return false
@@ -157,6 +180,23 @@ function toggleNavGroup(group: { key: string; collapsible: boolean; defaultColla
     ...collapsedOverrides.value,
     [group.key]: !isGroupCollapsed(group),
   }
+}
+
+function onNavAction(sectionId: string, action: PluginChromeNavHeaderAction | null): void {
+  if (!action || !action.id) return
+  emit('action', 'chrome:nav-action', { sectionId, actionId: action.id })
+}
+
+function navActionTitle(action: PluginChromeNavHeaderAction | null): string {
+  return action?.title || ''
+}
+
+function navActionId(action: PluginChromeNavHeaderAction | null): string {
+  return action?.id || ''
+}
+
+function navActionIcon(action: PluginChromeNavHeaderAction | null): string {
+  return action?.icon || ''
 }
 
 /** 侧栏 section：导航组 + 扩展区，按 manifest 的 sidebarOrder 排序。 */
@@ -716,6 +756,7 @@ onBeforeUnmount(() => {
           <span v-else aria-hidden="true">+</span>
         </button>
       </template>
+      <div v-if="ui.modalOpen" class="plugin-chrome-dim" aria-hidden="true" @click="onModalDimClick"></div>
     </aside>
 
     <aside
@@ -738,21 +779,41 @@ onBeforeUnmount(() => {
       <nav class="plugin-nav obx-scroll">
         <template v-for="section in sidebarSections" :key="section.key">
           <template v-if="section.kind === 'nav'">
-            <button
-              v-if="section.group.section && section.group.collapsible"
-              type="button"
-              class="plugin-nav-label plugin-nav-label--collapsible"
-              :aria-expanded="isGroupCollapsed(section.group) ? 'false' : 'true'"
-              @click="toggleNavGroup(section.group)"
+            <div
+              v-if="section.group.section || section.group.headerAction"
+              class="plugin-nav-head"
             >
-              <Icon
-                name="icon:chevron-down"
-                class="plugin-nav-chevron"
-                :class="{ 'is-collapsed': isGroupCollapsed(section.group) }"
-              />
-              <span>{{ section.group.section }}</span>
-            </button>
-            <div v-else-if="section.group.section" class="plugin-nav-label">{{ section.group.section }}</div>
+              <button
+                v-if="section.group.section && section.group.collapsible"
+                type="button"
+                class="plugin-nav-label plugin-nav-label--collapsible"
+                :aria-expanded="isGroupCollapsed(section.group) ? 'false' : 'true'"
+                @click="toggleNavGroup(section.group)"
+              >
+                <Icon
+                  name="icon:chevron-down"
+                  class="plugin-nav-chevron"
+                  :class="{ 'is-collapsed': isGroupCollapsed(section.group) }"
+                />
+                <span>{{ section.group.section }}</span>
+              </button>
+              <div v-else-if="section.group.section" class="plugin-nav-label">{{ section.group.section }}</div>
+              <button
+                v-if="section.group.headerAction"
+                type="button"
+                class="plugin-nav-action"
+                :title="navActionTitle(section.group.headerAction)"
+                :aria-label="navActionTitle(section.group.headerAction)"
+                :data-nav-action="navActionId(section.group.headerAction)"
+                @click="onNavAction(section.group.key, section.group.headerAction)"
+              >
+                <Icon
+                  v-if="navActionIcon(section.group.headerAction)"
+                  :name="navActionIcon(section.group.headerAction)"
+                />
+                <span v-else aria-hidden="true">+</span>
+              </button>
+            </div>
             <template v-if="!isGroupCollapsed(section.group)">
               <button
                 v-for="item in section.group.items"
@@ -791,7 +852,12 @@ onBeforeUnmount(() => {
         :data-status-kind="statusKind"
       >
         <template v-if="statusItems.length && statusRich">
-          <div v-for="item in statusItems" :key="item.id" class="plugin-status-row">
+          <div
+            v-for="item in statusItems"
+            :key="item.id"
+            class="plugin-status-row"
+            :data-status-item="item.id"
+          >
             <div class="plugin-status-main">
               <div class="plugin-status-head">
                 <span class="plugin-status-dot" :data-state="item.state || 'idle'"></span>
@@ -828,6 +894,7 @@ onBeforeUnmount(() => {
           <span class="plugin-status-text" :title="ui.status.text">{{ ui.status.text }}</span>
         </template>
       </div>
+      <div v-if="ui.modalOpen" class="plugin-chrome-dim" aria-hidden="true" @click="onModalDimClick"></div>
     </aside>
 
     <div class="plugin-main">
@@ -981,6 +1048,7 @@ onBeforeUnmount(() => {
             </div>
           </template>
         </div>
+        <div v-if="ui.modalOpen" class="plugin-chrome-dim" aria-hidden="true" @click="onModalDimClick"></div>
       </div>
       <div
         ref="measureRef"
@@ -1022,6 +1090,47 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.plugin-nav-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.plugin-nav-head > .plugin-nav-label {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+}
+.plugin-nav-action {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.plugin-nav-action:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+  border-color: var(--border);
+}
+.plugin-nav-action:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.plugin-nav-action .obx-icon {
+  width: 14px;
+  height: 14px;
+}
+
 /* 迷你 EQ：媒体播放器在 `status.kind = eq-text` 且播放中（state=ok）时用四柱动画
    代替状态点。四根柱子的高度与相位各不相同，看起来才像在跳；柱子颜色跟随成功态，
    与 `state=ok` 的绿点保持同一套语义。 */

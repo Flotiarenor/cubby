@@ -5,6 +5,7 @@ and secret-free `TunnelPlan` compiler for `group-mesh` v2.
 from __future__ import annotations
 
 import ctypes
+import ipaddress
 import logging
 import os
 import subprocess
@@ -19,6 +20,7 @@ from .change_notifier import ChangeNotifier
 from .file_plane import SpaceFilePlane
 from .space_dag import (
     SpaceStore,
+    _admin_perms_map,
     _all_devices_map,
     atomic_write_json,
     device_id_of,
@@ -37,6 +39,50 @@ log = logging.getLogger(__name__)
 
 VALID_SERVICE_KINDS = frozenset({'game', 'http', 'tcp', 'other'})
 DEFAULT_WG_PORT = 51820
+PAIR_SYNC_ENDPOINT_TIMEOUT = 5.0
+
+
+def _endpoint_priority(host: str) -> int:
+    """Prefer physical LAN addresses over VPN/TUN, public and IPv6 endpoints."""
+    try:
+        ip = ipaddress.ip_address(str(host))
+    except ValueError:
+        return 5
+    if isinstance(ip, ipaddress.IPv4Address):
+        if ip in ipaddress.ip_network('192.168.0.0/16'):
+            return 0
+        if ip in ipaddress.ip_network('10.0.0.0/8') or ip in ipaddress.ip_network('172.16.0.0/12'):
+            return 1
+        if ip in ipaddress.ip_network('100.64.0.0/10'):
+            return 4
+        if ip.is_loopback:
+            return 8
+        return 2
+    if ip.is_loopback:
+        return 8
+    if ip.is_link_local:
+        return 7
+    return 6
+
+
+def _ordered_endpoints(endpoints: Any) -> List[List[Any]]:
+    seen: set[Tuple[str, int]] = set()
+    out: List[List[Any]] = []
+    for ep in endpoints or []:
+        if not isinstance(ep, (list, tuple)) or len(ep) != 2:
+            continue
+        try:
+            host = str(ep[0])
+            port = int(ep[1])
+        except (TypeError, ValueError):
+            continue
+        key = (host, port)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append([host, port])
+    out.sort(key=lambda item: (_endpoint_priority(item[0]), item[0], item[1]))
+    return out
 
 
 def default_windows_service_runner(binary: Path, args: List[str]) -> int:
@@ -61,6 +107,7 @@ class MeshCoordinator:
         agent_binary: Optional[Path] = None,
         netd_ipc_path: Optional[str] = None,
         service_runner: Optional[Callable[[Path, List[str]], int]] = None,
+        is_protected: Optional[Callable[[Any], bool]] = None,
     ) -> None:
         self.root = Path(data_root).resolve()
         self.global_data_root = Path(global_data_root).resolve()
@@ -68,6 +115,7 @@ class MeshCoordinator:
         self._settings_saver = settings_saver
         self._service_runner = service_runner or default_windows_service_runner
         self._netd_ipc_path = netd_ipc_path
+        self.is_protected_path = is_protected
 
         self.notifier = ChangeNotifier()
         self.agent = AgentBridge(
@@ -96,6 +144,16 @@ class MeshCoordinator:
         self._sync_thread: Optional[threading.Thread] = None
         self._started = False
 
+        self._lan_gateway_hook: Optional[Callable[[List[Dict[str, Any]]], None]] = None
+        self._lan_local_opt_in_provider: Optional[Callable[[str], bool]] = None
+        self._lan_local_opt_in: Dict[str, bool] = {}
+        self._chat_rpc_handler: Optional[
+            Callable[[str, str, str, Dict[str, Any], bytes], Tuple[Dict[str, Any], bytes]]
+        ] = None
+        self._sticker_rpc_handler: Optional[
+            Callable[[str, str, str, Dict[str, Any], bytes], Tuple[Dict[str, Any], bytes]]
+        ] = None
+
     def setting(self, key: str, default: Any = None) -> Any:
         if callable(self._setting_getter):
             try:
@@ -104,6 +162,116 @@ class MeshCoordinator:
             except Exception:
                 return default
         return default
+
+    # ── LAN gateway hooks: authoritative snapshots & local opt-in ──────────
+
+    def set_lan_gateway_hook(
+        self,
+        hook: Optional[Callable[[List[Dict[str, Any]]], None]],
+    ) -> None:
+        self._lan_gateway_hook = hook
+
+    def set_local_lan_opt_in_provider(
+        self,
+        provider: Optional[Callable[[str], bool]],
+    ) -> None:
+        self._lan_local_opt_in_provider = provider
+
+    def set_local_lan_opt_in(self, space_id: str, enabled: bool) -> None:
+        self._lan_local_opt_in[str(space_id)] = bool(enabled)
+        self.notifier.bump()
+
+    def is_local_lan_opted_in(self, space_id: str) -> bool:
+        provider = self._lan_local_opt_in_provider
+        if provider is not None:
+            try:
+                return bool(provider(str(space_id)))
+            except Exception:
+                return False
+        return bool(self._lan_local_opt_in.get(str(space_id)))
+
+    def lan_gateway_snapshots(self) -> List[Dict[str, Any]]:
+        """Authoritative per-space LAN snapshot derived from effective (LCA) rosters."""
+        acct = self.get_account() if self.agent.available else {}
+        local_dkey = str(acct.get('device_key') or '')
+        snapshots: List[Dict[str, Any]] = []
+        for sid in self.store.list_space_ids():
+            try:
+                snap = self.store.load_space_snapshot(sid)
+            except Exception:
+                continue
+            eff = snap.get('effective_roster')
+            if not isinstance(eff, dict):
+                continue
+            dev_map = _all_devices_map(eff)
+            local_vip = ''
+            if local_dkey and local_dkey in dev_map:
+                local_vip = str(dev_map[local_dkey][1].get('vip') or '')
+            allowed_peers = sorted(
+                (
+                    {'device_key': device_id_of(dkey), 'vip': str(dev.get('vip') or '')}
+                    for dkey, (_acct, dev) in dev_map.items()
+                    if dkey != local_dkey and str(dev.get('vip') or '')
+                ),
+                key=lambda item: (item['device_key'], item['vip']),
+            )
+            allowed_peer_vips = sorted({item['vip'] for item in allowed_peers})
+            snapshots.append({
+                'space_id': sid,
+                'local_vip': local_vip,
+                'lan_discovery_enabled': bool(eff.get('lan_discovery_enabled')),
+                'allowed_peer_vips': allowed_peer_vips,
+                'allowed_peers': allowed_peers,
+            })
+        return snapshots
+
+    def authoritative_lan_snapshot(self) -> List[Dict[str, Any]]:
+        return self.lan_gateway_snapshots()
+
+    def lan_gateway_snapshot(self, space_id: str) -> Optional[Dict[str, Any]]:
+        for item in self.lan_gateway_snapshots():
+            if item.get('space_id') == space_id:
+                return item
+        return None
+
+    def lan_snapshots(self) -> List[Dict[str, Any]]:
+        return self.lan_gateway_snapshots()
+
+    def _notify_lan_gateway(self) -> None:
+        hook = self._lan_gateway_hook
+        if hook is None:
+            return
+        try:
+            hook(self.lan_gateway_snapshots())
+        except Exception as exc:
+            log.debug('[group-mesh] lan_gateway hook skipped: %s', exc)
+
+    def notify_lan_gateway(self) -> None:
+        self._notify_lan_gateway()
+
+    def set_chat_rpc_handler(
+        self,
+        handler: Optional[
+            Callable[[str, str, str, Dict[str, Any], bytes], Tuple[Dict[str, Any], bytes]]
+        ],
+    ) -> None:
+        self._chat_rpc_handler = handler
+
+    def set_sticker_rpc_handler(
+        self,
+        handler: Optional[
+            Callable[[str, str, str, Dict[str, Any], bytes], Tuple[Dict[str, Any], bytes]]
+        ],
+    ) -> None:
+        self._sticker_rpc_handler = handler
+
+    def set_chat_handler(
+        self,
+        handler: Optional[
+            Callable[[str, str, str, Dict[str, Any], bytes], Tuple[Dict[str, Any], bytes]]
+        ],
+    ) -> None:
+        self._chat_rpc_handler = handler
 
     # ── Lifecycle (`start` / `stop` / `on_settings_changed`) ───────────────
 
@@ -215,6 +383,7 @@ class MeshCoordinator:
             ips.insert(0, bind_host)
         if not ips:
             ips = ['127.0.0.1']
+        ips = sorted(ips, key=_endpoint_priority)
         return [(ip, port) for ip in ips[:8]]
 
     # ── Agent Events & Inbound P2P RPC Whitelist Dispatcher ────────────────
@@ -244,7 +413,8 @@ class MeshCoordinator:
             if peer_acct != str(ident.get('account_pub') or ''):
                 raise MeshError('forbidden_writer_device', '仅同账号设备可同步个人默认空间')
             if ident.get('primary') and isinstance(peer_cert, dict):
-                self.store.auto_enroll_subordinate_in_personal_space(peer_cert)
+                self.store.auto_enroll_subordinate_in_owned_spaces(peer_cert)
+                self._notify_lan_gateway()
             acct_meta = self.store.load_account_meta()
             personal_id = acct_meta.get('personal_space_id')
             bundles: List[Dict[str, Any]] = []
@@ -273,6 +443,49 @@ class MeshCoordinator:
         policy = snap.get('policy')
         eff = snap.get('effective_roster')
         if not isinstance(policy, dict) or not isinstance(eff, dict):
+            if (
+                op == 'dag.push_bundle'
+                and peer_acct == str(ident.get('account_pub') or '')
+                and isinstance(peer_cert, dict)
+                and peer_cert.get('role') == 'primary'
+                and str(peer_cert.get('account_pub') or '') == peer_acct
+                and str(peer_cert.get('device_key') or '') == peer_dkey
+            ):
+                bundle = params.get('bundle')
+                if isinstance(bundle, dict):
+                    policies = bundle.get('policies')
+                    policy_head = bundle.get('policy_head')
+                    head_policy = (
+                        policies.get(policy_head)
+                        if isinstance(policies, dict) and isinstance(policy_head, str)
+                        else None
+                    )
+                    rosters = bundle.get('rosters')
+                    roster_heads = bundle.get('roster_heads')
+                    local_key = str(ident.get('device_key') or '')
+                    seed_ok = (
+                        isinstance(head_policy, dict)
+                        and str(head_policy.get('owner_account') or '') == peer_acct
+                        and isinstance(rosters, dict)
+                        and isinstance(roster_heads, list)
+                        and any(
+                            isinstance(rosters.get(rh), dict)
+                            and str(rosters[rh].get('owner_account') or '') == peer_acct
+                            and local_key in _all_devices_map(rosters[rh])
+                            for rh in roster_heads
+                        )
+                    )
+                    if seed_ok:
+                        ingested = self.store.ingest_space_bundle(
+                            space_id,
+                            bundle,
+                            pinned_owner_account_fp=raw_key_fp_hex(peer_acct),
+                        )
+                        if ingested.get('accepted', 0) > 0:
+                            self._check_join_settled(space_id)
+                            self.reconcile_tun(ignore_unavailable=True)
+                            self.notifier.bump()
+                        return {'success': True, **ingested}, b''
             jdoc = snap.get('join_request')
             if op == 'dag.push_bundle' and isinstance(jdoc, dict):
                 bundle = params.get('bundle')
@@ -345,16 +558,60 @@ class MeshCoordinator:
                 space_id,
                 incoming_regs if isinstance(incoming_regs, list) else [],
             )
+            profile_changed = False
+            incoming_profile = params.get('profile')
+            if isinstance(incoming_profile, dict):
+                from .profile_roles import get_profile_role_store
+
+                dev_map = _all_devices_map(eff)
+                roster_peer = dev_map.get(peer_dkey)
+                roster_account = str(roster_peer[0] or '') if roster_peer else ''
+                if roster_account and (not peer_acct or peer_acct == roster_account):
+                    try:
+                        profile_changed = get_profile_role_store(self).merge_remote_profile(
+                            roster_account, incoming_profile
+                        )
+                    except MeshError as exc:
+                        log.debug('[group-mesh] ignored invalid peer profile: %s', exc.message)
+                elif roster_account and peer_acct and peer_acct != roster_account:
+                    raise MeshError('forbidden_writer_device', '资料账号与设备证书不一致')
             if adopted > 0:
                 self.reconcile_tun(ignore_unavailable=True)
+            if adopted > 0 or profile_changed:
                 self.notifier.bump()
+            from .profile_roles import get_profile_role_store
+
+            local_account = str(ident.get('account_pub') or '')
+            profile = (
+                get_profile_role_store(self).export_self_profile(local_account)
+                if local_account
+                else None
+            )
             return {
                 'success': True,
                 'registrations': list(self.store.load_registrations(space_id).values()),
+                'profile': profile,
             }, b''
 
         if op.startswith('file.'):
             return self.files.handle_inbound_file_op(op, space_id, peer_dkey, params, payload)
+
+        if op.startswith('sticker.'):
+            handler = self._sticker_rpc_handler
+            if handler is None:
+                raise MeshError('unsupported', f'表情包 P2P 操作尚未启用: {op}')
+            return handler(op, space_id, peer_dkey, params, payload)
+
+        if op in ('chat.push', 'chat.sync', 'chat.fetch_blob', 'reaction.exchange'):
+            handler = self._chat_rpc_handler
+            if handler is None:
+                raise MeshError('unsupported', f'聊天 P2P 操作尚未启用: {op}')
+            result, raw = handler(op, space_id, peer_dkey, params, payload)
+            if isinstance(result, dict) and (
+                result.get('accepted') is True or bool(result.get('messages'))
+            ):
+                self.notifier.bump()
+            return result, raw
 
         raise MeshError('unsupported', f'未知的 P2P RPC 操作: {op}')
 
@@ -453,6 +710,7 @@ class MeshCoordinator:
             'last_selected_space_id': personal_id,
         })
         self._publish_space_registration(personal_id)
+        self._notify_lan_gateway()
         self.notifier.bump()
         return {
             'success': True,
@@ -505,7 +763,7 @@ class MeshCoordinator:
                 for ep in reg.get('endpoints') or []:
                     if isinstance(ep, list) and len(ep) == 2 and ep not in owner_eps and ep not in member_eps:
                         bucket.append(ep)
-            eps = (owner_eps + member_eps)[:8]
+            eps = _ordered_endpoints(owner_eps + member_eps)[:8]
             heads = snap.get('roster_heads') or []
             locators.append({
                 'space_id': sid,
@@ -547,6 +805,7 @@ class MeshCoordinator:
         )
         self.ensure_listener()
         self._ensure_personal_space_after_recovery()
+        self._notify_lan_gateway()
         self.notifier.bump()
         return {'success': True, 'account': self.get_account()}
 
@@ -572,35 +831,36 @@ class MeshCoordinator:
             if not isinstance(loc, dict):
                 continue
             sid = str(loc.get('space_id') or '')
-            for ep in loc.get('endpoints') or []:
-                if isinstance(ep, list) and len(ep) == 2:
-                    try:
-                        outer, _ = self.agent.call(
-                            'net.rpc_call',
-                            {
-                                'endpoint': [str(ep[0]), int(ep[1])],
-                                'space_id': sid,
-                                'op': 'dag.pull_objects',
-                                'params': {},
-                            },
+            for ep in _ordered_endpoints(loc.get('endpoints') or []):
+                try:
+                    outer, _ = self.agent.call(
+                        'net.rpc_call',
+                        {
+                            'endpoint': ep,
+                            'space_id': sid,
+                            'op': 'dag.pull_objects',
+                            'params': {},
+                        },
+                        timeout=PAIR_SYNC_ENDPOINT_TIMEOUT,
+                    )
+                    rbody = outer.get('response') or {}
+                    if isinstance(rbody.get('bundle'), dict):
+                        self.store.ingest_space_bundle(
+                            sid,
+                            rbody['bundle'],
+                            pinned_owner_account_fp=pinned_owner_fp,
                         )
-                        rbody = outer.get('response') or {}
-                        if isinstance(rbody.get('bundle'), dict):
-                            self.store.ingest_space_bundle(
-                                sid,
-                                rbody['bundle'],
-                                pinned_owner_account_fp=pinned_owner_fp,
-                            )
-                            snap = self.store.load_space_snapshot(sid)
-                            pol = snap.get('policy')
-                            if not isinstance(pol, dict) or pol.get('owner_account') != recovered_owner_acct:
-                                continue
-                            self._self_enroll_recovered_primary(sid)
-                            recovered_spaces.append(sid)
-                            break
-                    except Exception:
-                        continue
+                        snap = self.store.load_space_snapshot(sid)
+                        pol = snap.get('policy')
+                        if not isinstance(pol, dict) or pol.get('owner_account') != recovered_owner_acct:
+                            continue
+                        self._self_enroll_recovered_primary(sid)
+                        recovered_spaces.append(sid)
+                        break
+                except Exception:
+                    continue
         self._ensure_personal_space_after_recovery()
+        self._notify_lan_gateway()
         self.notifier.bump()
         return {
             'success': True,
@@ -655,17 +915,23 @@ class MeshCoordinator:
             raise MeshError('confirmation_required', '确认配对需要 accept=True')
         res = self.agent.call_json('pair.confirm', {'offer_id': offer_id, 'accept': True})
         cert = res.get('cert')
-        enrolled_sid: Optional[str] = None
+        enrolled_sids: List[str] = []
+        personal_id: Optional[str] = None
         if isinstance(cert, dict):
-            enrolled_sid = self.store.auto_enroll_subordinate_in_personal_space(cert)
-            if enrolled_sid:
-                self._publish_space_registration(enrolled_sid)
-        self._wake_sync_and_bump(reconcile_tun=bool(enrolled_sid))
+            enrolled_sids = self.store.auto_enroll_subordinate_in_owned_spaces(cert)
+            for sid in enrolled_sids:
+                self._publish_space_registration(sid)
+            acct_meta = self.store.load_account_meta()
+            candidate = acct_meta.get('personal_space_id')
+            if isinstance(candidate, str) and candidate in enrolled_sids:
+                personal_id = candidate
+        self._wake_sync_and_bump(reconcile_tun=bool(enrolled_sids))
         return {
             'success': True,
             'offer_id': offer_id,
             'cert': cert,
-            'personal_space_id': enrolled_sid,
+            'personal_space_id': personal_id,
+            'enrolled_space_ids': enrolled_sids,
         }
 
     def reject_pair_request(self, offer_id: str) -> Dict[str, Any]:
@@ -681,37 +947,61 @@ class MeshCoordinator:
             timeout=310.0,
         )
         self.ensure_listener()
-        primary_eps = res.get('primary_endpoints') or []
+        primary_eps = _ordered_endpoints(res.get('primary_endpoints') or [])
         for ep in primary_eps:
-            if isinstance(ep, list) and len(ep) == 2:
-                try:
-                    outer, _ = self.agent.call(
-                        'net.rpc_call',
-                        {
-                            'endpoint': [str(ep[0]), int(ep[1])],
-                            'op': 'account.sync_personal_space',
-                            'params': {},
-                        },
-                    )
-                    rbody = outer.get('response') or {}
-                    meta = self.store.load_account_meta()
-                    if rbody.get('account_name'):
-                        meta['name'] = rbody['account_name']
-                    if rbody.get('personal_space_id'):
-                        meta['personal_space_id'] = rbody['personal_space_id']
-                        meta.setdefault('last_selected_space_id', rbody['personal_space_id'])
-                    self.store.save_account_meta(meta)
-                    regs_map = rbody.get('registrations') or {}
-                    for bundle in rbody.get('bundles') or []:
-                        if isinstance(bundle, dict) and isinstance(bundle.get('space_id'), str):
-                            bsid = bundle['space_id']
-                            self.store.ingest_space_bundle(bsid, bundle)
-                            if isinstance(regs_map.get(bsid), list):
-                                self.store.merge_registrations(bsid, regs_map[bsid])
-                            self._publish_space_registration(bsid)
-                    break
-                except Exception as exc:
-                    log.debug('[group-mesh] sync_personal_space skipped: %s', exc)
+            try:
+                outer, _ = self.agent.call(
+                    'net.rpc_call',
+                    {
+                        'endpoint': ep,
+                        'op': 'account.sync_personal_space',
+                        'params': {},
+                    },
+                    timeout=PAIR_SYNC_ENDPOINT_TIMEOUT,
+                )
+                rbody = outer.get('response') or {}
+                meta = self.store.load_account_meta()
+                if rbody.get('account_name'):
+                    meta['name'] = rbody['account_name']
+                if rbody.get('personal_space_id'):
+                    meta['personal_space_id'] = rbody['personal_space_id']
+                    meta.setdefault('last_selected_space_id', rbody['personal_space_id'])
+                self.store.save_account_meta(meta)
+                regs_map = rbody.get('registrations') or {}
+                for bundle in rbody.get('bundles') or []:
+                    if isinstance(bundle, dict) and isinstance(bundle.get('space_id'), str):
+                        bsid = bundle['space_id']
+                        self.store.ingest_space_bundle(bsid, bundle)
+                        if isinstance(regs_map.get(bsid), list):
+                            self.store.merge_registrations(bsid, regs_map[bsid])
+                        self._publish_space_registration(bsid)
+                        own_key = str(self.get_account().get('device_key') or '')
+                        own_reg = self.store.load_registrations(bsid).get(own_key)
+                        if isinstance(own_reg, dict):
+                            for primary_ep in primary_eps:
+                                try:
+                                    self.agent.call(
+                                        'net.rpc_call',
+                                        {
+                                            'endpoint': primary_ep,
+                                            'space_id': bsid,
+                                            'op': 'reg.exchange',
+                                            'params': {
+                                                'registrations': [own_reg],
+                                                'profile': self._profile_sync_payload(),
+                                            },
+                                        },
+                                        timeout=PAIR_SYNC_ENDPOINT_TIMEOUT,
+                                    )
+                                    break
+                                except Exception:
+                                    continue
+                break
+            except Exception as exc:
+                log.debug('[group-mesh] sync_personal_space skipped: %s', exc)
+        meta = self.store.load_account_meta()
+        meta['primary_endpoints'] = primary_eps[:8]
+        self.store.save_account_meta(meta)
         self._wake_sync_and_bump(reconcile_tun=False)
         return {'success': True, 'account': self.get_account()}
 
@@ -731,11 +1021,7 @@ class MeshCoordinator:
                 members_out: List[Dict[str, Any]] = []
                 flat_devices: List[Dict[str, Any]] = []
                 owner_acct = str(policy.get('owner_account') or '')
-                admin_accts = {
-                    str(a.get('account_pub') or '')
-                    for a in (policy.get('admins') or [])
-                    if isinstance(a, dict)
-                }
+                admin_accts = set(_admin_perms_map(policy, eff).keys())
                 for m in eff.get('members') or []:
                     macct = str(m.get('account_pub') or '')
                     mrole = 'owner' if macct == owner_acct else ('admin' if macct in admin_accts else 'member')
@@ -797,14 +1083,14 @@ class MeshCoordinator:
         name: str,
         icon: str = '',
         subnet: Optional[str] = None,
-        admins: Optional[List[Dict[str, Any]]] = None,
+        roles: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         self.ensure_listener()
         created = self.store.create_space(
             name=name,
             icon=icon,
             subnet=subnet,
-            admins=admins,
+            roles=roles,
             is_personal=False,
         )
         sid = str(created['space_id'])
@@ -812,7 +1098,9 @@ class MeshCoordinator:
         meta['last_selected_space_id'] = sid
         self.store.save_account_meta(meta)
         self._publish_space_registration(sid)
+        self._notify_lan_gateway()
         self.notifier.bump()
+        self._seed_space_to_same_account_devices(sid)
         return {'success': True, **created}
 
     def get_invite(
@@ -1093,13 +1381,75 @@ class MeshCoordinator:
         self.notifier.bump()
         return res
 
-    def set_space_admins(
+    def load_space_governance(self, space_id: str) -> Dict[str, Any]:
+        return self.store.load_space_governance(space_id)
+
+    def upsert_space_role(
         self,
         space_id: str,
-        admins: List[Dict[str, Any]],
+        *,
+        role_id: Optional[str] = None,
+        name: Any = None,
+        kind: Any = None,
+        permissions: Any = None,
+        color: Any = None,
+        icon: Any = None,
+        position: Any = None,
         base_head_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        res = self.store.set_space_admins(space_id, admins, base_head_id)
+        res = self.store.upsert_space_role(
+            space_id,
+            role_id=role_id,
+            name=name,
+            kind=kind,
+            permissions=permissions,
+            color=color,
+            icon=icon,
+            position=position,
+            base_head_id=base_head_id,
+        )
+        self._wake_sync_and_bump(reconcile_tun=False)
+        return res
+
+    def delete_space_role(
+        self,
+        space_id: str,
+        role_id: Any,
+        base_head_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        res = self.store.delete_space_role(space_id, role_id, base_head_id)
+        self._wake_sync_and_bump(reconcile_tun=False)
+        return res
+
+    def set_member_roles(
+        self,
+        space_id: str,
+        account_pub: Any,
+        role_ids: Any,
+        base_head_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        res = self.store.set_member_roles(space_id, account_pub, role_ids, base_head_id)
+        self._wake_sync_and_bump(reconcile_tun=False)
+        return res
+
+    def add_member_role(
+        self,
+        space_id: str,
+        account_pub: Any,
+        role_id: Any,
+        base_head_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        res = self.store.add_member_role(space_id, account_pub, role_id, base_head_id)
+        self._wake_sync_and_bump(reconcile_tun=False)
+        return res
+
+    def remove_member(
+        self,
+        space_id: str,
+        account_pub: Any,
+        base_head_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        res = self.store.remove_member(space_id, account_pub, base_head_id)
         self._wake_sync_and_bump(reconcile_tun=False)
         return res
 
@@ -1132,7 +1482,9 @@ class MeshCoordinator:
 
     def update_space_meta(self, space_id: str, **kwargs: Any) -> Dict[str, Any]:
         res = self.store.update_space_meta(space_id, **kwargs)
-        self._wake_sync_and_bump(reconcile_tun='hub_device_key' in kwargs)
+        self._wake_sync_and_bump(
+            reconcile_tun='hub_device_key' in kwargs or 'lan_discovery_enabled' in kwargs
+        )
         return res
 
     def leave_space(self, space_id: str) -> Dict[str, Any]:
@@ -1305,6 +1657,17 @@ class MeshCoordinator:
 
     # ── Secret-free `TunnelPlan` & Windows Service Control ─────────────────
 
+    def _clear_all_space_tun_desired(self) -> bool:
+        changed = False
+        for space_id in self.store.list_space_ids():
+            meta = self.store.load_space_meta(space_id)
+            if not meta.get('tun_desired'):
+                continue
+            meta['tun_desired'] = False
+            self.store.save_space_meta(space_id, meta)
+            changed = True
+        return changed
+
     def set_space_tun(self, space_id: str, enabled: bool) -> Dict[str, Any]:
         snap = self.store.load_space_snapshot(space_id)
         policy = snap.get('policy')
@@ -1326,6 +1689,10 @@ class MeshCoordinator:
                     'prefix_conflict',
                     f'空间虚拟网段 {net_obj} 与本机已有网卡或路由冲突，请由群主轮换子网',
                 )
+            if os.name == 'nt':
+                tun = self.get_tun_status(space_id)
+                if not tun['service']['installed'] or not tun['daemon']['available']:
+                    self.install_tun_service()
 
         meta = self.store.load_space_meta(space_id)
         meta['tun_desired'] = bool(enabled)
@@ -1375,12 +1742,18 @@ class MeshCoordinator:
                 local_vip = str(dev_map[local_dkey][1].get('vip') or '')
                 hub_dkey = str(eff.get('hub_device_key') or '')
                 hub_forwarding = is_hub_role or (hub_dkey == local_dkey)
+                lan_raw_reflect = (
+                    bool(eff.get('lan_discovery_enabled'))
+                    and bool(local_vip)
+                    and self.is_local_lan_opted_in(sid)
+                )
                 virtual_spaces.append({
                     'space_id': sid,
                     'subnet': subnet_str,
                     'local_vip': local_vip,
                     'enabled': True,
                     'hub_forwarding': hub_forwarding,
+                    'lan_raw_reflect': lan_raw_reflect,
                 })
 
                 regs = self.store.load_registrations(sid)
@@ -1426,6 +1799,12 @@ class MeshCoordinator:
         }
 
     def reconcile_tun(self, *, ignore_unavailable: bool = False) -> Dict[str, Any]:
+        try:
+            return self._reconcile_tun_once(ignore_unavailable=ignore_unavailable)
+        finally:
+            self._notify_lan_gateway()
+
+    def _reconcile_tun_once(self, *, ignore_unavailable: bool = False) -> Dict[str, Any]:
         if not self.agent.available:
             return {'applied': False}
         acct = self.get_account()
@@ -1557,6 +1936,7 @@ class MeshCoordinator:
             self.agent.call_json('tun.stop')
         except Exception:
             pass
+        self._notify_lan_gateway()
         rc = int(self._service_runner(binary, ['--uninstall-service']))
         if rc <= 32:
             raise MeshError('cancelled', '用户取消了管理员提权请求')
@@ -1564,10 +1944,12 @@ class MeshCoordinator:
         while time.monotonic() < deadline:
             st = self.get_tun_status()
             if not st['daemon']['available']:
+                self._clear_all_space_tun_desired()
+                self._notify_lan_gateway()
                 self.notifier.bump()
-                return {'success': True, 'tun': st}
+                return {'success': True, 'tun': st, 'lan_disconnected': True}
             time.sleep(0.35)
-        return {'success': True, 'tun': self.get_tun_status()}
+        raise MeshError('timeout', '已发起服务卸载，但尚未确认 cubby-netd 退出')
 
     # ── Status Projection (`get_status` & `list_spaces`) ───────────────────
 
@@ -1627,11 +2009,13 @@ class MeshCoordinator:
             'can_edit_announcement': False,
             'can_remove_member': False,
             'can_issue_auto': False,
-            'can_set_admins': False,
+            'can_manage_roles': False,
             'can_resolve_conflict': False,
             'can_rotate_subnet': False,
             'can_publish_service': False,
             'can_toggle_tun': False,
+            'can_manage_channels': False,
+            'can_manage_network': False,
             'can_pair_devices': bool(acct.get('initialized') and acct.get('primary')),
         }
 
@@ -1751,8 +2135,59 @@ class MeshCoordinator:
                 self.reconcile_tun(ignore_unavailable=True)
             except Exception as exc:
                 log.debug('[group-mesh] background TUN reconcile skipped: %s', exc)
+        else:
+            self._notify_lan_gateway()
         self.notifier.bump()
         self._sync_wake.set()
+
+    def _known_endpoints_for_account_device(
+        self,
+        device_key: str,
+        *,
+        exclude_space_id: str = '',
+    ) -> List[List[Any]]:
+        for sid in self.store.list_space_ids():
+            if sid == exclude_space_id:
+                continue
+            try:
+                regs = self.store.load_registrations(sid)
+            except Exception:
+                continue
+            reg = regs.get(device_key)
+            if isinstance(reg, dict):
+                eps = _ordered_endpoints(reg.get('endpoints') or [])
+                if eps:
+                    return eps
+        return []
+
+    def _seed_space_to_same_account_devices(self, space_id: str) -> None:
+        """Push a newly created owner space to the account's other known devices."""
+        try:
+            acct = self.get_account()
+            if not acct.get('initialized') or not acct.get('primary'):
+                return
+            local_key = str(acct.get('device_key') or '')
+            owner_acct = str(acct.get('account_pub') or '')
+            snap = self.store.load_space_snapshot(space_id)
+            eff = snap.get('effective_roster')
+            if not isinstance(eff, dict):
+                return
+            for member in eff.get('members') or []:
+                if not isinstance(member, dict) or member.get('account_pub') != owner_acct:
+                    continue
+                for dev in member.get('devices') or []:
+                    if not isinstance(dev, dict):
+                        continue
+                    pdkey = str(dev.get('device_key') or '')
+                    if not pdkey or pdkey == local_key:
+                        continue
+                    eps = self._known_endpoints_for_account_device(
+                        pdkey, exclude_space_id=space_id
+                    )
+                    if eps:
+                        self._push_bundle_to_endpoints(space_id, pdkey, eps)
+        except Exception as exc:
+            log.debug('[group-mesh] seed new space to same-account devices failed: %s', exc)
 
     def _push_bundle_to_endpoints(
         self,
@@ -1762,9 +2197,8 @@ class MeshCoordinator:
     ) -> None:
         bundle = self.store.export_space_bundle(space_id)
         regs = list(self.store.load_registrations(space_id).values())
-        for ep in endpoints:
-            if not (isinstance(ep, list) and len(ep) == 2):
-                continue
+        profile = self._profile_sync_payload()
+        for ep in _ordered_endpoints(endpoints):
             try:
                 self.agent.call(
                     'net.rpc_call',
@@ -1775,6 +2209,7 @@ class MeshCoordinator:
                         'op': 'dag.push_bundle',
                         'params': {'bundle': bundle},
                     },
+                    timeout=PAIR_SYNC_ENDPOINT_TIMEOUT,
                 )
                 self.agent.call(
                     'net.rpc_call',
@@ -1783,12 +2218,128 @@ class MeshCoordinator:
                         'endpoint': [str(ep[0]), int(ep[1])],
                         'space_id': space_id,
                         'op': 'reg.exchange',
-                        'params': {'registrations': regs},
+                        'params': {'registrations': regs, 'profile': profile},
                     },
+                    timeout=PAIR_SYNC_ENDPOINT_TIMEOUT,
                 )
                 break
             except Exception:
                 continue
+
+    def _profile_sync_payload(self) -> Optional[Dict[str, Any]]:
+        try:
+            acct = self.get_account()
+            if not acct.get('initialized'):
+                return None
+            from .profile_roles import get_profile_role_store
+
+            account_pub = str(acct.get('account_pub') or '')
+            if not account_pub:
+                return None
+            return get_profile_role_store(self).export_self_profile(account_pub)
+        except Exception:
+            return None
+
+    def _known_primary_endpoints(self) -> List[List[Any]]:
+        acct = self.get_account()
+        owner_acct = str(acct.get('account_pub') or '')
+        if not owner_acct:
+            return []
+        meta = self.store.load_account_meta()
+        personal_id = str(meta.get('personal_space_id') or '')
+        space_ids = self.store.list_space_ids()
+        if personal_id in space_ids:
+            space_ids = [personal_id] + [sid for sid in space_ids if sid != personal_id]
+        for sid in space_ids:
+            try:
+                snap = self.store.load_space_snapshot(sid)
+            except Exception:
+                continue
+            eff = snap.get('effective_roster')
+            certs_map = snap.get('certs') or {}
+            if not isinstance(eff, dict):
+                continue
+            for member in eff.get('members') or []:
+                if not isinstance(member, dict) or member.get('account_pub') != owner_acct:
+                    continue
+                for dev in member.get('devices') or []:
+                    if not isinstance(dev, dict):
+                        continue
+                    dkey = str(dev.get('device_key') or '')
+                    cert = certs_map.get(dkey)
+                    if (
+                        not dkey
+                        or not isinstance(cert, dict)
+                        or cert.get('role') != 'primary'
+                    ):
+                        continue
+                    try:
+                        own_reg = self.store.load_registrations(sid).get(dkey)
+                    except Exception:
+                        own_reg = None
+                    if isinstance(own_reg, dict):
+                        eps = _ordered_endpoints(own_reg.get('endpoints') or [])
+                        if eps:
+                            return eps
+                    eps = self._known_endpoints_for_account_device(dkey, exclude_space_id=sid)
+                    if eps:
+                        return eps
+        return []
+
+    def _sync_owned_spaces_from_primary(self) -> int:
+        acct = self.get_account()
+        if not acct.get('initialized') or acct.get('primary'):
+            return 0
+        meta = self.store.load_account_meta()
+        endpoints = _ordered_endpoints(meta.get('primary_endpoints') or [])
+        if not endpoints:
+            endpoints = self._known_primary_endpoints()
+            if endpoints:
+                meta['primary_endpoints'] = endpoints
+                self.store.save_account_meta(meta)
+        if not endpoints:
+            return 0
+        for ep in endpoints:
+            try:
+                outer, _ = self.agent.call(
+                    'net.rpc_call',
+                    {
+                        'endpoint': ep,
+                        'op': 'account.sync_personal_space',
+                        'params': {},
+                    },
+                    timeout=PAIR_SYNC_ENDPOINT_TIMEOUT,
+                )
+                rbody = outer.get('response') or {}
+                changed = 0
+                if rbody.get('account_name'):
+                    meta['name'] = rbody['account_name']
+                if rbody.get('personal_space_id'):
+                    meta['personal_space_id'] = rbody['personal_space_id']
+                    meta.setdefault('last_selected_space_id', rbody['personal_space_id'])
+                regs_map = rbody.get('registrations') or {}
+                for bundle in rbody.get('bundles') or []:
+                    if not (isinstance(bundle, dict) and isinstance(bundle.get('space_id'), str)):
+                        continue
+                    bsid = bundle['space_id']
+                    try:
+                        ingested = self.store.ingest_space_bundle(bsid, bundle)
+                        if ingested.get('accepted', 0) > 0:
+                            changed += 1
+                    except Exception as exc:
+                        log.debug('[group-mesh] account sync skipped bundle %s: %s', bsid, exc)
+                        continue
+                    if isinstance(regs_map.get(bsid), list):
+                        self.store.merge_registrations(bsid, regs_map[bsid])
+                    self._publish_space_registration(bsid)
+                self.store.save_account_meta(meta)
+                if changed:
+                    self.reconcile_tun(ignore_unavailable=True)
+                    self.notifier.bump()
+                return changed
+            except Exception as exc:
+                log.debug('[group-mesh] account sync endpoint failed: %s', exc)
+        return 0
 
     def sync_once(self) -> None:
         if not self.agent.available:
@@ -1797,7 +2348,7 @@ class MeshCoordinator:
         if not acct.get('initialized'):
             return
         local_dkey = str(acct.get('device_key') or '')
-        changed_any = False
+        changed_any = bool(self._sync_owned_spaces_from_primary())
 
         for sid in self.store.list_space_ids():
             if self._sync_stop.is_set():
@@ -1882,6 +2433,7 @@ class MeshCoordinator:
                         )
 
                     if not (snap.get('policy') or {}).get('disbanded'):
+                        profile = self._profile_sync_payload()
                         reg_outer, _ = self.agent.call(
                             'net.rpc_call',
                             {
@@ -1889,13 +2441,30 @@ class MeshCoordinator:
                                 'endpoint': [ep[0], ep[1]],
                                 'space_id': sid,
                                 'op': 'reg.exchange',
-                                'params': {'registrations': list(local_regs.values())},
+                                'params': {
+                                    'registrations': list(local_regs.values()),
+                                    'profile': profile,
+                                },
                             },
                         )
                         rresp = reg_outer.get('response') or {}
                         r_regs = rresp.get('registrations')
                         if isinstance(r_regs, list) and self.store.merge_registrations(sid, r_regs) > 0:
                             changed_any = True
+                        remote_profile = rresp.get('profile')
+                        if isinstance(remote_profile, dict):
+                            peer_info = _all_devices_map(eff).get(pdkey)
+                            peer_account = str(peer_info[0] or '') if peer_info else ''
+                            if peer_account:
+                                try:
+                                    from .profile_roles import get_profile_role_store
+
+                                    if get_profile_role_store(self).merge_remote_profile(
+                                        peer_account, remote_profile
+                                    ):
+                                        changed_any = True
+                                except MeshError as exc:
+                                    log.debug('[group-mesh] ignored invalid peer profile: %s', exc.message)
                 except Exception:
                     continue
 

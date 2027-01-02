@@ -237,7 +237,128 @@ window.FolderPicker = (function () {
     if (data.action !== 'picked') return null;
     const path = normalize(data.path);
     if (!path) return null;
-    return { action: 'picked', path, label: typeof data.label === 'string' ? data.label : '' };
+    return {
+      action: 'picked',
+      path,
+      label: typeof data.label === 'string' ? data.label : '',
+      source: sanitizeNetworkSource(data.source),
+    };
+  }
+
+  /**
+   * 网络位置来源：只保留形状正确的展示段（后端 `network_locations.py` 用同一套
+   * 长度 / 条数上限清洗）。缺省或非法返回 null，旧提供方仍可按纯 label 回填。
+   */
+  function sanitizeNetworkSource(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const clean = (value, limit) => String(value == null ? '' : value)
+      .trim().replace(/[\x00-\x1f\x7f]/g, '').slice(0, limit);
+    const segments = Array.isArray(raw.segments) ? raw.segments
+      .map((item) => {
+        if (!item || typeof item !== 'object') return null;
+        const value = clean(item.value, 512);
+        if (!value) return null;
+        return { label: clean(item.label, 64), value };
+      })
+      .filter(Boolean)
+      .slice(0, 8) : [];
+    const provider = clean(raw.provider, 64);
+    const providerLabel = clean(raw.providerLabel, 128);
+    if (!segments.length) return null;
+    return { provider, providerLabel, segments };
+  }
+
+  /** 本地目录查表键：与后端一样对 Windows 盘符路径大小写不敏感。 */
+  function networkKey(path) {
+    const text = normalize(path);
+    return /^[A-Za-z]:[\\/]/.test(text) ? text.replace(/\\/g, '/').toLowerCase() : text;
+  }
+
+  /** 来源链的展示文本：只取各段的值，用 ` / ` 连接（标签只存储，不写进界面）。 */
+  function networkSourceText(source) {
+    if (!source || !Array.isArray(source.segments)) return '';
+    return source.segments
+      .map((item) => String((item && item.value) || ''))
+      .filter(Boolean)
+      .join(' / ');
+  }
+
+  /** 壳级登记：保存设置 / 重启后仍能把本地目录显示回「网络位置」。 */
+  async function loadNetworkLocations() {
+    if (!window.Bridge || typeof Bridge.callSystem !== 'function') return [];
+    try {
+      const list = await Bridge.callSystem('system_get_network_locations');
+      return Array.isArray(list) ? list : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  async function saveNetworkLocation(path, source) {
+    const cleanPath = normalize(path);
+    const cleanSource = sanitizeNetworkSource(source);
+    if (!cleanPath || !cleanSource || !window.Bridge || typeof Bridge.callSystem !== 'function') {
+      return false;
+    }
+    try {
+      const current = await loadNetworkLocations();
+      const key = networkKey(cleanPath);
+      const next = current.filter((item) => item && networkKey(item.localPath) !== key);
+      next.push(Object.assign({ localPath: cleanPath }, cleanSource));
+      await Bridge.callSystem('system_set_network_locations', next);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  async function deleteNetworkLocation(path) {
+    if (!window.Bridge || typeof Bridge.callSystem !== 'function') return false;
+    try {
+      const current = await loadNetworkLocations();
+      const key = networkKey(path);
+      const next = current.filter((item) => item && networkKey(item.localPath) !== key);
+      await Bridge.callSystem('system_set_network_locations', next);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /** 合并登记：只写入当前列表里的来源，并删除已从本列表移除的目录登记。 */
+  function reconcileNetworkLocations(current, currentPaths, sources, removedKeys) {
+    const byKey = new Map();
+    const removed = removedKeys instanceof Set ? removedKeys : new Set();
+    (Array.isArray(current) ? current : []).forEach((item) => {
+      const localPath = normalize(item && item.localPath);
+      if (localPath) byKey.set(networkKey(localPath), item);
+    });
+    (currentPaths || []).forEach((path) => {
+      const cleanPath = normalize(path);
+      if (!cleanPath) return;
+      const key = networkKey(cleanPath);
+      const source = sources.get(key);
+      if (source) byKey.set(key, Object.assign({ localPath: cleanPath }, source));
+      else if (removed.has(key)) byKey.delete(key);
+    });
+    removed.forEach((key) => {
+      if (!sources.has(key)) byKey.delete(key);
+    });
+    return Array.from(byKey.values());
+  }
+
+  /**
+   * 提供方 → 宿主 的「请帮我打开目录选择器」请求。
+   *
+   * 提供方页面嵌在弹窗里的 iframe（高度有限），自己再弹目录选择器会被裁掉；
+   * 由宿主在真正够大的文档里打开 `openDirBrowser`，选完再用 `browsed` 把路径
+   * 发回 iframe。来源校验与回填协议一致，只接受那个 iframe 发来的请求。
+   */
+  function readBrowseRequest(event, sourceWindow) {
+    if (!event || !sourceWindow || event.source !== sourceWindow) return null;
+    const data = event.data;
+    if (!data || data.type !== NETWORK_MESSAGE_TYPE || data.action !== 'browse') return null;
+    return { action: 'browse', path: typeof data.path === 'string' ? data.path : '' };
   }
 
   /**
@@ -329,6 +450,7 @@ window.FolderPicker = (function () {
       focusOverlay(overlay);
       const frame = overlay.querySelector('iframe');
       const source = frame ? frame.contentWindow : null;
+      let browsing = false;
       function onEscape(event) {
         if (!event || event.key !== 'Escape') return;
         event.preventDefault();
@@ -344,7 +466,26 @@ window.FolderPicker = (function () {
       }
       function onMessage(event) {
         const picked = readProviderMessage(event, source);
-        if (picked) finish(picked);
+        if (picked) {
+          finish(picked);
+          return;
+        }
+        const request = readBrowseRequest(event, source);
+        if (!request || browsing) return;
+        browsing = true;
+        Promise.resolve(openDirBrowser(request.path, mount)).then((chosen) => {
+          browsing = false;
+          if (!chosen || !frame || !frame.contentWindow) return;
+          try {
+            frame.contentWindow.postMessage(
+              { type: NETWORK_MESSAGE_TYPE, action: 'browsed', path: chosen }, '*',
+            );
+          } catch (e) {
+            /* 提供方 iframe 已关闭：忽略 */
+          }
+        }).catch(() => {
+          browsing = false;
+        });
       }
       window.addEventListener('message', onMessage);
       window.addEventListener('keydown', onEscape, true);
@@ -401,6 +542,24 @@ window.FolderPicker = (function () {
     // 通过网络位置加进来的目录 → 一行说明（"团体组网 · 设备A/相册"）。
     // 与 `options.labels` 分开存：后者是宿主自己算的（如「只含图片」），两者都要显示。
     const networkLabels = new Map();
+    // 本地目录 → 来源描述（团体 / 用户 / 共享目录 / 下级目录）。从壳级登记异步载入，
+    // 载入后重绘；保存设置或重启应用后仍能把目录行显示为「网络位置」。
+    const networkSources = new Map();
+    // 只在设置保存成功时提交登记：取消/关闭弹窗不会把“移除网络位置”写进壳登记。
+    const removedPaths = new Set();
+
+    loadNetworkLocations().then((list) => {
+      let changed = false;
+      list.forEach((item) => {
+        const source = sanitizeNetworkSource(item);
+        const localPath = normalize(item && item.localPath);
+        if (source && localPath) {
+          networkSources.set(networkKey(localPath), source);
+          changed = true;
+        }
+      });
+      if (changed) render();
+    });
 
     function notify() {
       if (typeof options.onChange === 'function') options.onChange(paths.slice());
@@ -415,22 +574,35 @@ window.FolderPicker = (function () {
       const rows = paths.map((path, index) => {
         const isPrimary = index === 0;
         const extra = options.labels ? options.labels(path) : '';
-        const network = networkLabels.get(normalize(path)) || '';
-        const note = [network, extra].filter(Boolean).join(' · ');
+        const key = networkKey(path);
+        const source = networkSources.get(key) || null;
+        const sourceLine = source ? networkSourceText(source) : '';
+        const networkLabel = networkLabels.get(normalize(path)) || '';
+        const note = [sourceLine ? '' : networkLabel, extra].filter(Boolean).join(' · ');
+        const tagClass = source ? ' iv-root-tag-network' : (isPrimary ? '' : ' iv-root-tag-extra');
+        const tagText = source ? '网络位置' : (isPrimary ? '主要' : '额外');
+        // 网络位置行把来源链和本地目录放在同一行，超长时省略；悬停 title 看完整位置。
+        const displayText = sourceLine ? (sourceLine + '  ' + path) : path;
+        const titleText = source && source.providerLabel
+          ? (source.providerLabel + ' · ' + displayText)
+          : displayText;
+        const noteHtml = note
+          ? '<span class="iv-root-note">' + Utils.escapeHtml(note) + '</span>'
+          : '';
         return `
-        <div class="iv-root-row${isPrimary ? ' is-primary' : ''}">
-            <span class="iv-root-tag${isPrimary ? '' : ' iv-root-tag-extra'}">${isPrimary ? '主要' : '额外'}</span>
-            <span class="iv-root-path" title="${Utils.escapeHtml(path)}">${Utils.escapeHtml(path)}</span>
-            ${note ? `<span class="iv-root-note">${Utils.escapeHtml(note)}</span>` : ''}
+        <div class="iv-root-row${isPrimary ? ' is-primary' : ''}${source ? ' is-network' : ''}">
+            <span class="iv-root-tag${tagClass}">${tagText}</span>
+            <span class="iv-root-main">
+              <span class="iv-root-path" title="${Utils.escapeHtml(titleText)}">${Utils.escapeHtml(displayText)}</span>
+              ${noteHtml}
+            </span>
             <button class="iv-root-remove" data-index="${index}" title="移除">${Utils.iconHtml('icon:x')}</button>
         </div>`;
       }).join('');
       listBox.innerHTML = rows || `<div class="iv-roots-empty">${Utils.escapeHtml(options.emptyText || '未添加任何目录')}</div>`;
       listBox.querySelectorAll('.iv-root-remove').forEach((btn) => {
         btn.addEventListener('click', () => {
-          paths.splice(Number(btn.dataset.index), 1);
-          render();
-          notify();
+          removePath(btn.dataset.index);
         });
       });
     }
@@ -458,6 +630,31 @@ window.FolderPicker = (function () {
       return true;
     }
 
+    function removePath(index) {
+      const removed = paths.splice(Number(index), 1);
+      if (removed.length) {
+        const key = networkKey(removed[0]);
+        networkSources.delete(key);
+        networkLabels.delete(normalize(removed[0]));
+        removedPaths.add(key);
+      }
+      render();
+      notify();
+    }
+
+    async function commitNetworkLocations() {
+      if (!window.Bridge || typeof Bridge.callSystem !== 'function') return false;
+      try {
+        const current = await loadNetworkLocations();
+        const next = reconcileNetworkLocations(current, paths, networkSources, removedPaths);
+        await Bridge.callSystem('system_set_network_locations', next);
+        removedPaths.clear();
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
+
     addBtn.addEventListener('click', () => { if (addPath(input.value)) input.value = ''; });
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
@@ -482,8 +679,13 @@ window.FolderPicker = (function () {
       if (!provider) return;
       const picked = await openNetworkPicker(provider, mount);
       if (!picked || picked.action !== 'picked') return;
-      if (addPath(picked.path) && picked.label) {
-        networkLabels.set(normalize(picked.path), picked.label);
+      if (addPath(picked.path)) {
+        if (picked.label) networkLabels.set(normalize(picked.path), picked.label);
+        if (picked.source) {
+          const key = networkKey(picked.path);
+          networkSources.set(key, picked.source);
+          removedPaths.delete(key);
+        }
         render();
       }
     });
@@ -495,6 +697,8 @@ window.FolderPicker = (function () {
       input,
       render,
       addPath,
+      removePath,
+      commitNetworkLocations,
       getPaths: () => paths,
       setPaths(list) {
         paths.length = 0;
@@ -517,6 +721,14 @@ window.FolderPicker = (function () {
     createList,
     loadNetworkProviders,
     readProviderMessage,
+    readBrowseRequest,
+    sanitizeNetworkSource,
+    networkKey,
+    networkSourceText,
+    loadNetworkLocations,
+    saveNetworkLocation,
+    deleteNetworkLocation,
+    reconcileNetworkLocations,
     providerRow,
   };
 })();

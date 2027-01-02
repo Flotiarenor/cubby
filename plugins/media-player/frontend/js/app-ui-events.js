@@ -57,6 +57,80 @@ Object.assign(MediaPlayerApp.prototype, {
         });
         document.getElementById('btn-volume-icon').addEventListener('click', () => this.core.toggleMute());
 
+        // 倍速菜单（播放栏 + 沉浸歌词栏）
+        // 菜单保留在原 DOM 中：播放栏菜单位于 .mp-playerbar 内、歌词菜单位于
+        // .mp-lyrics-controls 内，二者都在各自全屏/沉浸容器之内，Fullscreen API
+        // 不会把它们排除在顶层之外，现有的全屏覆写样式也能继续命中。
+        // 视频全屏时播放栏会自动隐藏，因此菜单打开期间暂停自动隐藏。
+        const speedControls = [];
+        const closeSpeedMenus = () => {
+            let hadOpen = false;
+            speedControls.forEach(({ btn, menu }) => {
+                if (!menu.hidden) hadOpen = true;
+                menu.hidden = true;
+                btn.setAttribute('aria-expanded', 'false');
+            });
+            const wasOpen = this._speedMenuOpen === true || hadOpen;
+            this._speedMenuOpen = false;
+            if (wasOpen && this.isFullscreen
+                && this.settings && this.settings.auto_hide_enabled !== false
+                && typeof this._scheduleAutoHide === 'function') {
+                this._scheduleAutoHide();
+            }
+        };
+        const bindSpeedControl = (btnId, menuId) => {
+            const btn = document.getElementById(btnId);
+            const menu = document.getElementById(menuId);
+            if (!btn || !menu) return;
+            speedControls.push({ btn, menu });
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const willOpen = menu.hidden;
+                closeSpeedMenus();
+                if (!willOpen) return;
+                this._speedMenuOpen = true;
+                if (typeof this._showControls === 'function') this._showControls();
+                if (this.hideTimer) {
+                    clearTimeout(this.hideTimer);
+                    this.hideTimer = null;
+                }
+                menu.hidden = false;
+                btn.setAttribute('aria-expanded', 'true');
+                this._positionSpeedMenu(btn, menu);
+            });
+            menu.addEventListener('click', (e) => {
+                const opt = e.target && e.target.closest ? e.target.closest('[data-mp-speed]') : null;
+                if (!opt) return;
+                e.stopPropagation();
+                const rate = parseFloat(opt.dataset.mpSpeed);
+                if (isFinite(rate) && rate > 0) {
+                    this.core.playbackRate = rate;
+                }
+                closeSpeedMenus();
+            });
+        };
+        bindSpeedControl('btn-speed', 'speed-menu');
+        bindSpeedControl('btn-lyrics-speed', 'lyrics-speed-menu');
+        this._closeSpeedMenus = closeSpeedMenus;
+        this._repositionSpeedMenus = () => {
+            const triggerHidden = speedControls.some(({ btn, menu }) => {
+                if (menu.hidden) return false;
+                const rect = btn.getBoundingClientRect();
+                return !rect.width && !rect.height;
+            });
+            if (triggerHidden) {
+                closeSpeedMenus();
+                return;
+            }
+            speedControls.forEach(({ btn, menu }) => {
+                if (!menu.hidden) this._positionSpeedMenu(btn, menu);
+            });
+        };
+        const hideLyrics = () => {
+            closeSpeedMenus();
+            this.lyrics.hide();
+        };
+
         // 右侧工具
         document.getElementById('btn-queue').addEventListener('click', () => this._toggleQueue());
         document.getElementById('btn-clear-queue').addEventListener('click', () => this._clearQueue());
@@ -80,8 +154,8 @@ Object.assign(MediaPlayerApp.prototype, {
         });
 
         // 音乐全屏沉浸页
-        document.getElementById('btn-lyrics-back').addEventListener('click', () => this.lyrics.hide());
-        document.getElementById('btn-lyrics-exit').addEventListener('click', () => this.lyrics.hide());
+        document.getElementById('btn-lyrics-back').addEventListener('click', hideLyrics);
+        document.getElementById('btn-lyrics-exit').addEventListener('click', hideLyrics);
         document.getElementById('btn-lyrics-style').addEventListener('click', () => this.lyrics.toggleVisualMode());
         document.getElementById('btn-lyrics-play').addEventListener('click', () => this.core.togglePlay());
         document.getElementById('btn-lyrics-prev').addEventListener('click', () => this.core.prev());
@@ -135,17 +209,49 @@ Object.assign(MediaPlayerApp.prototype, {
 
         document.addEventListener('click', (e) => this._onDocumentClick(e));
         document.addEventListener('fullscreenchange', () => {
+            closeSpeedMenus();
             if (!document.fullscreenElement && this.isFullscreen) {
+                this._exitFullscreen();
+            }
+        });
+        document.addEventListener('webkitfullscreenchange', () => {
+            closeSpeedMenus();
+            if (!document.fullscreenElement && !document.webkitFullscreenElement && this.isFullscreen) {
                 this._exitFullscreen();
             }
         });
 
         this.updatePlayModeUI();
         this.updateVolumeUI();
+        this.updateSpeedUI();
         this._loadEQPresets();
-        // 窗口尺寸变化会改变「播放栏顶边到视口底边」的距离，面板打开期间要跟着重算
+        // 窗口尺寸变化会改变弹出面板与已打开倍速菜单的位置
         this._positionPops();
-        window.addEventListener('resize', () => this._positionPops());
+        window.addEventListener('resize', () => {
+            this._positionPops();
+            if (typeof this._repositionSpeedMenus === 'function') this._repositionSpeedMenus();
+        });
+    },
+
+    _positionSpeedMenu(btn, menu) {
+        if (!btn || !menu) return;
+        const rect = btn.getBoundingClientRect();
+        const menuWidth = menu.offsetWidth || 72;
+        const menuHeight = menu.offsetHeight || 168;
+        const docEl = document.documentElement || {};
+        const viewportWidth = Math.max(0, Number(window.innerWidth || docEl.clientWidth || 0));
+        const viewportHeight = Math.max(0, Number(window.innerHeight || docEl.clientHeight || 0));
+        const gap = 8;
+        const maxLeft = Math.max(gap, viewportWidth - menuWidth - gap);
+        const left = Math.max(gap, Math.min(maxLeft, rect.right - menuWidth));
+        const above = rect.top - menuHeight - gap;
+        const below = rect.bottom + gap;
+        const preferredTop = above >= gap ? above : below;
+        const maxTop = Math.max(gap, viewportHeight - menuHeight - gap);
+        const top = Math.max(gap, Math.min(maxTop, preferredTop));
+        menu.style.left = `${Math.round(left)}px`;
+        menu.style.top = `${Math.round(top)}px`;
+        menu.style.zIndex = '9999';
     },
 
     _onStageClick(e) {
@@ -169,6 +275,19 @@ Object.assign(MediaPlayerApp.prototype, {
         const eqBtn = document.getElementById('btn-eq');
         if (eq && !eq.classList.contains('hidden') && !this._isClickInside(e.target, eq, eqBtn)) {
             eq.classList.add('hidden');
+        }
+        const speedMenu = document.getElementById('speed-menu');
+        const speedBtn = document.getElementById('btn-speed');
+        const lyricsSpeedMenu = document.getElementById('lyrics-speed-menu');
+        const lyricsSpeedBtn = document.getElementById('btn-lyrics-speed');
+        const clickedOutsideSpeed = (
+            speedMenu && !speedMenu.hidden && !this._isClickInside(e.target, speedMenu, speedBtn)
+        ) || (
+            lyricsSpeedMenu && !lyricsSpeedMenu.hidden
+            && !this._isClickInside(e.target, lyricsSpeedMenu, lyricsSpeedBtn)
+        );
+        if (clickedOutsideSpeed && typeof this._closeSpeedMenus === 'function') {
+            this._closeSpeedMenus();
         }
         this._closePlaylistMenu();
     },

@@ -209,14 +209,20 @@ class MediaLyrics {
         const volBar = document.getElementById('lyrics-volume-bar');
         const volIcon = document.getElementById('btn-lyrics-volume-icon');
         if (volBar && this.app.core) {
-            const v = this.app.core._muted ? 0 : this.app.core.volume;
+            const muted = !!(this.app.core._muted || this.app.core.volume === 0);
+            const v = muted ? 0 : this.app.core.volume;
             volBar.value = v;
             MPUtils.setRangePercent(volBar, v * 100);
             if (volIcon) {
                 volIcon.innerHTML = MPUtils.icon(
-                    v === 0 ? 'icon:volume-x' : (v < 0.5 ? 'icon:volume-1' : 'icon:volume-2')
+                    muted ? 'icon:volume-x' : (v < 0.5 ? 'icon:volume-1' : 'icon:volume-2')
                 );
+                volIcon.title = muted ? '取消静音' : '静音';
+                volIcon.setAttribute('aria-label', muted ? '取消静音' : '静音');
             }
+        }
+        if (typeof this.app.updateSpeedUI === 'function') {
+            this.app.updateSpeedUI();
         }
     }
 

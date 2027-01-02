@@ -9,6 +9,7 @@ interface FolderPickerList {
   element: HTMLElement
   getPaths: () => string[]
   setPaths: (paths: string[]) => void
+  commitNetworkLocations?: () => Promise<boolean>
 }
 
 interface FolderPickerApi {
@@ -63,6 +64,17 @@ watch(() => props.paths, (paths) => {
   if (samePaths(list.getPaths(), next)) return
   list.setPaths(next)
 }, { deep: true })
+
+// 保存成功后由父组件调用：把本次列表里的网络位置来源/移除提交到壳登记。
+// 取消或关闭弹窗不会调用，因此不会丢失/改写已保存的网络位置元数据。
+function commitNetworkLocations(): Promise<boolean> {
+  if (list && typeof list.commitNetworkLocations === 'function') {
+    return list.commitNetworkLocations()
+  }
+  return Promise.resolve(false)
+}
+
+defineExpose({ commitNetworkLocations })
 
 onBeforeUnmount(() => {
   list?.element.remove()

@@ -201,7 +201,7 @@ await check('single 模式只保留一个目录，且每次变化都通知调用
 });
 
 await check('导出含网络位置相关的成员（提供方发现 + 回填协议）', () => {
-    for (const name of ['NETWORK_MESSAGE_TYPE', 'loadNetworkProviders', 'readProviderMessage']) {
+    for (const name of ['NETWORK_MESSAGE_TYPE', 'loadNetworkProviders', 'readProviderMessage', 'readBrowseRequest']) {
         assert.ok(name in FolderPicker, `缺少导出 ${name}`);
     }
     assert.equal(FolderPicker.NETWORK_MESSAGE_TYPE, 'cubby:network-location');
@@ -254,6 +254,184 @@ await check('回填协议校验来源与形状（防任意同源页面往列表�
         '未知 action 必须忽略');
     assert.equal(FolderPicker.readProviderMessage({ data: { type: TYPE, action: 'picked', path: '/a' } }, null),
         null, '拿不到来源窗口时一律拒绝');
+});
+
+await check('宿主代开目录选择器：browse 请求校验来源与形状，browsed 不会被当成回填', () => {
+    const TYPE = FolderPicker.NETWORK_MESSAGE_TYPE;
+    const frameWindow = { name: 'provider-frame' };
+    const other = { name: 'evil' };
+    const request = (data, source) => FolderPicker.readBrowseRequest({ data, source }, frameWindow);
+
+    const withPath = request({ type: TYPE, action: 'browse', path: 'D:\\图库' }, frameWindow);
+    assert.equal(withPath.action, 'browse');
+    assert.equal(withPath.path, 'D:\\图库');
+    const withoutPath = request({ type: TYPE, action: 'browse' }, frameWindow);
+    assert.equal(withoutPath.path, '', '缺省 path 应当是空串（从「我的电脑」开始）');
+    assert.equal(request({ type: TYPE, action: 'browse', path: '/a' }, other), null,
+        '来自别的窗口的 browse 请求必须忽略');
+    assert.equal(request({ type: 'other:event', action: 'browse', path: '/a' }, frameWindow), null,
+        '别的消息类型必须忽略');
+    assert.equal(request({ type: TYPE, action: 'browsed', path: '/a' }, frameWindow), null,
+        'browsed 是宿主发给提供方的，不应被当成请求');
+    // 宿主发回来的目录结果不能被 readProviderMessage 当成 picked 而误关网络位置弹窗
+    assert.equal(FolderPicker.readProviderMessage(
+        { data: { type: TYPE, action: 'browsed', path: '/a' }, source: frameWindow }, frameWindow), null);
+});
+
+await check('网络位置来源：回填协议携带 source，展示文本只取各段的值并用 / 拼接', () => {
+    const TYPE = FolderPicker.NETWORK_MESSAGE_TYPE;
+    const frameWindow = { name: 'provider-frame' };
+    const source = {
+        provider: 'group-mesh',
+        providerLabel: '团体组网',
+        segments: [
+            { label: '团体', value: 'harness' },
+            { label: '用户', value: 'owner' },
+            { label: '共享目录', value: 'photos' },
+            { label: '下级目录', value: '相册' },
+        ],
+    };
+    const picked = FolderPicker.readProviderMessage(
+        { data: { type: TYPE, action: 'picked', path: 'D:\\network-demo\\', label: 'x', source }, source: frameWindow },
+        frameWindow);
+    assert.equal(picked.path, 'D:\\network-demo');
+    assert.equal(picked.source.provider, 'group-mesh');
+    assert.equal(picked.source.segments.length, 4);
+    assert.equal(
+        FolderPicker.networkSourceText(picked.source),
+        'harness / owner / photos / 相册');
+
+    const sanitized = FolderPicker.sanitizeNetworkSource({
+        provider: 'x',
+        segments: [{ label: 'a', value: ' b ' }, { value: '' }, 'bad', { label: 'c', value: 'd' }],
+    });
+    assert.equal(sanitized.segments.length, 2);
+    assert.equal(sanitized.segments[0].value, 'b');
+    assert.equal(FolderPicker.sanitizeNetworkSource(null), null);
+    assert.equal(FolderPicker.sanitizeNetworkSource({ segments: [] }), null);
+    // 旧提供方没带 source 时仍可按 label 回填，展示为普通备注而不是崩溃
+    const legacy = FolderPicker.readProviderMessage(
+        { data: { type: TYPE, action: 'picked', path: '/local', label: '旧标签' }, source: frameWindow },
+        frameWindow);
+    assert.equal(legacy.label, '旧标签');
+    assert.equal(legacy.source, null);
+});
+
+await check('网络位置：来源元数据写入壳登记，载入后目录行显示 网络位置 + 本地目录 + 来源链', async () => {
+    const original = sandbox.Bridge.callSystem;
+    let stored = [];
+    sandbox.Bridge.callSystem = async (method, ...args) => {
+        if (method === 'system_get_network_locations') return stored.slice();
+        if (method === 'system_set_network_locations') {
+            stored = args[0];
+            return { success: true, locations: stored };
+        }
+        return original(method, ...args);
+    };
+    const source = {
+        provider: 'group-mesh',
+        providerLabel: '团体组网',
+        segments: [
+            { label: '团体', value: 'harness' },
+            { label: '用户', value: 'owner' },
+            { label: '共享目录', value: 'photos' },
+            { label: '下级目录', value: '相册' },
+        ],
+    };
+    try {
+        assert.equal(await FolderPicker.saveNetworkLocation('D:\\network-demo\\', source), true);
+        assert.equal(stored.length, 1);
+        assert.equal(stored[0].localPath, 'D:\\network-demo');
+        assert.equal(FolderPicker.networkKey('d:/NETWORK-DEMO/'), FolderPicker.networkKey('D:\\network-demo'));
+
+        const list = FolderPicker.createList({ paths: ['D:\\network-demo', 'D:\\pics'] });
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        const html = list.element.children[0].innerHTML;
+        assert.ok(html.includes('网络位置'), `网络位置行标签缺失：${html}`);
+        assert.ok(html.includes('harness / owner / photos / 相册  D:\\network-demo'),
+            `来源链与本地目录应同处一行且顺序正确：${html}`);
+        assert.ok(!html.includes('（团体）') && !html.includes('（用户）')
+            && !html.includes('（共享目录）') && !html.includes('（下级目录）'),
+            `界面不应显式写出段标签：${html}`);
+        assert.ok(!html.includes('iv-root-network-source'), '网络位置行不再拆成两行');
+        assert.ok(html.includes('额外'), '普通目录仍显示额外标签');
+
+        stored.push({ localPath: 'E:\\other', provider: 'x', providerLabel: '',
+            segments: [{ label: '', value: 'v' }] });
+        await FolderPicker.saveNetworkLocation('D:\\network-demo', source);
+        assert.equal(stored.length, 2, '更新一个目录不应丢掉其它登记');
+        await FolderPicker.deleteNetworkLocation('d:/NETWORK-DEMO');
+        assert.equal(stored.length, 1, '删除网络位置应移除对应登记');
+        assert.equal(stored[0].localPath, 'E:\\other');
+    } finally {
+        sandbox.Bridge.callSystem = original;
+    }
+});
+
+await check('网络位置：移除行只暂存待删除，取消后重新打开仍显示网络位置；保存提交才删除登记', async () => {
+    const original = sandbox.Bridge.callSystem;
+    const source = {
+        provider: 'group-mesh',
+        providerLabel: '团体组网',
+        segments: [
+            { label: '团体', value: 'harness' },
+            { label: '共享目录', value: 'photos' },
+        ],
+    };
+    let stored = [
+        Object.assign({ localPath: 'D:\\network-demo' }, source),
+        { localPath: 'E:\\other', provider: 'x', providerLabel: '',
+            segments: [{ label: '', value: 'v' }] },
+    ];
+    let setCalls = 0;
+    sandbox.Bridge.callSystem = async (method, ...args) => {
+        if (method === 'system_get_network_locations') return stored.slice();
+        if (method === 'system_set_network_locations') {
+            setCalls += 1;
+            stored = args[0];
+            return { success: true, locations: stored };
+        }
+        return original(method, ...args);
+    };
+    try {
+        const first = FolderPicker.createList({ paths: ['D:\\network-demo', 'D:\\pics'] });
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        let html = first.element.children[0].innerHTML;
+        assert.ok(html.includes('网络位置') && html.includes('harness / photos'), html);
+
+        first.removePath(0);
+        assert.equal(setCalls, 0, '移除行不应立刻写壳登记');
+        assert.equal(stored.length, 2, '取消前登记保持原样');
+        assert.ok(!first.element.children[0].innerHTML.includes('网络位置'), '当前列表中已移除');
+
+        // 模拟取消：关闭后重新打开设置，仍从壳登记读到 D:\network-demo 的网络位置
+        const reopened = FolderPicker.createList({ paths: ['D:\\network-demo', 'D:\\pics'] });
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        html = reopened.element.children[0].innerHTML;
+        assert.ok(html.includes('网络位置'), `取消后重新打开应仍是网络位置：${html}`);
+        assert.ok(html.includes('harness / photos'), html);
+
+        // 模拟保存：提交待删除项，只移除本列表删掉的目录，其它登记保留
+        reopened.removePath(0);
+        assert.equal(await reopened.commitNetworkLocations(), true);
+        assert.equal(setCalls, 1);
+        assert.ok(!stored.some((item) => FolderPicker.networkKey(item.localPath)
+            === FolderPicker.networkKey('D:\\network-demo')), '保存后应移除 D:\\network-demo 的登记');
+        assert.ok(stored.some((item) => item.localPath === 'E:\\other'),
+            '其它目录的网络位置登记不能被顺手删掉');
+
+        const merged = FolderPicker.reconcileNetworkLocations(
+            [{ localPath: 'E:\\other', provider: 'x', segments: [{ label: '', value: 'v' }] }],
+            ['D:\\new-demo'],
+            new Map([[FolderPicker.networkKey('D:\\new-demo'), source]]),
+            new Set(),
+        );
+        assert.equal(merged.length, 2, '提交新增来源时应与其它登记合并');
+        assert.ok(merged.some((item) => item.localPath === 'D:\\new-demo'
+            && item.segments.length === 2));
+    } finally {
+        sandbox.Bridge.callSystem = original;
+    }
 });
 
 await check('添加行含「网络位置」入口，且不改变原有三件套', () => {

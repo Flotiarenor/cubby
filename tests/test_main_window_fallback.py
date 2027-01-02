@@ -467,5 +467,66 @@ class DesktopWindowWiringTests(unittest.TestCase):
                         'CUBBY_WINDOW_SMOKE_MS 生效时应把计时关窗回调交给 webview.start')
 
 
+class DesktopWindowPlatformTests(unittest.TestCase):
+    """桌面建窗参数：仅 Windows 启用自绘帧，但所有平台都带桌面入口标记。"""
+
+    def _create_call(self, system_name):
+        created = {}
+        window = mock.Mock()
+
+        class _BeforeShow:
+            def __init__(self):
+                self.handlers = []
+
+            def __iadd__(self, handler):
+                self.handlers.append(handler)
+                return self
+
+        window.events.before_show = _BeforeShow()
+
+        def fake_create(*args, **kwargs):
+            created['args'] = args
+            created['kwargs'] = kwargs
+            return window
+
+        environ = dict(os.environ)
+        environ.pop(main.WINDOW_SMOKE_ENV, None)
+        with (
+            mock.patch.object(main.platform, 'system', return_value=system_name),
+            mock.patch.object(main, 'create_app', return_value=mock.Mock()),
+            mock.patch.object(main, 'wait_for_server', return_value=True),
+            mock.patch.object(main.webview, 'create_window', side_effect=fake_create),
+            mock.patch.object(main.webview, 'start', lambda *_a, **_k: None),
+            mock.patch.object(main, 'register_desktop_window', lambda: None),
+            mock.patch.object(main, 'bind_windows_state_events') as bind_events,
+            mock.patch.object(main, 'install_windows_frameless_chrome'),
+            mock.patch.object(main, '_webview_storage_dir', lambda: ''),
+            mock.patch.object(main, '_window_icon_path', lambda: ''),
+            mock.patch.object(main, '_commit_last_route', lambda: None),
+            mock.patch.dict(os.environ, environ, clear=True),
+        ):
+            main._run_desktop_window(
+                {'server': {'host': '127.0.0.1', 'port': 18080}},
+                mock.Mock(), object(), '127.0.0.1', 18080,
+            )
+        created['bind_events'] = bind_events
+        return created
+
+    def test_non_windows_keeps_native_frame_and_desktop_entry_marker(self):
+        for system_name in ('Linux', 'Darwin'):
+            with self.subTest(system=system_name):
+                created = self._create_call(system_name)
+                self.assertFalse(created['kwargs']['frameless'])
+                self.assertFalse(created['kwargs']['easy_drag'])
+                self.assertIn('?cubby-desktop=1', created['args'][1])
+                created['bind_events'].assert_not_called()
+
+    def test_windows_keeps_win32_frameless_hooks(self):
+        created = self._create_call('Windows')
+        self.assertFalse(created['kwargs']['frameless'])
+        self.assertIn('?cubby-desktop=1', created['args'][1])
+        created['bind_events'].assert_called_once()
+
+
 if __name__ == '__main__':
     unittest.main()

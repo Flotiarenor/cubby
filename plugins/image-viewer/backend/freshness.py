@@ -18,6 +18,7 @@
 """
 
 import logging
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from shell.backend.freshness import drop_engine
@@ -50,6 +51,66 @@ def rebind_engine(plugin: Any) -> None:
     """
     drop_engine(plugin.name)
     plugin._freshness_engine = None
+
+
+def apply_root_change(plugin: Any, changed_keys: set[str]) -> None:
+    """设置里 root_dir / extra_roots 变化时重绑路径并决定缓存是保留还是重来。
+
+    纯追加额外根且旧根前缀未变时保留相册索引、目录条目与目录索引引擎，只清内存
+    缓存并标脏；换主根或已有根的命名空间前缀变化时才重置相册索引与引擎。
+    """
+    rooted = 'root_dir' in changed_keys
+    engine = getattr(plugin, '_freshness_engine', None)
+    old_roots_count = 0
+    old_roots: List[str] = []
+    old_prefixes: set[str] = set()
+    if engine is not None:
+        try:
+            snap = engine.dir_index.snapshot() or {}
+            raw_roots = snap.get('roots') or []
+            if isinstance(raw_roots, (list, tuple)):
+                old_roots = [str(Path(str(item))) for item in raw_roots if str(item)]
+            old_roots_count = len(old_roots)
+            old_prefixes = {
+                str((row or {}).get('prefix') or '')
+                for row in (snap.get('dirs') or {}).values()
+                if isinstance(row, dict)
+            }
+        except Exception:
+            old_roots_count = 0
+            old_roots = []
+    paths = plugin.paths
+    new_dir = plugin.setting('root_dir')
+    root = (Path(str(new_dir)).resolve()
+            if rooted and new_dir and Path(str(new_dir)).is_dir()
+            else paths.root)
+    paths.rebind(root)
+    plugin.dir_labels.rebind()
+    plugin.album_config.rebind()
+    new_prefixes = [paths.virtual_path(item, '') for item in paths.freshness_roots()]
+    new_roots = [str(Path(item)) for item in paths.freshness_roots()]
+    roots_prefix_unchanged = (
+        bool(old_roots)
+        and len(new_roots) >= old_roots_count
+        and new_roots[:old_roots_count] == old_roots
+    )
+    appended = (
+        not rooted and engine is not None and old_roots_count > 0
+        and len(new_prefixes) > old_roots_count
+        and roots_prefix_unchanged
+        and bool(old_prefixes) and old_prefixes <= set(new_prefixes)
+        and set(new_prefixes[:old_roots_count]) == old_prefixes
+    )
+    if rooted:
+        plugin.thumbs.rebind()
+    if rooted or not appended:
+        rebind_engine(plugin)
+        plugin.albums.reset_index()
+        plugin.listing.clear_cache()
+        plugin.albums.invalidate()
+    else:
+        plugin.listing.clear_cache()
+        plugin.albums.invalidate()
 
 
 class FreshnessProvider:

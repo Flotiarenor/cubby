@@ -605,7 +605,7 @@ async fn dual_tunn_grace_period_decrypts_inflight_packets_during_async_psk_rotat
 
 #[tokio::test]
 async fn tunnel_v3_concurrent_multi_space_routing_and_strict_cross_space_isolation() {
-    use cubby_net_core::config::{AllowedIpEntry, SCHEMA_TUNNEL_V3, VirtualSpaceConfig};
+    use cubby_net_core::config::{AllowedIpEntry, SCHEMA_TUNNEL_V4, VirtualSpaceConfig};
 
     let (private_a, public_a) = keypair(91);
     let (private_b, public_b) = keypair(92);
@@ -622,7 +622,7 @@ async fn tunnel_v3_concurrent_multi_space_routing_and_strict_cross_space_isolati
                    peer_vip1: &str,
                    vip2: Ipv4Addr,
                    peer_vip2: &str| TunnelConfig {
-        schema: Some(SCHEMA_TUNNEL_V3.to_owned()),
+        schema: Some(SCHEMA_TUNNEL_V4.to_owned()),
         interface_name: "cubby0".to_owned(),
         private_key: priv_key.to_owned(),
         virtual_ip: Ipv4Addr::UNSPECIFIED,
@@ -637,6 +637,7 @@ async fn tunnel_v3_concurrent_multi_space_routing_and_strict_cross_space_isolati
                 local_vip: vip1,
                 enabled: true,
                 hub_forwarding: true,
+                lan_broadcast_reflect: false,
             },
             VirtualSpaceConfig {
                 space_id: "00000000000000000000000000000002".to_owned(),
@@ -644,6 +645,7 @@ async fn tunnel_v3_concurrent_multi_space_routing_and_strict_cross_space_isolati
                 local_vip: vip2,
                 enabled: true,
                 hub_forwarding: true,
+                lan_broadcast_reflect: false,
             },
         ],
         peers: vec![PeerConfig {
@@ -728,6 +730,532 @@ async fn tunnel_v3_concurrent_multi_space_routing_and_strict_cross_space_isolati
     let st = node_a.handle.status().await.expect("status");
     assert!(st.data_plane_pq);
     assert_eq!(st.virtual_spaces.len(), 2);
+
+    node_a.stop().await;
+    node_b.stop().await;
+}
+
+fn ones_sum(bytes: &[u8]) -> u32 {
+    let mut sum = 0u32;
+    let mut index = 0usize;
+    while index + 1 < bytes.len() {
+        sum += u16::from_be_bytes([bytes[index], bytes[index + 1]]) as u32;
+        index += 2;
+    }
+    if index < bytes.len() {
+        sum += u16::from_be_bytes([bytes[index], 0]) as u32;
+    }
+    sum
+}
+
+fn raw_udp_packet(
+    source: Ipv4Addr,
+    destination: Ipv4Addr,
+    source_port: u16,
+    destination_port: u16,
+    payload: &[u8],
+) -> Vec<u8> {
+    let udp_len = 8 + payload.len();
+    let total_len = 20 + udp_len;
+    let mut packet = vec![0u8; total_len];
+    packet[0] = 0x45;
+    packet[2..4].copy_from_slice(&(total_len as u16).to_be_bytes());
+    packet[8] = 64;
+    packet[9] = 17;
+    packet[12..16].copy_from_slice(&source.octets());
+    packet[16..20].copy_from_slice(&destination.octets());
+    packet[20..22].copy_from_slice(&source_port.to_be_bytes());
+    packet[22..24].copy_from_slice(&destination_port.to_be_bytes());
+    packet[24..26].copy_from_slice(&(udp_len as u16).to_be_bytes());
+    packet[28..].copy_from_slice(payload);
+    let mut sum = ones_sum(&packet[12..20]);
+    sum += 17;
+    sum += udp_len as u32;
+    sum += ones_sum(&packet[20..]);
+    while sum >> 16 != 0 {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    let checksum = !(sum as u16);
+    let checksum = if checksum == 0 { 0xffff } else { checksum };
+    packet[26..28].copy_from_slice(&checksum.to_be_bytes());
+    packet
+}
+
+fn make_raw_node_config(
+    private: &str,
+    local_vip: Ipv4Addr,
+    space_id: &str,
+    subnet: &str,
+    peer_public: &str,
+    peer_vip: &str,
+    raw_reflect: bool,
+) -> TunnelConfig {
+    use cubby_net_core::config::{AllowedIpEntry, SCHEMA_TUNNEL_V4, VirtualSpaceConfig};
+    TunnelConfig {
+        schema: Some(SCHEMA_TUNNEL_V4.to_owned()),
+        interface_name: "cubby0".to_owned(),
+        private_key: private.to_owned(),
+        virtual_ip: Ipv4Addr::UNSPECIFIED,
+        prefix_len: 24,
+        mtu: 1420,
+        listen_port: 0,
+        enable_forward: false,
+        virtual_spaces: vec![VirtualSpaceConfig {
+            space_id: space_id.to_owned(),
+            subnet: subnet.to_owned(),
+            local_vip,
+            enabled: true,
+            hub_forwarding: false,
+            lan_broadcast_reflect: raw_reflect,
+        }],
+        peers: vec![PeerConfig {
+            device_id: String::new(),
+            device_key_fp: Some("raw_peer_fp".to_owned()),
+            public_key: peer_public.to_owned(),
+            preshared_key: None,
+            psk_epoch: None,
+            endpoint: None,
+            allowed_ips: vec![AllowedIpEntry::Scoped {
+                space_id: space_id.to_owned(),
+                ip: format!("{peer_vip}/32"),
+            }],
+            persistent_keepalive_secs: None,
+        }],
+    }
+}
+
+#[tokio::test]
+async fn raw_reflect_fans_out_directed_limited_and_minecraft_multicast_with_original_destination() {
+    let space_id = "000000000000000000000000000000aa";
+    let subnet = "100.88.14.0/24";
+    let (private_a, public_a) = keypair(101);
+    let (private_b, public_b) = keypair(102);
+    let (private_c, public_c) = keypair(103);
+    let ip_a = Ipv4Addr::new(100, 88, 14, 1);
+    let ip_b = Ipv4Addr::new(100, 88, 14, 2);
+    let ip_c = Ipv4Addr::new(100, 88, 14, 3);
+
+    let mut cfg_a = make_raw_node_config(
+        &private_a,
+        ip_a,
+        space_id,
+        subnet,
+        &public_b,
+        &ip_b.to_string(),
+        true,
+    );
+    cfg_a
+        .virtual_spaces
+        .push(cubby_net_core::config::VirtualSpaceConfig {
+            space_id: "000000000000000000000000000000bc".to_owned(),
+            subnet: "100.88.16.0/24".to_owned(),
+            local_vip: Ipv4Addr::new(100, 88, 16, 1),
+            enabled: true,
+            hub_forwarding: false,
+            lan_broadcast_reflect: false,
+        });
+    let mut cfg_b = make_raw_node_config(
+        &private_b,
+        ip_b,
+        space_id,
+        subnet,
+        &public_a,
+        &ip_a.to_string(),
+        true,
+    );
+    let mut cfg_c = make_raw_node_config(
+        &private_c,
+        ip_c,
+        space_id,
+        subnet,
+        &public_a,
+        &ip_a.to_string(),
+        true,
+    );
+    // Add peer C to node A as a second scoped /32 member of the same space.
+    cfg_a.peers.push(PeerConfig {
+        device_id: String::new(),
+        device_key_fp: Some("raw_peer_c_fp".to_owned()),
+        public_key: public_c.clone(),
+        preshared_key: None,
+        psk_epoch: None,
+        endpoint: None,
+        allowed_ips: vec![cubby_net_core::config::AllowedIpEntry::Scoped {
+            space_id: space_id.to_owned(),
+            ip: format!("{ip_c}/32"),
+        }],
+        persistent_keepalive_secs: None,
+    });
+
+    let node_a = TestNode::start(cfg_a.clone()).await;
+    let mut node_b = TestNode::start(cfg_b.clone()).await;
+    let mut node_c = TestNode::start(cfg_c.clone()).await;
+    cfg_a.peers[0].endpoint = Some(node_b.loopback_addr().to_string());
+    cfg_a.peers[1].endpoint = Some(node_c.loopback_addr().to_string());
+    cfg_b.peers[0].endpoint = Some(node_a.loopback_addr().to_string());
+    cfg_c.peers[0].endpoint = Some(node_a.loopback_addr().to_string());
+    node_a.apply(cfg_a).await;
+    node_b.apply(cfg_b).await;
+    node_c.apply(cfg_c).await;
+
+    // Establish the WireGuard sessions with a normal unicast exchange first.
+    let warmup = ipv4_packet(ip_a, ip_b, b"warmup");
+    node_a.packet_io.inject(warmup).expect("inject warmup");
+    assert_eq!(
+        timeout(WAIT, node_b.packet_io.recv())
+            .await
+            .expect("warmup timeout")
+            .expect("warmup packet"),
+        ipv4_packet(ip_a, ip_b, b"warmup")
+    );
+    let warmup_c = ipv4_packet(ip_a, ip_c, b"warmup-c");
+    node_a.packet_io.inject(warmup_c).expect("inject warmup c");
+    assert_eq!(
+        timeout(WAIT, node_c.packet_io.recv())
+            .await
+            .expect("warmup c timeout")
+            .expect("warmup c packet"),
+        ipv4_packet(ip_a, ip_c, b"warmup-c")
+    );
+
+    let directed = raw_udp_packet(
+        ip_a,
+        Ipv4Addr::new(100, 88, 14, 255),
+        4445,
+        4445,
+        b"[MOTD]room[/MOTD][AD]25565[/AD]",
+    );
+    node_a
+        .packet_io
+        .inject(directed.clone())
+        .expect("inject directed");
+    let got_b = timeout(WAIT, node_b.packet_io.recv())
+        .await
+        .expect("directed b timeout")
+        .expect("directed b");
+    assert_eq!(
+        got_b, directed,
+        "original destination/header must be preserved"
+    );
+    let got_c = timeout(WAIT, node_c.packet_io.recv())
+        .await
+        .expect("directed c timeout")
+        .expect("directed c");
+    assert_eq!(got_c, directed);
+
+    let limited = raw_udp_packet(
+        ip_a,
+        Ipv4Addr::BROADCAST,
+        4445,
+        4445,
+        b"[MOTD]limited[/MOTD][AD]25566[/AD]",
+    );
+    node_a
+        .packet_io
+        .inject(limited.clone())
+        .expect("inject limited");
+    assert_eq!(
+        timeout(WAIT, node_b.packet_io.recv())
+            .await
+            .expect("limited b timeout")
+            .expect("limited b"),
+        limited
+    );
+    assert_eq!(
+        timeout(WAIT, node_c.packet_io.recv())
+            .await
+            .expect("limited c timeout")
+            .expect("limited c"),
+        limited
+    );
+
+    let multicast = raw_udp_packet(
+        ip_a,
+        Ipv4Addr::new(224, 0, 2, 60),
+        4445,
+        4445,
+        b"[MOTD]mc[/MOTD][AD]25567[/AD]",
+    );
+    node_a
+        .packet_io
+        .inject(multicast.clone())
+        .expect("inject multicast");
+    assert_eq!(
+        timeout(WAIT, node_b.packet_io.recv())
+            .await
+            .expect("multicast b timeout")
+            .expect("multicast b"),
+        multicast
+    );
+    assert_eq!(
+        timeout(WAIT, node_c.packet_io.recv())
+            .await
+            .expect("multicast c timeout")
+            .expect("multicast c"),
+        multicast
+    );
+
+    let status = node_a.handle.status().await.expect("status");
+    assert!(status.virtual_spaces[0].lan_broadcast_reflect);
+    assert!(status.virtual_spaces[0].broadcast_reflected >= 6);
+    assert_eq!(status.virtual_spaces[0].broadcast_dropped.total, 0);
+
+    node_a.stop().await;
+    node_b.stop().await;
+    node_c.stop().await;
+}
+
+#[tokio::test]
+async fn raw_reflect_rejects_bad_packets_and_never_echoes_back() {
+    let space_id = "000000000000000000000000000000bb";
+    let subnet = "100.88.15.0/24";
+    let (private_a, public_a) = keypair(111);
+    let (private_b, public_b) = keypair(112);
+    let (private_c, public_c) = keypair(113);
+    let ip_a = Ipv4Addr::new(100, 88, 15, 1);
+    let ip_b = Ipv4Addr::new(100, 88, 15, 2);
+    let ip_c = Ipv4Addr::new(100, 88, 15, 3);
+
+    let mut cfg_a = make_raw_node_config(
+        &private_a,
+        ip_a,
+        space_id,
+        subnet,
+        &public_b,
+        &ip_b.to_string(),
+        true,
+    );
+    cfg_a
+        .virtual_spaces
+        .push(cubby_net_core::config::VirtualSpaceConfig {
+            space_id: "000000000000000000000000000000bd".to_owned(),
+            subnet: "100.88.16.0/24".to_owned(),
+            local_vip: Ipv4Addr::new(100, 88, 16, 1),
+            enabled: true,
+            hub_forwarding: false,
+            lan_broadcast_reflect: false,
+        });
+    let mut cfg_b = make_raw_node_config(
+        &private_b,
+        ip_b,
+        space_id,
+        subnet,
+        &public_a,
+        &ip_a.to_string(),
+        true,
+    );
+    cfg_b.peers.push(PeerConfig {
+        device_id: String::new(),
+        device_key_fp: Some("raw_c_fp".to_owned()),
+        public_key: public_c.clone(),
+        preshared_key: None,
+        psk_epoch: None,
+        endpoint: None,
+        allowed_ips: vec![cubby_net_core::config::AllowedIpEntry::Scoped {
+            space_id: space_id.to_owned(),
+            ip: format!("{ip_c}/32"),
+        }],
+        persistent_keepalive_secs: None,
+    });
+    let mut cfg_c = make_raw_node_config(
+        &private_c,
+        ip_c,
+        space_id,
+        subnet,
+        &public_b,
+        &ip_b.to_string(),
+        true,
+    );
+    let mut node_a = TestNode::start(cfg_a.clone()).await;
+    let mut node_b = TestNode::start(cfg_b.clone()).await;
+    let mut node_c = TestNode::start(cfg_c.clone()).await;
+    cfg_a.peers[0].endpoint = Some(node_b.loopback_addr().to_string());
+    cfg_b.peers[0].endpoint = Some(node_a.loopback_addr().to_string());
+    cfg_b.peers[1].endpoint = Some(node_c.loopback_addr().to_string());
+    cfg_c.peers[0].endpoint = Some(node_b.loopback_addr().to_string());
+    node_a.apply(cfg_a.clone()).await;
+    node_b.apply(cfg_b).await;
+    node_c.apply(cfg_c).await;
+
+    let warmup = ipv4_packet(ip_a, ip_b, b"warmup-raw-drop");
+    node_a.packet_io.inject(warmup).expect("inject warmup");
+    assert!(timeout(WAIT, node_b.packet_io.recv()).await.is_ok());
+
+    // Invalid outbound broadcasts from A must be counted, never reflected.
+    let cross = raw_udp_packet(ip_a, Ipv4Addr::new(100, 88, 16, 255), 4445, 4445, b"cross");
+    let unknown_mc = raw_udp_packet(ip_a, Ipv4Addr::new(239, 1, 2, 3), 4445, 4445, b"mc");
+    let unknown_port = raw_udp_packet(ip_a, Ipv4Addr::new(224, 0, 2, 60), 4445, 4444, b"port");
+    let mut fragmented = raw_udp_packet(
+        ip_a,
+        Ipv4Addr::new(100, 88, 15, 255),
+        4445,
+        4445,
+        b"fragment",
+    );
+    fragmented[6] = 0x20;
+    let mut non_udp = raw_udp_packet(ip_a, Ipv4Addr::new(100, 88, 15, 255), 4445, 4445, b"tcp");
+    non_udp[9] = 6;
+    let big_payload = vec![0x41u8; 1401];
+    let oversize = raw_udp_packet(
+        ip_a,
+        Ipv4Addr::new(100, 88, 15, 255),
+        4445,
+        4445,
+        &big_payload[..1376],
+    );
+    for packet in [
+        cross,
+        unknown_mc,
+        unknown_port,
+        fragmented,
+        non_udp,
+        oversize,
+    ] {
+        node_a.packet_io.inject(packet).expect("inject bad");
+    }
+    assert!(
+        timeout(QUIET, node_b.packet_io.recv()).await.is_err(),
+        "invalid raw packets must not reach peers"
+    );
+    let status = node_a.handle.status().await.expect("status");
+    let dropped = status.virtual_spaces[0].broadcast_dropped.clone();
+    assert!(dropped.cross_space >= 1, "{dropped:?}");
+    assert!(dropped.unknown_dest >= 2, "{dropped:?}");
+    assert!(dropped.malformed >= 2, "{dropped:?}");
+    assert!(dropped.too_large >= 1, "{dropped:?}");
+    assert_eq!(status.virtual_spaces[0].broadcast_reflected, 0);
+
+    // Single hop: A sends a valid broadcast; B delivers to its TUN and must not echo it to C.
+    let valid = raw_udp_packet(
+        ip_a,
+        Ipv4Addr::new(100, 88, 15, 255),
+        4445,
+        4445,
+        b"single-hop",
+    );
+    node_a
+        .packet_io
+        .inject(valid.clone())
+        .expect("inject valid");
+    let delivered_b = timeout(WAIT, node_b.packet_io.recv())
+        .await
+        .expect("b receive")
+        .expect("b packet");
+    assert_eq!(delivered_b, valid);
+    assert!(
+        timeout(QUIET, node_c.packet_io.recv()).await.is_err(),
+        "received broadcast must not be forwarded again by B"
+    );
+    assert!(
+        timeout(QUIET, node_a.packet_io.recv()).await.is_err(),
+        "received broadcast must not loop back to A"
+    );
+
+    node_a.stop().await;
+    node_b.stop().await;
+    node_c.stop().await;
+}
+
+#[tokio::test]
+async fn raw_reflect_rate_limits_and_reconcile_preserves_buckets() {
+    let space_id = "000000000000000000000000000000cc";
+    let subnet = "100.88.17.0/24";
+    let (private_a, public_a) = keypair(121);
+    let (private_b, public_b) = keypair(122);
+    let ip_a = Ipv4Addr::new(100, 88, 17, 1);
+    let ip_b = Ipv4Addr::new(100, 88, 17, 2);
+    let mut cfg_a = make_raw_node_config(
+        &private_a,
+        ip_a,
+        space_id,
+        subnet,
+        &public_b,
+        &ip_b.to_string(),
+        true,
+    );
+    let mut cfg_b = make_raw_node_config(
+        &private_b,
+        ip_b,
+        space_id,
+        subnet,
+        &public_a,
+        &ip_a.to_string(),
+        false,
+    );
+    let node_a = TestNode::start(cfg_a.clone()).await;
+    let mut node_b = TestNode::start(cfg_b.clone()).await;
+    cfg_a.peers[0].endpoint = Some(node_b.loopback_addr().to_string());
+    cfg_b.peers[0].endpoint = Some(node_a.loopback_addr().to_string());
+    node_a.apply(cfg_a.clone()).await;
+    node_b.apply(cfg_b).await;
+
+    let warmup = ipv4_packet(ip_a, ip_b, b"warmup-rate");
+    node_a.packet_io.inject(warmup).expect("inject warmup");
+    assert!(timeout(WAIT, node_b.packet_io.recv()).await.is_ok());
+
+    let burst: Vec<Vec<u8>> = (0..40)
+        .map(|index| {
+            raw_udp_packet(
+                ip_a,
+                Ipv4Addr::new(100, 88, 17, 255),
+                4445,
+                4445,
+                format!("rate-{index}").as_bytes(),
+            )
+        })
+        .collect();
+    for packet in &burst {
+        node_a
+            .packet_io
+            .inject(packet.clone())
+            .expect("inject burst");
+    }
+    let mut received = 0usize;
+    while timeout(Duration::from_millis(150), node_b.packet_io.recv())
+        .await
+        .is_ok()
+    {
+        received += 1;
+        if received >= 40 {
+            break;
+        }
+    }
+    let status_before = node_a.handle.status().await.expect("status");
+    let space_before = &status_before.virtual_spaces[0];
+    assert!(
+        space_before.broadcast_reflected <= 20,
+        "per-peer burst must cap copies: {}",
+        space_before.broadcast_reflected
+    );
+    assert!(space_before.broadcast_reflected >= 1);
+    assert!(space_before.broadcast_dropped.rate >= 20);
+    assert!(received as u64 <= space_before.broadcast_reflected);
+
+    // Same space_id reconcile keeps the bucket/state rather than resetting the burst.
+    node_a.apply(cfg_a).await;
+    let reflected_before = status_before.virtual_spaces[0].broadcast_reflected;
+    let dropped_before = status_before.virtual_spaces[0].broadcast_dropped.rate;
+    for index in 0..6 {
+        let extra = raw_udp_packet(
+            ip_a,
+            Ipv4Addr::new(100, 88, 17, 255),
+            4445,
+            4445,
+            format!("after-reconcile-{index}").as_bytes(),
+        );
+        node_a.packet_io.inject(extra).expect("inject extra");
+    }
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    let status_after = node_a.handle.status().await.expect("status after");
+    let space_after = &status_after.virtual_spaces[0];
+    assert!(
+        space_after.broadcast_reflected <= reflected_before + 3,
+        "reconcile must preserve the exhausted token bucket"
+    );
+    assert!(
+        space_after.broadcast_dropped.rate > dropped_before,
+        "reconcile must preserve the exhausted token bucket and keep dropping"
+    );
 
     node_a.stop().await;
     node_b.stop().await;

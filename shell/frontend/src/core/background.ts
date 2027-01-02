@@ -259,6 +259,7 @@ export function applyBackground(state?: BackgroundState, glass?: GlassState): vo
   el.style.setProperty(GLASS_BLUR_VAR, `${gl.blur}px`)
   el.style.setProperty(GLASS_ALPHA_VAR, `${gl.alpha}%`)
   el.setAttribute('data-shell-glass', url ? 'on' : 'off')
+  el.classList.toggle('has-bg-image', Boolean(url))
 }
 
 /** 改背景状态：换图时递增版本号，否则浏览器会用缓存里的旧图。 */

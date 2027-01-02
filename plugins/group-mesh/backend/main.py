@@ -18,8 +18,12 @@ from shell.groupmesh.coordinator import MeshCoordinator
 _const = load_sibling(__file__, 'const', 'group_mesh')
 _account_api = load_sibling(__file__, 'account_api', 'group_mesh')
 _space_api = load_sibling(__file__, 'space_api', 'group_mesh')
+_governance_api = load_sibling(__file__, 'governance_api', 'group_mesh')
 _tun_api = load_sibling(__file__, 'tun_api', 'group_mesh')
 _files_api = load_sibling(__file__, 'files_api', 'group_mesh')
+_chat_api = load_sibling(__file__, 'chat_api', 'group_mesh')
+_stickers_api = load_sibling(__file__, 'stickers_api', 'group_mesh')
+_activity_api = load_sibling(__file__, 'activity_api', 'group_mesh')
 
 
 class GroupMeshPlugin(PluginBase):
@@ -37,11 +41,25 @@ class GroupMeshPlugin(PluginBase):
             global_data_root,
             setting_getter=self.setting,
             settings_saver=self.save_settings,
+            is_protected=self.is_protected_path,
         )
         self.accounts = _account_api.AccountApi(self.coord, rules)
         self.spaces = _space_api.SpaceApi(self.coord, rules)
+        self.governance = _governance_api.GovernanceApi(self.coord, rules)
         self.tun = _tun_api.TunApi(self.coord, rules)
         self.files = _files_api.FilesApi(self.coord, rules, lambda: engine_for(self))
+        self.chat = _chat_api.ChatApi(self.coord, rules)
+        self.stickers = _stickers_api.StickersApi(
+            self.coord,
+            rules,
+            chat_api=self.chat,
+            is_protected=self.is_protected_path,
+        )
+        self.activity = _activity_api.ActivityApi(
+            rules,
+            setting_getter=self.setting,
+            formats_getter=lambda: self.setting('activity_formats'),
+        )
 
     def register_api(self) -> Dict[str, Callable]:
         return {
@@ -67,7 +85,7 @@ class GroupMeshPlugin(PluginBase):
             'reject_join_request': self.spaces.reject_join_request,
             'resend_join_request': self.spaces.resend_join_request,
             'request_device_add': self.spaces.request_device_add,
-            'set_space_admins': self.spaces.set_space_admins,
+            'remove_member': self.governance.remove_member,
             'remove_device': self.spaces.remove_device,
             'rotate_space_subnet': self.spaces.rotate_space_subnet,
             'update_space_meta': self.spaces.update_space_meta,
@@ -85,6 +103,14 @@ class GroupMeshPlugin(PluginBase):
             'wait_changed': self.spaces.wait_changed,
             'get_settings': self.get_settings,
             'save_settings': self.save_settings,
+            'update_profile': self.spaces.update_profile,
+            'get_avatar': self.spaces.get_avatar,
+            'get_banner': self.spaces.get_banner,
+            'list_space_roles': self.governance.list_space_roles,
+            'upsert_space_role': self.governance.upsert_space_role,
+            'delete_space_role': self.governance.delete_space_role,
+            'set_member_roles': self.governance.set_member_roles,
+            'add_member_role': self.governance.add_member_role,
             'add_share': self.files.add_share,
             'remove_share': self.files.remove_share,
             'refresh_share_roots': self.files.refresh_share_roots,
@@ -99,7 +125,52 @@ class GroupMeshPlugin(PluginBase):
             'remote_cache': self.files.remote_cache,
             'clear_remote_cache': self.files.clear_remote_cache,
             'get_node_status': self.coord.get_node_status,
+            'list_channels': self.chat.list_channels,
+            'create_channel': self.chat.create_channel,
+            'update_channel': self.chat.update_channel,
+            'list_messages': self.chat.list_messages,
+            'send_message': self.chat.send_message,
+            'mark_channel_read': self.chat.mark_channel_read,
+            'toggle_reaction': self.chat.toggle_reaction,
+            'chat_begin_attachment_upload': self.chat.chat_begin_attachment_upload,
+            'chat_append_attachment_chunk': self.chat.chat_append_attachment_chunk,
+            'chat_finish_attachment_upload': self.chat.chat_finish_attachment_upload,
+            'chat_abort_attachment_upload': self.chat.chat_abort_attachment_upload,
+            'fetch_chat_attachment': self.chat.fetch_chat_attachment,
+            'get_chat_attachment_status': self.chat.get_chat_attachment_status,
+            'get_chat_attachment_thumb': self.chat.get_chat_attachment_thumb,
+            'save_chat_attachment': self.chat.save_chat_attachment,
+        'list_sticker_packs': self.stickers.list_sticker_packs,
+        'list_peer_sticker_packs': self.stickers.list_peer_sticker_packs,
+        'get_peer_sticker_pack': self.stickers.get_peer_sticker_pack,
+        'get_peer_sticker_blob': self.stickers.get_peer_sticker_blob,
+        'add_peer_sticker_pack': self.stickers.add_peer_sticker_pack,
+        'import_sticker_folder': self.stickers.import_sticker_folder,
+            'add_sticker_from_chat': self.stickers.add_sticker_from_chat,
+            'remove_sticker': self.stickers.remove_sticker,
+            'delete_sticker_pack': self.stickers.delete_sticker_pack,
+            'send_sticker': self.stickers.send_sticker,
+            'list_lan_interfaces': self.tun.list_lan_interfaces,
+            'set_local_lan_discovery': self.tun.set_local_lan_discovery,
+            'publish_manual_lan_room': self.tun.publish_manual_lan_room,
+            'withdraw_lan_room': self.tun.withdraw_lan_room,
+            'get_lan_gateway_status': self.tun.get_lan_gateway_status,
+            'get_self_activity': self.activity.get_self_activity,
         }
+
+    def get_settings_schema(self) -> List[Dict[str, Any]]:
+        """壳设置弹窗每次打开时调用：活动来源下拉框按当前运行的应用动态生成。"""
+        return _const.build_settings_schema(self.activity.source_options())
+
+    def get_settings(self) -> Dict[str, Any]:
+        return self.activity.get_settings_with_formats(super().get_settings())
+
+    def save_settings(self, settings: Dict[str, Any]) -> Dict[str, Any]:
+        return self.activity.apply_save(
+            settings,
+            super().save_settings,
+            lambda formats: self.update_setting('activity_formats', formats),
+        )
 
     # ── 壳按名调用的钩子 ──────────────────────────────────────────────────
 
@@ -115,11 +186,26 @@ class GroupMeshPlugin(PluginBase):
 
     def get_protected_paths(self) -> List[Path]:
         base = PluginBase.get_protected_paths(self)
-        return [
+        protected = [
             *base,
             self.coord.store.legacy_identity_dir,
             self.coord.store.account_dir,
         ]
+        spaces_dir = self.coord.store.spaces_dir
+        if spaces_dir.is_dir():
+            for entry in sorted(spaces_dir.iterdir(), key=lambda p: p.name):
+                if not entry.is_dir():
+                    continue
+                name = entry.name
+                if len(name) != 32 or not all(c in '0123456789abcdef' for c in name):
+                    continue
+                protected.extend([
+                    entry / 'auto-invites.json',
+                    entry / 'policies',
+                    entry / 'rosters',
+                    entry / 'chat-blobs' / 'staging',
+                ])
+        return protected
 
     def get_extensions(self) -> List[dict]:
         return [{

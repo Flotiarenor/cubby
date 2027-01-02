@@ -145,6 +145,35 @@ function album(path, opts = {}) {
   assert.deepEqual(viewer._filterVisibleAlbums(albums), [], '纯容器根目录不显示');
 }
 
+// ---------- 额外根 / 网络位置根的命名空间节点 ----------
+
+{
+  // 后端给额外根 / 网络位置根的一级子目录算的根内深度是 1（`__命名空间/子目录`），
+  // 但它们属于命名空间节点，必须跟随根节点默认折叠，不能像第一根的顶层相册那样展开。
+  const albums = [
+    album('__额外图库', { depth: 0, has_children: true, readable: 6 }),
+    album('__额外图库/相册A', { depth: 1, has_children: true, readable: 4 }),
+    album('__额外图库/相册A/子', { depth: 2, readable: 4 }),
+    album('__额外图库/单图', { depth: 1, readable: 2 }),
+    album('主相册', { depth: 1, has_children: true, readable: 5 }),
+  ];
+  const collapsed = makeViewer();
+  assert.deepEqual(collapsed._filterVisibleAlbums(albums).map(a => a.path),
+                   ['__额外图库', '主相册'],
+                   '额外根 / 网络位置根默认收起，其一级子目录不当作顶层相册展开');
+  const expanded = makeViewer({ expanded: ['__额外图库'] });
+  assert.deepEqual(expanded._filterVisibleAlbums(albums).map(a => a.path),
+                   ['__额外图库', '__额外图库/相册A', '__额外图库/单图', '主相册'],
+                   '显式展开根节点后显示其一级子目录');
+  const expandedChild = makeViewer({ expanded: ['__额外图库', '__额外图库/相册A'] });
+  assert.ok(expandedChild._filterVisibleAlbums(albums).some(a => a.path === '__额外图库/相册A/子'),
+            '根节点与子目录都展开时显示孙级');
+  assert.ok(collapsed._isNamespaceRoot(albums[0]), '识别命名空间根节点');
+  assert.ok(collapsed._canToggleChildren(albums[0]), '命名空间根节点应能展开 / 收纳');
+  assert.ok(collapsed._albumMenuAction(albums[0]), '命名空间根卡片应有相册菜单按钮');
+  assert.ok(!collapsed._canToggleChildren(albums[3]), '无子目录的相册不提供折叠切换');
+}
+
 // ---------- 状态栏统计 ----------
 
 {

@@ -29,6 +29,21 @@ from shell.groupmesh.file_plane import SpaceFilePlane, validate_share_id
 from shell.groupmesh.space_dag import SpaceStore, raw_key_fp_hex
 
 
+def _grant_permissions(
+    store: SpaceStore,
+    sid: str,
+    account_pub: str,
+    permissions: list[str],
+    *,
+    name: str = '测试权限身份',
+) -> dict:
+    role = store.upsert_space_role(
+        sid, name=name, kind='permission', permissions=list(permissions)
+    )['role']
+    store.set_member_roles(sid, account_pub, [role['role_id']])
+    return role
+
+
 class GroupMeshSecurityRegressionTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix='cubby-gm-sec-'))
@@ -177,12 +192,12 @@ class GroupMeshSecurityRegressionTests(unittest.TestCase):
         forked_pol_res = owner_agent.call_json(
             'crypto.sign_space_policy',
             {
-                'schema': 'cubby.space-policy/1',
+                'schema': 'cubby.space-policy/3',
                 'space_id': sid,
                 'version': 1,
                 'prev_policy_id': '',
                 'disbanded': False,
-                'admins': [],
+                'roles': [],
                 'created_at': int(snap['policy']['created_at']) + 99,
             },
         )
@@ -196,12 +211,12 @@ class GroupMeshSecurityRegressionTests(unittest.TestCase):
         unlinked_pol_res = owner_agent.call_json(
             'crypto.sign_space_policy',
             {
-                'schema': 'cubby.space-policy/1',
+                'schema': 'cubby.space-policy/3',
                 'space_id': sid,
                 'version': 2,
                 'prev_policy_id': '0' * 64,
                 'disbanded': False,
-                'admins': [],
+                'roles': [],
                 'created_at': int(snap['policy']['created_at']) + 100,
             },
         )
@@ -224,9 +239,8 @@ class GroupMeshSecurityRegressionTests(unittest.TestCase):
         owner_store.approve_member_device(sid, peer_cert=member_ident['device_cert'], member_name='Member')
 
         # Grant admin ONLY `issue_auto_invite` (without `approve_join`).
-        owner_store.set_space_admins(
-            sid,
-            [{'account_pub': admin_ident['account_pub'], 'permissions': ['issue_auto_invite']}],
+        _grant_permissions(
+            owner_store, sid, admin_ident['account_pub'], ['issue_auto_invite'],
         )
         admin_store.ingest_space_bundle(sid, owner_store.export_space_bundle(sid))
 
@@ -254,11 +268,8 @@ class GroupMeshSecurityRegressionTests(unittest.TestCase):
             )
         self.assertEqual(ctx_v09.exception.code, 'policy_permission_denied')
 
-        # V-09: Empty-permission admin cannot write any roster at all.
-        owner_store.set_space_admins(
-            sid,
-            [{'account_pub': admin_ident['account_pub'], 'permissions': []}],
-        )
+        # V-09: After removing the permission identity, the account cannot write any roster.
+        owner_store.set_member_roles(sid, admin_ident['account_pub'], [])
         admin_store.ingest_space_bundle(sid, owner_store.export_space_bundle(sid))
         snap2 = admin_store.load_space_snapshot(sid)
         head2 = snap2['roster_heads'][0]
@@ -273,7 +284,7 @@ class GroupMeshSecurityRegressionTests(unittest.TestCase):
                 snap2['policy_head'],
                 snap2['certs'],
             )
-        self.assertEqual(ctx_empty.exception.code, 'policy_permission_denied')
+        self.assertEqual(ctx_empty.exception.code, 'forbidden_writer_device')
 
     def test_v08_recovery_kit_pins_owner_fingerprint_and_rejects_hijack(self):
         agent_bin = find_agent_binary()
@@ -316,6 +327,173 @@ class GroupMeshSecurityRegressionTests(unittest.TestCase):
             owner_coord.stop()
             attacker_coord.stop()
             recover_coord.stop()
+
+    def test_p0_v2_roster_and_chat_message_primitives(self):
+        _b, _d, _m, agent, store, _f = self._spawn_node('p0_owner')
+        for method, schema in (
+            ('crypto.verify_space_policy', 'cubby.space-policy/1'),
+            ('crypto.verify_space_roster', 'cubby.space-roster/1'),
+        ):
+            with self.assertRaises(MeshError) as ctx:
+                agent.call_json(method, {'schema': schema})
+            self.assertEqual(ctx.exception.code, 'unsupported_schema')
+
+        sid = store.create_space(name='P0 空间')['space_id']
+        snap = store.load_space_snapshot(sid)
+        head_id = snap['roster_heads'][0]
+        head = snap['rosters'][head_id]
+        self.assertEqual(head['schema'], 'cubby.space-roster/3')
+        self.assertIs(head['lan_discovery_enabled'], False)
+        self.assertEqual(len(head['channels']), 1)
+        general = head['channels'][0]
+        self.assertEqual(general['channel_id'], 'general')
+        self.assertEqual(general['kind'], 'text')
+        self.assertEqual(general['name'], 'general')
+        self.assertFalse(general['archived'])
+
+        ident = agent.call_json('crypto.get_public_identity')
+        draft = store._next_roster_draft(
+            head,
+            parents=[head_id],
+            writer_account=ident['account_pub'],
+        )
+        self.assertEqual(draft['schema'], 'cubby.space-roster/3')
+        self.assertIs(draft['lan_discovery_enabled'], False)
+        self.assertEqual(draft['channels'], head['channels'])
+        signed = agent.call_json('crypto.sign_space_roster', draft)['roster']
+        draft_for_id = dict(draft)
+        draft_for_id['writer_device'] = ident['device_key']
+        self.assertEqual(
+            store.verify_roster_candidate(
+                signed,
+                snap['rosters'],
+                snap['policy'],
+                snap['policy_head'],
+                snap['certs'],
+            ),
+            agent.call_json('crypto.compute_roster_id', draft_for_id)['roster_id'],
+        )
+
+        chat_draft = {
+            'schema': 'cubby.chat-message/1',
+            'space_id': sid,
+            'channel_id': 'general',
+            'kind': 'text',
+            'author_account': ident['account_pub'],
+            'author_device': ident['device_key'],
+            'stream_id': '00' * 16,
+            'seq': 1,
+            'prev_msg_id': '',
+            'client_nonce': '11' * 16,
+            'created_at': 1767225600,
+            'reply_to': '',
+            'body': '今晚 8 点开新档',
+            'attachments': [],
+        }
+        pre_id = agent.call_json('crypto.compute_chat_message_id', chat_draft)['msg_id']
+        self.assertEqual(len(pre_id), 64)
+        signed_chat = agent.call_json('crypto.sign_chat_message', chat_draft)
+        message = signed_chat['message']
+        self.assertEqual(signed_chat['msg_id'], pre_id)
+        self.assertEqual(message['msg_id'], pre_id)
+        self.assertEqual(message['author_device'], ident['device_key'])
+        verified = agent.call_json('crypto.verify_chat_message', message)
+        self.assertTrue(verified['valid'])
+        self.assertEqual(verified['msg_id'], pre_id)
+
+        tampered = copy.deepcopy(message)
+        tampered['body'] = tampered['body'] + '!'
+        with self.assertRaises(MeshError) as ctx_tamper:
+            agent.call_json('crypto.verify_chat_message', tampered)
+        self.assertEqual(ctx_tamper.exception.code, 'invalid_proof')
+
+        bad_channel = copy.deepcopy(chat_draft)
+        bad_channel['channel_id'] = '../escape'
+        with self.assertRaises(MeshError) as ctx_bad_channel:
+            agent.call_json('crypto.sign_chat_message', bad_channel)
+        self.assertEqual(ctx_bad_channel.exception.code, 'bad_request')
+
+        bad_schema = copy.deepcopy(chat_draft)
+        bad_schema['schema'] = 'cubby.chat-message/2'
+        with self.assertRaises(MeshError) as ctx_bad_schema:
+            agent.call_json('crypto.sign_chat_message', bad_schema)
+        self.assertEqual(ctx_bad_schema.exception.code, 'unsupported_schema')
+
+    def test_p0_admin_manage_channels_and_manage_network_permissions(self):
+        _b, _d, _m, owner_agent, owner_store, _f = self._spawn_node('p0_perm_owner')
+        _b2, _d2, _m2, admin_agent, admin_store, _f2 = self._spawn_node('p0_perm_admin')
+        sid = owner_store.create_space(name='P0 权限空间')['space_id']
+        admin_ident = admin_agent.call_json('crypto.get_public_identity')
+        owner_store.approve_member_device(
+            sid,
+            peer_cert=admin_ident['device_cert'],
+            member_name='ChannelAdmin',
+        )
+        _grant_permissions(
+            owner_store, sid, admin_ident['account_pub'], ['manage_channels'],
+        )
+        admin_store.ingest_space_bundle(sid, owner_store.export_space_bundle(sid))
+
+        snap = admin_store.load_space_snapshot(sid)
+        head_id = snap['roster_heads'][0]
+        base = copy.deepcopy(snap['rosters'][head_id])
+        base['channels'].append({
+            'channel_id': 'ch_1234567890ab',
+            'kind': 'text',
+            'name': '新频道',
+            'topic': '',
+            'archived': False,
+            'created_at': 1767225600,
+        })
+        draft = admin_store._next_roster_draft(
+            base,
+            parents=[head_id],
+            writer_account=admin_ident['account_pub'],
+        )
+        signed = admin_agent.call_json('crypto.sign_space_roster', draft)['roster']
+        admin_store.verify_roster_candidate(
+            signed,
+            snap['rosters'],
+            snap['policy'],
+            snap['policy_head'],
+            snap['certs'],
+        )
+
+        base_lan = copy.deepcopy(snap['rosters'][head_id])
+        base_lan['lan_discovery_enabled'] = True
+        draft_lan = admin_store._next_roster_draft(
+            base_lan,
+            parents=[head_id],
+            writer_account=admin_ident['account_pub'],
+        )
+        signed_lan = admin_agent.call_json('crypto.sign_space_roster', draft_lan)['roster']
+        with self.assertRaises(MeshError) as ctx_lan:
+            admin_store.verify_roster_candidate(
+                signed_lan,
+                snap['rosters'],
+                snap['policy'],
+                snap['policy_head'],
+                snap['certs'],
+            )
+        self.assertEqual(ctx_lan.exception.code, 'policy_permission_denied')
+
+        base_name = copy.deepcopy(snap['rosters'][head_id])
+        base_name['name'] = '越权改名'
+        draft_name = admin_store._next_roster_draft(
+            base_name,
+            parents=[head_id],
+            writer_account=admin_ident['account_pub'],
+        )
+        signed_name = admin_agent.call_json('crypto.sign_space_roster', draft_name)['roster']
+        with self.assertRaises(MeshError) as ctx_name:
+            admin_store.verify_roster_candidate(
+                signed_name,
+                snap['rosters'],
+                snap['policy'],
+                snap['policy_head'],
+                snap['certs'],
+            )
+        self.assertEqual(ctx_name.exception.code, 'policy_permission_denied')
 
 
 if __name__ == '__main__':

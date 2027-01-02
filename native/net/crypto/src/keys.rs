@@ -29,6 +29,7 @@ const DOMAIN_DEV_WG_X25519: &[u8] = b"cubby/dev-wg-x25519/v1";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CryptoError {
     BadRequest(String),
+    UnsupportedSchema(String),
     InvalidProof(String),
     BadRecoveryCode,
     Internal(String),
@@ -38,6 +39,7 @@ impl CryptoError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::BadRequest(_) => "bad_request",
+            Self::UnsupportedSchema(_) => "unsupported_schema",
             Self::InvalidProof(_) => "invalid_proof",
             Self::BadRecoveryCode => "bad_recovery_code",
             Self::Internal(_) => "internal",
@@ -48,9 +50,10 @@ impl CryptoError {
 impl fmt::Display for CryptoError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::BadRequest(msg) | Self::InvalidProof(msg) | Self::Internal(msg) => {
-                f.write_str(msg)
-            }
+            Self::BadRequest(msg)
+            | Self::UnsupportedSchema(msg)
+            | Self::InvalidProof(msg)
+            | Self::Internal(msg) => f.write_str(msg),
             Self::BadRecoveryCode => f.write_str("invalid recovery kit or passphrase"),
         }
     }

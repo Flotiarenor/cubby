@@ -1709,6 +1709,25 @@ class FreshnessEngine:
             return self._walk_plan(index, known, scope_key, source, report,
                                        unreachable_prefixes)
 
+        # 纯追加根（例如新增一个额外图片目录）：旧根的行与前缀都保持有效，只需把新根
+        # 的顶层键交给展开段；把它当成换根去 walk_full 会让一个目录的改动重扫整库。
+        # 只有完整作用域、非手动校验、旧根是当前根列表的前缀且旧前缀一一保持不变时
+        # 才走增量；删根、换主根、重排导致前缀变化仍走整份重建。
+        snapshot = index.snapshot() or {}
+        stored_roots = [str(item) for item in (snapshot.get('roots') or [])]
+        current_roots = list(index._roots_of(source))
+        if (not scope_key and not audit and not self.spec.stat_entries
+                and stored_roots and len(current_roots) > len(stored_roots)
+                and current_roots[:len(stored_roots)] == stored_roots):
+            old_prefixes = {str(row[5]) for row in known.values()}
+            new_prefixes = list(source.prefixes)
+            if (len(new_prefixes) == len(current_roots)
+                    and old_prefixes <= set(new_prefixes)
+                    and set(new_prefixes[:len(stored_roots)]) == old_prefixes):
+                self.store.meta_set(conn, 'roots', index.roots_payload(source))
+                index.forget()
+                log.info(f'[{self.name}] 新增根：只展开新增根并保留已有目录索引')
+
         if audit or self.spec.stat_entries:
             # 校验与 stat_entries=True 的定义就是"逐项 stat"，不走 mtime 短路。
             # 不可达根下的目录要排掉：它们这一趟根本扫不到，`expand` 不会给记录，

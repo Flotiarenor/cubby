@@ -675,7 +675,11 @@ class PluginManager:
                 for method_name, method_fn in instance.register_api().items()
             }
             pending_methods[f"{name}__get_settings_schema"] = (
-                lambda inst=instance: getattr(inst, 'settings_schema', [])
+                lambda inst=instance: (
+                    inst.get_settings_schema()
+                    if hasattr(inst, 'get_settings_schema')
+                    else getattr(inst, 'settings_schema', [])
+                )
             )
 
             instance.on_load()

@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "displayName": "团体组网",
   "icon": "icon:network",
-  "description": "无中心多空间组网：后量子账号与设备配对、轻量 DAG 名单治理、按空间隔离文件共享与虚拟局域网",
+  "description": "多空间私密组网：账号与设备配对、成员名单协同、按空间隔离文件共享与虚拟局域网",
   "dependencies": [],
   "keepAlive": true,
   "permissions": [
@@ -24,13 +24,13 @@
       "brand": {
         "icon": "icon:network",
         "title": "团体组网",
-        "subtitle": "多空间 · 后量子局域网",
+        "subtitle": "多空间 · 私人局域网",
         "accent": "#22d3ee"
       },
       "nav": [
         {
-          "section": "空间频道",
-          "id": "channels",
+          "section": "空间",
+          "id": "space",
           "collapsible": true,
           "items": [
             { "id": "overview", "label": "空间大厅", "icon": "icon:compass" },
@@ -38,11 +38,21 @@
           ]
         },
         {
+          "section": "文字频道",
+          "id": "text_channels",
+          "dynamic": true,
+          "collapsible": true,
+          "items": [
+            { "id": "chat:general", "label": "综合", "icon": "icon:file-text" }
+          ]
+        },
+        {
           "section": "安全与治理",
           "id": "security",
           "collapsible": true,
           "items": [
-            { "id": "diagnostics", "label": "网络与诊断", "icon": "icon:stethoscope" }
+            { "id": "governance", "label": "空间管理", "icon": "icon:settings-2" },
+            { "id": "diagnostics", "label": "安全与网络诊断", "icon": "icon:stethoscope" }
           ]
         }
       ],

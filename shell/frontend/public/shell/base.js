@@ -165,6 +165,13 @@ window.addEventListener('message', function(event) {
       document.documentElement.style.setProperty('--plugin-bg-alpha', alpha + '%');
       document.documentElement.setAttribute('data-plugin-bg', 'on');
     }
+    if (typeof data.blur === 'number' && data.blur === data.blur) {
+      var blur = Math.max(0, Math.min(40, Math.round(data.blur)));
+      document.documentElement.style.setProperty('--glass-blur', blur + 'px');
+    }
+    if (typeof data.hasBgImage === 'boolean') {
+      document.documentElement.classList.toggle('has-bg-image', data.hasBgImage);
+    }
     return;
   }
   if (data.type === 'cubby:settings-changed') {

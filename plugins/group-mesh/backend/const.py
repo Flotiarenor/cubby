@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 
 from shell.groupmesh.agent_bridge import MeshError
 
@@ -45,7 +45,7 @@ class MeshRules:
 
 RULES = MeshRules()
 
-SETTINGS_SCHEMA: List[Dict[str, Any]] = [
+_BASE_SETTINGS_SCHEMA: List[Dict[str, Any]] = [
     {
         'key': 'port',
         'label': '监听端口',
@@ -145,3 +145,59 @@ SETTINGS_SCHEMA: List[Dict[str, Any]] = [
         'help': '物化占位文件首次读取时允许自动拉取的最大体积（0 表示不限制）。',
     },
 ]
+
+_DEFAULT_SOURCE_OPTIONS: List[Dict[str, Any]] = [
+    {'value': 'auto', 'label': '自动（游戏优先）'},
+]
+
+
+def _activity_fields(source_options: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+    options = list(source_options) if source_options else list(_DEFAULT_SOURCE_OPTIONS)
+    return [
+        {
+            'key': 'activity_visible',
+            'label': '展示当前活动',
+            'type': 'switch',
+            'default': True,
+            'section': 'activity',
+            'sectionTitle': '活动展示',
+            'sectionDescription': '在成员列表与个人资料浮卡中显示当前本机活动。',
+            'sectionOrder': 30,
+            'order': 10,
+            'help': '关闭后停止探测并隐藏活动状态。',
+        },
+        {
+            'key': 'activity_source',
+            'label': '展示来源',
+            'type': 'select',
+            'default': 'auto',
+            'options': options,
+            'section': 'activity',
+            'sectionTitle': '活动展示',
+            'sectionDescription': '在成员列表与个人资料浮卡中显示当前本机活动。',
+            'sectionOrder': 30,
+            'order': 20,
+            'help': '默认优先游戏，其次正在播放的音乐；指定来源时仅展示该来源。',
+        },
+        {
+            'key': 'activity_custom_text',
+            'label': '外部显示格式',
+            'type': 'text',
+            'default': '',
+            'placeholder': '可用占位符：{name}、{time}',
+            'section': 'activity',
+            'sectionTitle': '活动展示',
+            'sectionDescription': '在成员列表与个人资料浮卡中显示当前本机活动。',
+            'sectionOrder': 30,
+            'order': 30,
+            'help': '仅覆盖成员列表外侧显示；支持 {name} 与 {time} 占位符，按来源独立保存，留空使用默认格式。',
+        },
+    ]
+
+
+def build_settings_schema(source_options: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+    """生成完整设置 schema；``source_options`` 为活动下拉框的动态候选项。"""
+    return [*_BASE_SETTINGS_SCHEMA, *_activity_fields(source_options)]
+
+
+SETTINGS_SCHEMA: List[Dict[str, Any]] = build_settings_schema()

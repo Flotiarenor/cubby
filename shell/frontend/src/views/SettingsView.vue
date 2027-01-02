@@ -22,7 +22,7 @@ import {
   type BackgroundFit, type BackgroundState, type GlassState,
 } from '../core/background'
 import { getStartupPrefs, setStartupPrefs, type StartPage, type StartupPrefs } from '../core/preferences'
-import { shellPrefs, SIDEBAR_WIDTH } from '../core/shell-prefs'
+import { getShellNavPluginMode, setShellNavPluginMode, shellPrefs, SIDEBAR_WIDTH, type NavPluginMode } from '../core/shell-prefs'
 import { isNativeShell } from '../core/native-shell'
 
 interface PluginInfo {
@@ -433,6 +433,22 @@ const failures = ref<{ name: string; reason: string }[]>([])
 const loading = ref(false)
 const logLevel = ref('INFO')
 const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : 'dev'
+
+const NAV_MODE_OPTIONS: { value: NavPluginMode; label: string }[] = [
+  { value: 'inherit', label: '跟随当前' },
+  { value: 'expanded', label: '进入时展开' },
+  { value: 'collapsed', label: '进入时折叠' },
+]
+
+function pluginNavMode(name: string): NavPluginMode {
+  void appearanceTick.value
+  return getShellNavPluginMode(name)
+}
+
+function updatePluginNavMode(name: string, mode: NavPluginMode): void {
+  setShellNavPluginMode(name, mode)
+  appearanceTick.value += 1
+}
 
 async function refreshInfo() {
   loading.value = true
@@ -2086,6 +2102,43 @@ watch(active, (section) => {
                 </table>
               </div>
               <p v-else class="settings-row-desc">{{ loading ? '读取中…' : '当前没有已加载的插件。' }}</p>
+            </div>
+          </div>
+
+          <div v-if="plugins.length" class="settings-card">
+            <div class="settings-card-header">
+              <span class="settings-card-title">左侧插件导航栏按插件展开/折叠</span>
+            </div>
+            <div class="settings-card-body">
+              <p class="settings-row-desc">切换进入对应插件时自动应用的左侧主导航栏状态；手动点标题旁折叠按钮仍可随时覆盖当前态。</p>
+              <div class="table-scroll">
+                <table class="data-table">
+                  <thead>
+                    <tr><th>插件</th><th>进入时导航栏</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="p in plugins" :key="'nav-' + p.name">
+                      <td>
+                        <span class="plugin-table-name">
+                          <span class="plugin-table-icon"><Icon :name="p.icon" /></span>
+                          <span>{{ p.displayName }}</span>
+                        </span>
+                      </td>
+                      <td>
+                        <select
+                          :value="pluginNavMode(p.name)"
+                          :aria-label="`${p.displayName} 导航栏偏好`"
+                          @change="updatePluginNavMode(p.name, ($event.target as HTMLSelectElement).value as NavPluginMode)"
+                        >
+                          <option v-for="opt in NAV_MODE_OPTIONS" :key="opt.value" :value="opt.value">
+                            {{ opt.label }}
+                          </option>
+                        </select>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         </div>

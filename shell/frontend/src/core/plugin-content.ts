@@ -64,6 +64,8 @@ export type SchemaFieldValue = string | number | boolean
 export interface SchemaFieldOption {
   value: string
   label: string
+  /** 选中该项时同步写入其它字段的草稿值（例如按来源切换另一输入框的回填内容）。 */
+  values?: Record<string, SchemaFieldValue>
 }
 
 /** 字段显隐条件：由同组另一字段的取值决定。留给壳按需消费，当前渲染器不解释。 */

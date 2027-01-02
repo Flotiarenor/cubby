@@ -391,16 +391,20 @@ if (renderDetail) {
 // 外层表达式登记在前：精确移除时嵌套的内层表达式会一起被移走。
 checkInterpolationsRegistered('shell/frontend/public/shell/folder-picker.js', [
   "label ? `<span class=\"iv-dirbrowser-hint\">含 ${Utils.escapeHtml(label)}</span>` : ''",
-  "note ? `<span class=\"iv-root-note\">${Utils.escapeHtml(note)}</span>` : ''",
   // 导航失败态（markFailed）：错误文本来自后端 / 固定文案，进的是 list 的 innerHTML
   'Utils.escapeHtml(message)',
   'Utils.escapeHtml(entry.path)',
   'Utils.escapeHtml(entry.name)',
   "Utils.escapeHtml(options.placeholder || '输入目录绝对路径')",
   "isPrimary ? ' is-primary' : ''",
-  "isPrimary ? '' : ' iv-root-tag-extra'",
-  "isPrimary ? '主要' : '额外'",
-  'Utils.escapeHtml(path)',
+  // 目录行的标签 / 类名 / 标题 / 展示文本 / 备注都在模板外准备好并转义后再插入
+  // （tagClass / tagText 是固定常量，noteHtml 只由 Utils.escapeHtml 处理过的文本组成）
+  "source ? ' is-network' : ''",
+  'tagClass',
+  'tagText',
+  'noteHtml',
+  'Utils.escapeHtml(titleText)',
+  'Utils.escapeHtml(displayText)',
   'index',
   "Utils.escapeHtml(options.emptyText || '未添加任何目录')",
   // 网络位置：提供方菜单与提供方页面。三个字段都来自**插件声明**，因此逐个转义后
@@ -489,10 +493,56 @@ if (iv) {
   }
 }
 
+// ---- 6. group-mesh 聊天渲染与链接协议白名单实测 ----
+const groupMeshIndex = read('plugins/group-mesh/frontend/index.html');
+const groupMeshChatScripts = Array.from(
+  groupMeshIndex.matchAll(/<script\s+src="js\/(chat[^"]*\.js)"/g),
+).map((m) => `plugins/group-mesh/frontend/js/${m[1]}`);
+const chatApi = runScript(
+  groupMeshChatScripts.map((rel) => read(rel)).join('\n'),
+  'GroupMeshChat',
+);
+if (!chatApi || typeof chatApi.renderMessageBody !== 'function' || typeof chatApi.renderMessage !== 'function') {
+  failures.push('group-mesh/js/chat*.js: 未导出 GroupMeshChat 渲染函数');
+} else {
+  const xssBody = `${PAYLOAD} https://example.com/a?x=1&y="2" javascript:alert(1) data:text/html,<script>alert(1)</script>`;
+  const renderedBody = chatApi.renderMessageBody(xssBody);
+  if (
+    renderedBody.includes('<img') ||
+    renderedBody.includes('<script') ||
+    /href\s*=\s*["']\s*(javascript|data|vbscript):/i.test(renderedBody) ||
+    !renderedBody.includes('&lt;img src=x onerror=alert(1)&gt;')
+  ) {
+    failures.push(`group-mesh chat renderMessageBody: 存在未转义 HTML 或危险协议链接：${renderedBody}`);
+  }
+  if (!renderedBody.includes('href="https://example.com/a?x=1')) {
+    failures.push(`group-mesh chat renderMessageBody: 合法 https 链接未保留安全渲染：${renderedBody}`);
+  }
+  const renderedMsg = chatApi.renderMessage({
+    msg_id: 'm1',
+    author_name: PAYLOAD,
+    author_device: 'dev1',
+    created_at: 1767225600,
+    body: xssBody,
+    attachments: [{ kind: 'file', name: PAYLOAD, mime: 'text/plain', size: 10, sha256: 'a'.repeat(64) }],
+  });
+  if (
+    renderedMsg.includes('<img') ||
+    renderedMsg.includes('<script') ||
+    /href\s*=\s*["']\s*(javascript|data|vbscript):/i.test(renderedMsg) ||
+    !renderedMsg.includes('&lt;img src=x onerror=alert(1)&gt;')
+  ) {
+    failures.push(`group-mesh chat renderMessage: 存在未转义载荷：${renderedMsg}`);
+  }
+  if (chatApi.sanitizeUrl('javascript:alert(1)') || chatApi.sanitizeUrl('data:text/html,1') || !chatApi.sanitizeUrl('https://cubby.local/ok')) {
+    failures.push('group-mesh chat sanitizeUrl: 协议白名单校验未通过');
+  }
+}
+
 // ---- 汇总 ----
 if (failures.length) {
   console.error(`check_frontend_escape: 发现 ${failures.length} 处问题`);
   for (const f of failures) console.error(`  - ${f}`);
   process.exit(1);
 }
-console.log('check_frontend_escape: OK（内核 + 5 个插件 + folder-picker 兜底的转义实现、渲染调用点，共享组件的模板与 innerHTML 插值登记均通过）');
+console.log('check_frontend_escape: OK（内核 + 5 个插件 + group-mesh 聊天渲染 + folder-picker 兜底的转义实现、渲染调用点，共享组件的模板与 innerHTML 插值登记均通过）');

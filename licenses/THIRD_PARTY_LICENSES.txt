@@ -6,7 +6,7 @@
 对应关系见下面的「索引」，许可原文全文见「许可原文」。
 新增或修改 licenses/** 后运行 venv/Scripts/python tools/build_licenses.py 重新生成。
 
-统计：265 个组件，497 份原始许可文件 -> 213 份唯一许可正文。
+统计：273 个组件，505 份原始许可文件 -> 217 份唯一许可正文。
 
 ## 索引 / Component Index
 
@@ -22,267 +22,275 @@ python/charset-normalizer-3.5.3: [L008] LICENSE
 python/click-8.5.1: [L009] LICENSE.txt
 python/clr-loader-0.3.1: [L010] LICENSE
 python/colorama-0.4.6: [L011] LICENSE.txt
-python/cryptography-50.0.1: [L012] LICENSE, [L013] LICENSE.APACHE, [L014] LICENSE.BSD
-python/edge-tts-7.4.2: [L015] LICENSE, [L016] gpl-3.0.txt
-python/flask-3.1.3: [L017] LICENSE.txt
-python/idna-3.22: [L018] LICENSE.md
-python/itsdangerous-2.2.0: [L019] LICENSE.txt
-python/jinja2-3.1.6: [L020] LICENSE.txt
-python/keyring-25.7.0: [L021] LICENSE
-python/markdown-it-py-4.4.0: [L022] LICENSE, [L023] LICENSE.markdown-it
-python/markupsafe-3.0.4: [L017] LICENSE.txt
-python/mdurl-0.1.2: [L024] LICENSE
+python/comtypes-1.5.1: [L012] LICENSE.txt
+python/cryptography-50.0.1: [L013] LICENSE, [L014] LICENSE.APACHE, [L015] LICENSE.BSD
+python/edge-tts-7.4.2: [L016] LICENSE, [L017] gpl-3.0.txt
+python/flask-3.1.3: [L018] LICENSE.txt
+python/idna-3.22: [L019] LICENSE.md
+python/itsdangerous-2.2.0: [L020] LICENSE.txt
+python/jinja2-3.1.6: [L021] LICENSE.txt
+python/keyring-25.7.0: [L022] LICENSE
+python/markdown-it-py-4.4.0: [L023] LICENSE, [L024] LICENSE.markdown-it
+python/markupsafe-3.0.4: [L018] LICENSE.txt
+python/mdurl-0.1.2: [L025] LICENSE
 python/multidict-7.3.0: [L001] LICENSE
-python/natsort-8.4.0: [L025] LICENSE
-python/noiseprotocol-0.3.1: [L026] LICENSE
-python/pycparser-3.12: [L027] LICENSE
-python/pycryptodome-4.8.0: [L028] LICENSE.rst, [L029] src/mldsa-native/LICENSE, [L030] src/mlkem-native/LICENSE
-python/pyinstaller-6.22.3: [L031] COPYING.txt
-python/pythonnet-3.2.1: [L032] AUTHORS.md, [L033] LICENSE
-python/pywebview-6.2.1: [L034] LICENSE
-python/requests-2.34.2: [L035] LICENSE, [L036] NOTICE
-python/typing-extensions-4.16.0: [L037] LICENSE
-python/urllib3-2.8.1: [L038] LICENSE.txt
-python/werkzeug-3.1.9: [L020] LICENSE.txt
+python/natsort-8.4.0: [L026] LICENSE
+python/noiseprotocol-0.3.1: [L027] LICENSE
+python/psutil-7.2.2: [L028] LICENSE
+python/pycaw-20260927: [L029] LICENSE
+python/pycparser-3.12: [L030] LICENSE
+python/pycryptodome-4.8.0: [L031] LICENSE.rst, [L032] src/mldsa-native/LICENSE, [L033] src/mlkem-native/LICENSE
+python/pyinstaller-6.22.3: [L034] COPYING.txt
+python/pythonnet-3.2.1: [L035] AUTHORS.md, [L036] LICENSE
+python/pywebview-6.2.1: [L037] LICENSE
+python/requests-2.34.2: [L038] LICENSE, [L039] NOTICE
+python/typing-extensions-4.16.0: [L040] LICENSE
+python/urllib3-2.8.1: [L041] LICENSE.txt
+python/werkzeug-3.1.9: [L021] LICENSE.txt
+python/winrt-runtime-4.2.1: [L042] LICENSE
+python/winrt-windows-foundation-10.0.28000.3231: [L042] LICENSE
+python/winrt-windows-foundation-collections-10.0.28000.3231: [L042] LICENSE
+python/winrt-windows-media-control-10.0.28000.3231: [L042] LICENSE
+python/winrt-windows-storage-streams-10.0.28000.3231: [L042] LICENSE
 
 ### rust
 
-rust/adler2-2.0.1: [L039] LICENSE-0BSD, [L040] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/aead-0.5.2: [L042] LICENSE-APACHE, [L043] LICENSE-MIT
-rust/ahash-0.8.17: [L044] LICENSE-APACHE, [L045] LICENSE-MIT
-rust/argon2-0.5.3: [L042] LICENSE-APACHE, [L046] LICENSE-MIT
-rust/async-channel-2.5.0: [L044] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/async-task-4.8.0: [L044] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/async-trait-0.1.95: [L047] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/atomic-waker-1.1.2: [L044] LICENSE-APACHE, [L041] LICENSE-MIT, [L048] LICENSE-THIRD-PARTY
-rust/autocfg-1.5.2: [L044] LICENSE-APACHE, [L049] LICENSE-MIT
-rust/aws-lc-rs-1.20.0: [L050] LICENSE
-rust/aws-lc-sys-0.48.0: [L051] LICENSE, [L051] aws-lc/LICENSE, [L052] aws-lc/third_party/fiat/LICENSE
-rust/base64-0.22.1: [L044] LICENSE-APACHE, [L053] LICENSE-MIT
-rust/base64-0.23.1: [L044] LICENSE-APACHE, [L054] LICENSE-MIT
-rust/base64ct-1.8.3: [L042] LICENSE-APACHE, [L055] LICENSE-MIT
-rust/bitflags-2.13.2: [L044] LICENSE-APACHE, [L056] LICENSE-MIT
-rust/bitflags-2.13.3: [L044] LICENSE-APACHE, [L056] LICENSE-MIT
-rust/blake2-0.10.6: [L042] LICENSE-APACHE, [L057] LICENSE-MIT
-rust/block-buffer-0.10.4: [L042] LICENSE-APACHE, [L058] LICENSE-MIT
-rust/blocking-1.7.0: [L044] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/boringtun-0.7.1: [L059] LICENSE.md
-rust/bumpalo-3.20.4: [L044] LICENSE-APACHE, [L060] LICENSE-MIT
-rust/bytemuck-1.25.2: [L061] LICENSE-APACHE, [L062] LICENSE-MIT, [L063] LICENSE-ZLIB
-rust/byteorder-lite-0.1.0: [L064] LICENSE-MIT, [L065] UNLICENSE
-rust/bytes-1.12.2: [L066] LICENSE
-rust/cc-1.15.0: [L044] LICENSE-APACHE, [L067] LICENSE-MIT
-rust/cc-1.16.0: [L044] LICENSE-APACHE, [L067] LICENSE-MIT
-rust/cfg-if-1.0.5: [L044] LICENSE-APACHE, [L067] LICENSE-MIT
-rust/cfg_aliases-0.2.2: [L068] LICENSE, [L069] NOTICES.md
-rust/chacha20-0.9.1: [L042] LICENSE-APACHE, [L070] LICENSE-MIT
-rust/chacha20poly1305-0.10.1: [L042] LICENSE-APACHE, [L071] LICENSE-MIT
-rust/cipher-0.4.4: [L042] LICENSE-APACHE, [L072] LICENSE-MIT
-rust/cmake-0.1.58: [L044] LICENSE-APACHE, [L067] LICENSE-MIT
-rust/color_quant-1.1.0: [L073] LICENSE
-rust/concurrent-queue-2.5.0: [L044] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/core-foundation-0.10.1: [L044] LICENSE-APACHE, [L074] LICENSE-MIT
-rust/core-foundation-sys-0.8.7: [L044] LICENSE-APACHE, [L074] LICENSE-MIT
-rust/cpufeatures-0.2.17: [L042] LICENSE-APACHE, [L075] LICENSE-MIT
-rust/crc32fast-1.5.6: [L076] LICENSE-APACHE, [L077] LICENSE-MIT
-rust/crossbeam-utils-0.8.23: [L044] LICENSE-APACHE, [L078] LICENSE-MIT
-rust/crypto-common-0.1.7: [L042] LICENSE-APACHE, [L079] LICENSE-MIT
-rust/curve25519-dalek-4.1.4: [L080] LICENSE
-rust/curve25519-dalek-derive-0.1.1: [L044] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/digest-0.10.7: [L042] LICENSE-APACHE, [L081] LICENSE-MIT
-rust/document-features-0.2.12: [L082] LICENSE-APACHE, [L083] LICENSE-MIT
-rust/dunce-1.0.5: [L084] LICENSE
-rust/encoding_rs-0.8.35: [L085] COPYRIGHT, [L086] LICENSE-APACHE, [L087] LICENSE-MIT, [L088] LICENSE-WHATWG
-rust/equivalent-1.0.3: [L044] LICENSE-APACHE, [L089] LICENSE-MIT
-rust/errno-0.3.15: [L044] LICENSE-APACHE, [L090] LICENSE-MIT
-rust/event-listener-5.4.2: [L044] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/event-listener-strategy-0.5.4: [L044] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/fast_image_resize-6.2.0: [L091] LICENSE-APACHE, [L092] LICENSE-MIT
-rust/fastrand-2.5.0: [L044] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/fdeflate-0.3.7: [L093] LICENSE-APACHE, [L094] LICENSE-MIT
-rust/fiat-crypto-0.2.9: [L095] COPYRIGHT, [L096] LICENSE-APACHE, [L097] LICENSE-BSD-1, [L098] LICENSE-MIT
-rust/find-msvc-tools-0.1.18: [L044] LICENSE-APACHE, [L067] LICENSE-MIT
-rust/fips204-0.4.6: [L042] LICENSE-APACHE, [L099] LICENSE-MIT
-rust/flate2-1.1.11: [L044] LICENSE-APACHE, [L100] LICENSE-MIT
-rust/flume-0.12.0: [L101] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/futures-core-0.3.34: [L102] LICENSE-APACHE, [L103] LICENSE-MIT
-rust/futures-io-0.3.34: [L102] LICENSE-APACHE, [L103] LICENSE-MIT
-rust/futures-lite-2.7.0: [L044] LICENSE-APACHE, [L041] LICENSE-MIT, [L048] LICENSE-THIRD-PARTY
-rust/futures-sink-0.3.34: [L102] LICENSE-APACHE, [L103] LICENSE-MIT
-rust/generic-array-0.14.7: [L104] LICENSE
-rust/getifaddrs-0.6.2: [L105] LICENSE-APACHE, [L106] LICENSE-MIT
-rust/getrandom-0.2.17: [L107] LICENSE-APACHE, [L108] LICENSE-MIT
-rust/getrandom-0.4.4: [L107] LICENSE-APACHE, [L109] LICENSE-MIT
-rust/gif-0.14.2: [L044] LICENSE-APACHE, [L110] LICENSE-MIT
-rust/hashbrown-0.17.2: [L044] LICENSE-APACHE, [L111] LICENSE-MIT
-rust/hex-0.4.3: [L076] LICENSE-APACHE, [L112] LICENSE-MIT
-rust/hmac-0.12.1: [L042] LICENSE-APACHE, [L081] LICENSE-MIT
-rust/image-0.25.10: [L093] LICENSE-APACHE, [L094] LICENSE-MIT
-rust/image-webp-0.2.5: [L093] LICENSE-APACHE, [L094] LICENSE-MIT
-rust/imagesize-0.15.0: [L113] LICENSE
-rust/indexmap-2.15.0: [L044] LICENSE-APACHE, [L114] LICENSE-MIT
-rust/inout-0.1.4: [L042] LICENSE-APACHE, [L115] LICENSE-MIT
-rust/ip_network-0.4.1: [L116] LICENSE
-rust/ip_network_table-0.2.0: [L117] LICENSE
-rust/ip_network_table-deps-treebitmap-0.5.0: [L118] LICENSE-MIT
-rust/ipnet-2.12.3: [L119] LICENSE-APACHE, [L120] LICENSE-MIT
-rust/itoa-1.0.19: [L047] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/jobserver-0.1.36: [L044] LICENSE-APACHE, [L067] LICENSE-MIT
-rust/jpeg-encoder-0.7.1: [L121] LICENSE-APACHE, [L122] LICENSE-IJG, [L123] LICENSE-MIT
-rust/js-sys-0.3.108: [L044] LICENSE-APACHE, [L067] LICENSE-MIT
-rust/keccak-0.1.6: [L042] LICENSE-APACHE, [L124] LICENSE-MIT
-rust/libc-0.2.191: [L047] LICENSE-APACHE, [L125] LICENSE-MIT
-rust/libc-0.2.192: [L047] LICENSE-APACHE, [L125] LICENSE-MIT
-rust/libloading-0.9.1: [L126] LICENSE
-rust/libwebp-sys2-0.1.11: [L127] LICENSE, [L128] c_src/COPYING, [L129] c_src/PATENTS
-rust/libwebp-sys2-0.2.0: [L127] LICENSE, [L128] c_src/COPYING, [L129] c_src/PATENTS
-rust/litrs-1.1.0: [L047] LICENSE-APACHE, [L130] LICENSE-MIT
-rust/lock_api-0.4.14: [L047] LICENSE-APACHE, [L131] LICENSE-MIT
-rust/log-0.4.35: [L044] LICENSE-APACHE, [L056] LICENSE-MIT
-rust/memchr-2.8.4: [L132] COPYING, [L064] LICENSE-MIT, [L065] UNLICENSE
-rust/memoffset-0.9.1: [L133] LICENSE
-rust/miniz_oxide-0.8.9: [L134] LICENSE, [L093] LICENSE-APACHE.md, [L135] LICENSE-MIT.md, [L136] LICENSE-ZLIB.md
-rust/miniz_oxide-0.9.1: [L134] LICENSE, [L093] LICENSE-APACHE.md, [L135] LICENSE-MIT.md, [L136] LICENSE-ZLIB.md
-rust/mio-1.2.6: [L137] LICENSE
-rust/moxcms-0.8.2: [L138] LICENSE-APACHE.md, [L139] LICENSE.md
-rust/netconfig-rs-0.1.7: [L140] LICENSE
-rust/netlink-packet-core-0.9.0: [L141] LICENSE-MIT
-rust/netlink-packet-core-1.0.0: [L142] LICENSE-MIT
-rust/netlink-packet-route-0.33.0: [L143] LICENSE-MIT
-rust/netlink-packet-route-1.0.0-rc3: [L144] LICENSE-MIT
-rust/netlink-sys-0.9.0: [L141] LICENSE-MIT
-rust/nix-0.30.1: [L145] LICENSE
-rust/nix-0.31.4: [L145] LICENSE
-rust/nix-0.32.0: [L145] LICENSE
-rust/num-traits-0.2.19: [L044] LICENSE-APACHE, [L056] LICENSE-MIT
-rust/once_cell-1.21.4: [L044] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/opaque-debug-0.3.1: [L042] LICENSE-APACHE, [L146] LICENSE-MIT
-rust/parking-2.2.1: [L044] LICENSE-APACHE, [L041] LICENSE-MIT, [L147] LICENSE-THIRD-PARTY
-rust/parking_lot-0.12.5: [L044] LICENSE-APACHE, [L131] LICENSE-MIT
-rust/parking_lot_core-0.9.12: [L044] LICENSE-APACHE, [L131] LICENSE-MIT
-rust/password-hash-0.5.0: [L042] LICENSE-APACHE, [L148] LICENSE-MIT
-rust/pin-project-lite-0.2.19: [L093] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/piper-0.2.5: [L044] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/pkg-config-0.3.34: [L044] LICENSE-APACHE, [L067] LICENSE-MIT
-rust/png-0.18.1: [L044] LICENSE-APACHE, [L149] LICENSE-MIT
-rust/poly1305-0.8.0: [L042] LICENSE-APACHE, [L150] LICENSE-MIT
-rust/portable-atomic-1.15.0: [L093] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/proc-macro2-1.0.107: [L047] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/proc-macro2-1.0.113: [L047] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/pxfm-0.2.2: [L138] LICENSE-APACHE.md, [L139] LICENSE.md
-rust/quick-error-2.0.1: [L076] LICENSE-APACHE, [L151] LICENSE-MIT
-rust/quote-1.0.47: [L047] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/r-efi-7.2.0: [L152] AUTHORS, [L152] LICENSE
-rust/rand_core-0.6.4: [L153] COPYRIGHT, [L154] LICENSE-APACHE, [L155] LICENSE-MIT
-rust/redox_syscall-0.5.18: [L156] LICENSE
-rust/ring-0.17.14: [L157] LICENSE, [L158] LICENSE-BoringSSL, [L159] LICENSE-other-bits, [L044] src/polyfill/once_cell/LICENSE-APACHE, [L160] src/polyfill/once_cell/LICENSE-MIT, [L096] third_party/fiat/LICENSE
-rust/route_manager-0.2.19: [L161] LICENSE
-rust/rustc_version-0.4.1: [L044] LICENSE-APACHE, [L131] LICENSE-MIT
-rust/rustls-0.23.49: [L044] LICENSE-APACHE, [L162] LICENSE-ISC, [L163] LICENSE-MIT
-rust/rustls-pki-types-1.16.0: [L164] LICENSE-APACHE, [L165] LICENSE-MIT
-rust/rustls-webpki-0.103.17: [L166] LICENSE
-rust/rustversion-1.0.23: [L047] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/scopeguard-1.2.0: [L044] LICENSE-APACHE, [L167] LICENSE-MIT
-rust/semver-1.0.28: [L047] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/serde-1.0.230: [L047] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/serde_core-1.0.230: [L047] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/serde_derive-1.0.230: [L047] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/serde_json-1.0.157: [L047] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/serde_json-1.0.158: [L047] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/serde_spanned-1.1.3: [L168] LICENSE-APACHE, [L169] LICENSE-MIT
-rust/sha2-0.10.9: [L042] LICENSE-APACHE, [L170] LICENSE-MIT
-rust/sha3-0.10.9: [L042] LICENSE-APACHE, [L171] LICENSE-MIT
-rust/shlex-2.0.1: [L172] LICENSE-APACHE, [L173] LICENSE-MIT
-rust/signal-hook-registry-1.4.9: [L044] LICENSE-APACHE, [L174] LICENSE-MIT
-rust/simd-adler32-0.3.10: [L175] LICENSE.md
-rust/smallvec-1.16.7: [L044] LICENSE-APACHE, [L176] LICENSE-MIT
-rust/socket2-0.6.7: [L044] LICENSE-APACHE, [L067] LICENSE-MIT
-rust/spin-0.9.9: [L177] LICENSE
-rust/subtle-2.6.1: [L178] LICENSE
-rust/syn-2.0.119: [L047] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/syn-3.0.10: [L047] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/syn-3.0.12: [L047] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/system-configuration-sys-0.6.0: [L044] LICENSE-APACHE, [L179] LICENSE-MIT
-rust/thiserror-2.0.21: [L047] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/thiserror-2.0.27: [L047] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/thiserror-impl-2.0.21: [L047] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/thiserror-impl-2.0.27: [L047] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/tokio-1.55.1: [L180] LICENSE
-rust/tokio-macros-2.7.2: [L181] LICENSE
-rust/tokio-rustls-0.26.6: [L182] LICENSE-APACHE, [L183] LICENSE-MIT
-rust/toml-1.2.3+spec-1.1.0: [L168] LICENSE-APACHE, [L169] LICENSE-MIT
-rust/toml_datetime-1.1.3+spec-1.1.0: [L168] LICENSE-APACHE, [L169] LICENSE-MIT
-rust/toml_parser-1.1.7+spec-1.1.0: [L168] LICENSE-APACHE, [L169] LICENSE-MIT
-rust/toml_writer-1.2.0+spec-1.1.0: [L168] LICENSE-APACHE, [L169] LICENSE-MIT
-rust/tracing-0.1.45: [L184] LICENSE
-rust/tracing-attributes-0.1.32: [L184] LICENSE
-rust/tracing-core-0.1.37: [L184] LICENSE, [L177] src/spin/LICENSE
-rust/tun-rs-2.8.21: [L185] LICENSE, [L186] vendor/wintun-0.14.1/LICENSE.txt
-rust/typenum-1.20.1: [L187] LICENSE, [L188] LICENSE-APACHE, [L189] LICENSE-MIT
-rust/unicode-ident-1.0.27: [L047] LICENSE-APACHE, [L041] LICENSE-MIT, [L190] LICENSE-UNICODE
-rust/universal-hash-0.5.1: [L042] LICENSE-APACHE, [L191] LICENSE-MIT
-rust/untrusted-0.9.0: [L192] LICENSE.txt
-rust/vcpkg-0.2.15: [L044] LICENSE-APACHE, [L193] LICENSE-MIT
-rust/version_check-0.9.5: [L044] LICENSE-APACHE, [L194] LICENSE-MIT
-rust/wasi-0.11.1+wasi-snapshot-preview1: [L044] LICENSE-APACHE, [L195] LICENSE-Apache-2.0_WITH_LLVM-exception, [L041] LICENSE-MIT
-rust/wasm-bindgen-0.2.131: [L044] LICENSE-APACHE, [L067] LICENSE-MIT
-rust/wasm-bindgen-macro-0.2.131: [L044] LICENSE-APACHE, [L067] LICENSE-MIT
-rust/wasm-bindgen-macro-support-0.2.131: [L044] LICENSE-APACHE, [L067] LICENSE-MIT
-rust/wasm-bindgen-shared-0.2.131: [L044] LICENSE-APACHE, [L067] LICENSE-MIT
-rust/webp-animation-0.10.0: [L044] LICENSE-APACHE, [L041] LICENSE-MIT
-rust/weezl-0.1.12: [L044] LICENSE-APACHE, [L196] LICENSE-MIT
-rust/widestring-1.2.1: [L197] LICENSE-APACHE, [L198] LICENSE-MIT
-rust/windows-0.101.0: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows-0.61.3: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows-collections-0.101.0: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows-collections-0.2.0: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows-core-0.101.0: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows-core-0.61.2: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows-future-0.101.0: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows-future-0.2.1: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows-implement-0.60.2: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows-interface-0.59.3: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows-link-0.1.3: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows-link-0.101.0: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows-link-0.2.1: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows-numerics-0.101.0: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows-numerics-0.2.0: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows-reference-0.101.0: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows-result-0.101.0: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows-result-0.3.4: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows-strings-0.101.0: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows-strings-0.4.2: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows-sys-0.101.0: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows-sys-0.52.0: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows-sys-0.61.2: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows-targets-0.52.6: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows-threading-0.1.0: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows-threading-0.101.0: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows-time-0.101.0: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows_aarch64_gnullvm-0.52.6: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows_aarch64_msvc-0.52.6: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows_i686_gnu-0.52.6: [L201] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows_i686_gnullvm-0.52.6: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows_i686_msvc-0.52.6: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows_x86_64_gnu-0.52.6: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows_x86_64_gnullvm-0.52.6: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/windows_x86_64_msvc-0.52.6: [L199] LICENSE-APACHE, [L200] LICENSE-MIT
-rust/winnow-1.0.5: [L202] LICENSE-MIT
-rust/winreg-0.56.0: [L203] LICENSE
-rust/winresource-0.1.34: [L204] LICENSE
-rust/x25519-dalek-2.0.1: [L205] LICENSE
-rust/zerocopy-0.8.66: [L206] LICENSE-APACHE, [L207] LICENSE-BSD, [L208] LICENSE-MIT
-rust/zerocopy-derive-0.8.66: [L206] LICENSE-APACHE, [L207] LICENSE-BSD, [L208] LICENSE-MIT
-rust/zeroize-1.9.2: [L086] LICENSE-APACHE, [L209] LICENSE-MIT
-rust/zeroize_derive-1.5.0: [L086] LICENSE-APACHE, [L210] LICENSE-MIT
-rust/zlib-rs-0.6.10: [L211] LICENSE
-rust/zmij-1.0.23: [L041] LICENSE-MIT
-rust/zune-core-0.5.5: [L161] LICENSE-APACHE, [L212] LICENSE-MIT, [L213] LICENSE-ZLIB
-rust/zune-jpeg-0.5.17: [L161] LICENSE-APACHE, [L212] LICENSE-MIT, [L213] LICENSE-ZLIB
+rust/adler2-2.0.1: [L043] LICENSE-0BSD, [L044] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/aead-0.5.2: [L046] LICENSE-APACHE, [L047] LICENSE-MIT
+rust/ahash-0.8.17: [L048] LICENSE-APACHE, [L049] LICENSE-MIT
+rust/argon2-0.5.3: [L046] LICENSE-APACHE, [L050] LICENSE-MIT
+rust/async-channel-2.5.0: [L048] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/async-task-4.8.0: [L048] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/async-trait-0.1.95: [L051] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/atomic-waker-1.1.2: [L048] LICENSE-APACHE, [L045] LICENSE-MIT, [L052] LICENSE-THIRD-PARTY
+rust/autocfg-1.5.2: [L048] LICENSE-APACHE, [L053] LICENSE-MIT
+rust/aws-lc-rs-1.20.0: [L054] LICENSE
+rust/aws-lc-sys-0.48.0: [L055] LICENSE, [L055] aws-lc/LICENSE, [L056] aws-lc/third_party/fiat/LICENSE
+rust/base64-0.22.1: [L048] LICENSE-APACHE, [L057] LICENSE-MIT
+rust/base64-0.23.1: [L048] LICENSE-APACHE, [L058] LICENSE-MIT
+rust/base64ct-1.8.3: [L046] LICENSE-APACHE, [L059] LICENSE-MIT
+rust/bitflags-2.13.2: [L048] LICENSE-APACHE, [L060] LICENSE-MIT
+rust/bitflags-2.13.3: [L048] LICENSE-APACHE, [L060] LICENSE-MIT
+rust/blake2-0.10.6: [L046] LICENSE-APACHE, [L061] LICENSE-MIT
+rust/block-buffer-0.10.4: [L046] LICENSE-APACHE, [L062] LICENSE-MIT
+rust/blocking-1.7.0: [L048] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/boringtun-0.7.1: [L063] LICENSE.md
+rust/bumpalo-3.20.4: [L048] LICENSE-APACHE, [L064] LICENSE-MIT
+rust/bytemuck-1.25.2: [L065] LICENSE-APACHE, [L066] LICENSE-MIT, [L067] LICENSE-ZLIB
+rust/byteorder-lite-0.1.0: [L068] LICENSE-MIT, [L069] UNLICENSE
+rust/bytes-1.12.2: [L070] LICENSE
+rust/cc-1.15.0: [L048] LICENSE-APACHE, [L071] LICENSE-MIT
+rust/cc-1.16.0: [L048] LICENSE-APACHE, [L071] LICENSE-MIT
+rust/cfg-if-1.0.5: [L048] LICENSE-APACHE, [L071] LICENSE-MIT
+rust/cfg_aliases-0.2.2: [L072] LICENSE, [L073] NOTICES.md
+rust/chacha20-0.9.1: [L046] LICENSE-APACHE, [L074] LICENSE-MIT
+rust/chacha20poly1305-0.10.1: [L046] LICENSE-APACHE, [L075] LICENSE-MIT
+rust/cipher-0.4.4: [L046] LICENSE-APACHE, [L076] LICENSE-MIT
+rust/cmake-0.1.58: [L048] LICENSE-APACHE, [L071] LICENSE-MIT
+rust/color_quant-1.1.0: [L077] LICENSE
+rust/concurrent-queue-2.5.0: [L048] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/core-foundation-0.10.1: [L048] LICENSE-APACHE, [L078] LICENSE-MIT
+rust/core-foundation-sys-0.8.7: [L048] LICENSE-APACHE, [L078] LICENSE-MIT
+rust/cpufeatures-0.2.17: [L046] LICENSE-APACHE, [L079] LICENSE-MIT
+rust/crc32fast-1.5.6: [L080] LICENSE-APACHE, [L081] LICENSE-MIT
+rust/crossbeam-utils-0.8.23: [L048] LICENSE-APACHE, [L082] LICENSE-MIT
+rust/crypto-common-0.1.7: [L046] LICENSE-APACHE, [L083] LICENSE-MIT
+rust/curve25519-dalek-4.1.4: [L084] LICENSE
+rust/curve25519-dalek-derive-0.1.1: [L048] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/digest-0.10.7: [L046] LICENSE-APACHE, [L085] LICENSE-MIT
+rust/document-features-0.2.12: [L086] LICENSE-APACHE, [L087] LICENSE-MIT
+rust/dunce-1.0.5: [L088] LICENSE
+rust/encoding_rs-0.8.35: [L089] COPYRIGHT, [L090] LICENSE-APACHE, [L091] LICENSE-MIT, [L092] LICENSE-WHATWG
+rust/equivalent-1.0.3: [L048] LICENSE-APACHE, [L093] LICENSE-MIT
+rust/errno-0.3.15: [L048] LICENSE-APACHE, [L094] LICENSE-MIT
+rust/event-listener-5.4.2: [L048] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/event-listener-strategy-0.5.4: [L048] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/fast_image_resize-6.2.0: [L095] LICENSE-APACHE, [L096] LICENSE-MIT
+rust/fastrand-2.5.0: [L048] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/fdeflate-0.3.7: [L097] LICENSE-APACHE, [L098] LICENSE-MIT
+rust/fiat-crypto-0.2.9: [L099] COPYRIGHT, [L100] LICENSE-APACHE, [L101] LICENSE-BSD-1, [L102] LICENSE-MIT
+rust/find-msvc-tools-0.1.18: [L048] LICENSE-APACHE, [L071] LICENSE-MIT
+rust/fips204-0.4.6: [L046] LICENSE-APACHE, [L103] LICENSE-MIT
+rust/flate2-1.1.11: [L048] LICENSE-APACHE, [L104] LICENSE-MIT
+rust/flume-0.12.0: [L105] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/futures-core-0.3.34: [L106] LICENSE-APACHE, [L107] LICENSE-MIT
+rust/futures-io-0.3.34: [L106] LICENSE-APACHE, [L107] LICENSE-MIT
+rust/futures-lite-2.7.0: [L048] LICENSE-APACHE, [L045] LICENSE-MIT, [L052] LICENSE-THIRD-PARTY
+rust/futures-sink-0.3.34: [L106] LICENSE-APACHE, [L107] LICENSE-MIT
+rust/generic-array-0.14.7: [L108] LICENSE
+rust/getifaddrs-0.6.2: [L109] LICENSE-APACHE, [L110] LICENSE-MIT
+rust/getrandom-0.2.17: [L111] LICENSE-APACHE, [L112] LICENSE-MIT
+rust/getrandom-0.4.4: [L111] LICENSE-APACHE, [L113] LICENSE-MIT
+rust/gif-0.14.2: [L048] LICENSE-APACHE, [L114] LICENSE-MIT
+rust/hashbrown-0.17.2: [L048] LICENSE-APACHE, [L115] LICENSE-MIT
+rust/hex-0.4.3: [L080] LICENSE-APACHE, [L116] LICENSE-MIT
+rust/hmac-0.12.1: [L046] LICENSE-APACHE, [L085] LICENSE-MIT
+rust/image-0.25.10: [L097] LICENSE-APACHE, [L098] LICENSE-MIT
+rust/image-webp-0.2.5: [L097] LICENSE-APACHE, [L098] LICENSE-MIT
+rust/imagesize-0.15.0: [L117] LICENSE
+rust/indexmap-2.15.0: [L048] LICENSE-APACHE, [L118] LICENSE-MIT
+rust/inout-0.1.4: [L046] LICENSE-APACHE, [L119] LICENSE-MIT
+rust/ip_network-0.4.1: [L120] LICENSE
+rust/ip_network_table-0.2.0: [L121] LICENSE
+rust/ip_network_table-deps-treebitmap-0.5.0: [L122] LICENSE-MIT
+rust/ipnet-2.12.3: [L123] LICENSE-APACHE, [L124] LICENSE-MIT
+rust/itoa-1.0.19: [L051] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/jobserver-0.1.36: [L048] LICENSE-APACHE, [L071] LICENSE-MIT
+rust/jpeg-encoder-0.7.1: [L125] LICENSE-APACHE, [L126] LICENSE-IJG, [L127] LICENSE-MIT
+rust/js-sys-0.3.108: [L048] LICENSE-APACHE, [L071] LICENSE-MIT
+rust/keccak-0.1.6: [L046] LICENSE-APACHE, [L128] LICENSE-MIT
+rust/libc-0.2.191: [L051] LICENSE-APACHE, [L129] LICENSE-MIT
+rust/libc-0.2.192: [L051] LICENSE-APACHE, [L129] LICENSE-MIT
+rust/libloading-0.9.1: [L130] LICENSE
+rust/libwebp-sys2-0.1.11: [L131] LICENSE, [L132] c_src/COPYING, [L133] c_src/PATENTS
+rust/libwebp-sys2-0.2.0: [L131] LICENSE, [L132] c_src/COPYING, [L133] c_src/PATENTS
+rust/litrs-1.1.0: [L051] LICENSE-APACHE, [L134] LICENSE-MIT
+rust/lock_api-0.4.14: [L051] LICENSE-APACHE, [L135] LICENSE-MIT
+rust/log-0.4.35: [L048] LICENSE-APACHE, [L060] LICENSE-MIT
+rust/memchr-2.8.4: [L136] COPYING, [L068] LICENSE-MIT, [L069] UNLICENSE
+rust/memoffset-0.9.1: [L137] LICENSE
+rust/miniz_oxide-0.8.9: [L138] LICENSE, [L097] LICENSE-APACHE.md, [L139] LICENSE-MIT.md, [L140] LICENSE-ZLIB.md
+rust/miniz_oxide-0.9.1: [L138] LICENSE, [L097] LICENSE-APACHE.md, [L139] LICENSE-MIT.md, [L140] LICENSE-ZLIB.md
+rust/mio-1.2.6: [L141] LICENSE
+rust/moxcms-0.8.2: [L142] LICENSE-APACHE.md, [L143] LICENSE.md
+rust/netconfig-rs-0.1.7: [L144] LICENSE
+rust/netlink-packet-core-0.9.0: [L145] LICENSE-MIT
+rust/netlink-packet-core-1.0.0: [L146] LICENSE-MIT
+rust/netlink-packet-route-0.33.0: [L147] LICENSE-MIT
+rust/netlink-packet-route-1.0.0-rc3: [L148] LICENSE-MIT
+rust/netlink-sys-0.9.0: [L145] LICENSE-MIT
+rust/nix-0.30.1: [L149] LICENSE
+rust/nix-0.31.4: [L149] LICENSE
+rust/nix-0.32.0: [L149] LICENSE
+rust/num-traits-0.2.19: [L048] LICENSE-APACHE, [L060] LICENSE-MIT
+rust/once_cell-1.21.4: [L048] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/opaque-debug-0.3.1: [L046] LICENSE-APACHE, [L150] LICENSE-MIT
+rust/parking-2.2.1: [L048] LICENSE-APACHE, [L045] LICENSE-MIT, [L151] LICENSE-THIRD-PARTY
+rust/parking_lot-0.12.5: [L048] LICENSE-APACHE, [L135] LICENSE-MIT
+rust/parking_lot_core-0.9.12: [L048] LICENSE-APACHE, [L135] LICENSE-MIT
+rust/password-hash-0.5.0: [L046] LICENSE-APACHE, [L152] LICENSE-MIT
+rust/pin-project-lite-0.2.19: [L097] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/piper-0.2.5: [L048] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/pkg-config-0.3.34: [L048] LICENSE-APACHE, [L071] LICENSE-MIT
+rust/png-0.18.1: [L048] LICENSE-APACHE, [L153] LICENSE-MIT
+rust/poly1305-0.8.0: [L046] LICENSE-APACHE, [L154] LICENSE-MIT
+rust/portable-atomic-1.15.0: [L097] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/proc-macro2-1.0.107: [L051] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/proc-macro2-1.0.113: [L051] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/pxfm-0.2.2: [L142] LICENSE-APACHE.md, [L143] LICENSE.md
+rust/quick-error-2.0.1: [L080] LICENSE-APACHE, [L155] LICENSE-MIT
+rust/quote-1.0.47: [L051] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/r-efi-7.2.0: [L156] AUTHORS, [L156] LICENSE
+rust/rand_core-0.6.4: [L157] COPYRIGHT, [L158] LICENSE-APACHE, [L159] LICENSE-MIT
+rust/redox_syscall-0.5.18: [L160] LICENSE
+rust/ring-0.17.14: [L161] LICENSE, [L162] LICENSE-BoringSSL, [L163] LICENSE-other-bits, [L048] src/polyfill/once_cell/LICENSE-APACHE, [L164] src/polyfill/once_cell/LICENSE-MIT, [L100] third_party/fiat/LICENSE
+rust/route_manager-0.2.19: [L165] LICENSE
+rust/rustc_version-0.4.1: [L048] LICENSE-APACHE, [L135] LICENSE-MIT
+rust/rustls-0.23.49: [L048] LICENSE-APACHE, [L166] LICENSE-ISC, [L167] LICENSE-MIT
+rust/rustls-pki-types-1.16.0: [L168] LICENSE-APACHE, [L169] LICENSE-MIT
+rust/rustls-webpki-0.103.17: [L170] LICENSE
+rust/rustversion-1.0.23: [L051] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/scopeguard-1.2.0: [L048] LICENSE-APACHE, [L171] LICENSE-MIT
+rust/semver-1.0.28: [L051] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/serde-1.0.230: [L051] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/serde_core-1.0.230: [L051] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/serde_derive-1.0.230: [L051] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/serde_json-1.0.157: [L051] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/serde_json-1.0.158: [L051] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/serde_spanned-1.1.3: [L172] LICENSE-APACHE, [L173] LICENSE-MIT
+rust/sha2-0.10.9: [L046] LICENSE-APACHE, [L174] LICENSE-MIT
+rust/sha3-0.10.9: [L046] LICENSE-APACHE, [L175] LICENSE-MIT
+rust/shlex-2.0.1: [L176] LICENSE-APACHE, [L177] LICENSE-MIT
+rust/signal-hook-registry-1.4.9: [L048] LICENSE-APACHE, [L178] LICENSE-MIT
+rust/simd-adler32-0.3.10: [L179] LICENSE.md
+rust/smallvec-1.16.7: [L048] LICENSE-APACHE, [L180] LICENSE-MIT
+rust/socket2-0.6.7: [L048] LICENSE-APACHE, [L071] LICENSE-MIT
+rust/spin-0.9.9: [L181] LICENSE
+rust/subtle-2.6.1: [L182] LICENSE
+rust/syn-2.0.119: [L051] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/syn-3.0.10: [L051] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/syn-3.0.12: [L051] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/system-configuration-sys-0.6.0: [L048] LICENSE-APACHE, [L183] LICENSE-MIT
+rust/thiserror-2.0.21: [L051] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/thiserror-2.0.27: [L051] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/thiserror-impl-2.0.21: [L051] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/thiserror-impl-2.0.27: [L051] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/tokio-1.55.1: [L184] LICENSE
+rust/tokio-macros-2.7.2: [L185] LICENSE
+rust/tokio-rustls-0.26.6: [L186] LICENSE-APACHE, [L187] LICENSE-MIT
+rust/toml-1.2.3+spec-1.1.0: [L172] LICENSE-APACHE, [L173] LICENSE-MIT
+rust/toml_datetime-1.1.3+spec-1.1.0: [L172] LICENSE-APACHE, [L173] LICENSE-MIT
+rust/toml_parser-1.1.7+spec-1.1.0: [L172] LICENSE-APACHE, [L173] LICENSE-MIT
+rust/toml_writer-1.2.0+spec-1.1.0: [L172] LICENSE-APACHE, [L173] LICENSE-MIT
+rust/tracing-0.1.45: [L188] LICENSE
+rust/tracing-attributes-0.1.32: [L188] LICENSE
+rust/tracing-core-0.1.37: [L188] LICENSE, [L181] src/spin/LICENSE
+rust/tun-rs-2.8.21: [L189] LICENSE, [L190] vendor/wintun-0.14.1/LICENSE.txt
+rust/typenum-1.20.1: [L191] LICENSE, [L192] LICENSE-APACHE, [L193] LICENSE-MIT
+rust/unicode-ident-1.0.27: [L051] LICENSE-APACHE, [L045] LICENSE-MIT, [L194] LICENSE-UNICODE
+rust/universal-hash-0.5.1: [L046] LICENSE-APACHE, [L195] LICENSE-MIT
+rust/untrusted-0.9.0: [L196] LICENSE.txt
+rust/vcpkg-0.2.15: [L048] LICENSE-APACHE, [L197] LICENSE-MIT
+rust/version_check-0.9.5: [L048] LICENSE-APACHE, [L198] LICENSE-MIT
+rust/wasi-0.11.1+wasi-snapshot-preview1: [L048] LICENSE-APACHE, [L199] LICENSE-Apache-2.0_WITH_LLVM-exception, [L045] LICENSE-MIT
+rust/wasm-bindgen-0.2.131: [L048] LICENSE-APACHE, [L071] LICENSE-MIT
+rust/wasm-bindgen-macro-0.2.131: [L048] LICENSE-APACHE, [L071] LICENSE-MIT
+rust/wasm-bindgen-macro-support-0.2.131: [L048] LICENSE-APACHE, [L071] LICENSE-MIT
+rust/wasm-bindgen-shared-0.2.131: [L048] LICENSE-APACHE, [L071] LICENSE-MIT
+rust/webp-animation-0.10.0: [L048] LICENSE-APACHE, [L045] LICENSE-MIT
+rust/weezl-0.1.12: [L048] LICENSE-APACHE, [L200] LICENSE-MIT
+rust/widestring-1.2.1: [L201] LICENSE-APACHE, [L202] LICENSE-MIT
+rust/windows-0.101.0: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows-0.61.3: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows-collections-0.101.0: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows-collections-0.2.0: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows-core-0.101.0: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows-core-0.61.2: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows-future-0.101.0: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows-future-0.2.1: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows-implement-0.60.2: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows-interface-0.59.3: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows-link-0.1.3: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows-link-0.101.0: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows-link-0.2.1: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows-numerics-0.101.0: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows-numerics-0.2.0: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows-reference-0.101.0: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows-result-0.101.0: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows-result-0.3.4: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows-strings-0.101.0: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows-strings-0.4.2: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows-sys-0.101.0: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows-sys-0.52.0: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows-sys-0.61.2: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows-targets-0.52.6: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows-threading-0.1.0: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows-threading-0.101.0: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows-time-0.101.0: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows_aarch64_gnullvm-0.52.6: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows_aarch64_msvc-0.52.6: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows_i686_gnu-0.52.6: [L205] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows_i686_gnullvm-0.52.6: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows_i686_msvc-0.52.6: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows_x86_64_gnu-0.52.6: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows_x86_64_gnullvm-0.52.6: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/windows_x86_64_msvc-0.52.6: [L203] LICENSE-APACHE, [L204] LICENSE-MIT
+rust/winnow-1.0.5: [L206] LICENSE-MIT
+rust/winreg-0.56.0: [L207] LICENSE
+rust/winresource-0.1.34: [L208] LICENSE
+rust/x25519-dalek-2.0.1: [L209] LICENSE
+rust/zerocopy-0.8.66: [L210] LICENSE-APACHE, [L211] LICENSE-BSD, [L212] LICENSE-MIT
+rust/zerocopy-derive-0.8.66: [L210] LICENSE-APACHE, [L211] LICENSE-BSD, [L212] LICENSE-MIT
+rust/zeroize-1.9.2: [L090] LICENSE-APACHE, [L213] LICENSE-MIT
+rust/zeroize_derive-1.5.0: [L090] LICENSE-APACHE, [L214] LICENSE-MIT
+rust/zlib-rs-0.6.10: [L215] LICENSE
+rust/zmij-1.0.23: [L045] LICENSE-MIT
+rust/zune-core-0.5.5: [L165] LICENSE-APACHE, [L216] LICENSE-MIT, [L217] LICENSE-ZLIB
+rust/zune-jpeg-0.5.17: [L165] LICENSE-APACHE, [L216] LICENSE-MIT, [L217] LICENSE-ZLIB
 
 ### wintun
 
-wintun: [L186] LICENSE.txt
+wintun: [L190] LICENSE.txt
 
 ## 许可原文 / License Texts
 
@@ -789,6 +797,38 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### [L012]
 
+代表路径：licenses/python/comtypes-1.5.1/LICENSE.txt
+共用组件数：1
+
+This software is OSI Certified Open Source Software.
+OSI Certified is a certification mark of the Open Source Initiative.
+
+Copyright (c) 2006-2013, Thomas Heller.
+Copyright (c) 2014, Comtypes Developers.
+All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+---
+
+### [L013]
+
 代表路径：licenses/python/cryptography-50.0.1/LICENSE
 共用组件数：1
 
@@ -798,7 +838,7 @@ under the terms of *both* these licenses.
 
 ---
 
-### [L013]
+### [L014]
 
 代表路径：licenses/python/cryptography-50.0.1/LICENSE.APACHE
 共用组件数：1
@@ -1008,7 +1048,7 @@ under the terms of *both* these licenses.
 
 ---
 
-### [L014]
+### [L015]
 
 代表路径：licenses/python/cryptography-50.0.1/LICENSE.BSD
 共用组件数：1
@@ -1043,7 +1083,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-### [L015]
+### [L016]
 
 代表路径：licenses/python/edge-tts-7.4.2/LICENSE
 共用组件数：1
@@ -1246,7 +1286,7 @@ Library.
 
 ---
 
-### [L016]
+### [L017]
 
 代表路径：licenses/python/edge-tts-7.4.2/gpl-3.0.txt
 共用组件数：1
@@ -1928,7 +1968,7 @@ Public License instead of this License.  But first, please read
 
 ---
 
-### [L017]
+### [L018]
 
 代表路径：licenses/python/flask-3.1.3/LICENSE.txt
 共用组件数：2
@@ -1964,7 +2004,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-### [L018]
+### [L019]
 
 代表路径：licenses/python/idna-3.22/LICENSE.md
 共用组件数：1
@@ -2003,7 +2043,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-### [L019]
+### [L020]
 
 代表路径：licenses/python/itsdangerous-2.2.0/LICENSE.txt
 共用组件数：1
@@ -2039,7 +2079,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-### [L020]
+### [L021]
 
 代表路径：licenses/python/jinja2-3.1.6/LICENSE.txt
 共用组件数：2
@@ -2075,7 +2115,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-### [L021]
+### [L022]
 
 代表路径：licenses/python/keyring-25.7.0/LICENSE
 共用组件数：1
@@ -2101,7 +2141,7 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L022]
+### [L023]
 
 代表路径：licenses/python/markdown-it-py-4.4.0/LICENSE
 共用组件数：1
@@ -2130,7 +2170,7 @@ SOFTWARE.
 
 ---
 
-### [L023]
+### [L024]
 
 代表路径：licenses/python/markdown-it-py-4.4.0/LICENSE.markdown-it
 共用组件数：1
@@ -2160,7 +2200,7 @@ OTHER DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L024]
+### [L025]
 
 代表路径：licenses/python/mdurl-0.1.2/LICENSE
 共用组件数：1
@@ -2214,7 +2254,7 @@ IN THE SOFTWARE.
 
 ---
 
-### [L025]
+### [L026]
 
 代表路径：licenses/python/natsort-8.4.0/LICENSE
 共用组件数：1
@@ -2241,7 +2281,7 @@ SOFTWARE.
 
 ---
 
-### [L026]
+### [L027]
 
 代表路径：licenses/python/noiseprotocol-0.3.1/LICENSE
 共用组件数：1
@@ -2270,7 +2310,73 @@ SOFTWARE.
 
 ---
 
-### [L027]
+### [L028]
+
+代表路径：licenses/python/psutil-7.2.2/LICENSE
+共用组件数：1
+
+BSD 3-Clause License
+
+Copyright (c) 2009, Jay Loden, Dave Daeschler, Giampaolo Rodola
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+ * Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+ * Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+ * Neither the name of the psutil authors nor the names of its contributors
+   may be used to endorse or promote products derived from this software without
+   specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+---
+
+### [L029]
+
+代表路径：licenses/python/pycaw-20260927/LICENSE
+共用组件数：1
+
+The MIT License (MIT)
+
+Copyright (c) 2016 AndreMiras
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+
+### [L030]
 
 代表路径：licenses/python/pycparser-3.12/LICENSE
 共用组件数：1
@@ -2305,7 +2411,7 @@ OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-### [L028]
+### [L031]
 
 代表路径：licenses/python/pycryptodome-4.8.0/LICENSE.rst
 共用组件数：1
@@ -2391,7 +2497,7 @@ See ``src/mlkem-native/LICENSE`` for the full text of the licenses.
 
 ---
 
-### [L029]
+### [L032]
 
 代表路径：licenses/python/pycryptodome-4.8.0/src/mldsa-native/LICENSE
 共用组件数：1
@@ -2704,7 +2810,7 @@ Apache-2.0 license for mldsa-native content
 
 ---
 
-### [L030]
+### [L033]
 
 代表路径：licenses/python/pycryptodome-4.8.0/src/mlkem-native/LICENSE
 共用组件数：1
@@ -3024,7 +3130,7 @@ Apache-2.0 license
 
 ---
 
-### [L031]
+### [L034]
 
 代表路径：licenses/python/pyinstaller-6.22.3/COPYING.txt
 共用组件数：1
@@ -3680,7 +3786,7 @@ SOFTWARE.
 
 ---
 
-### [L032]
+### [L035]
 
 代表路径：licenses/python/pythonnet-3.2.1/AUTHORS.md
 共用组件数：1
@@ -3780,7 +3886,7 @@ SOFTWARE.
 
 ---
 
-### [L033]
+### [L036]
 
 代表路径：licenses/python/pythonnet-3.2.1/LICENSE
 共用组件数：1
@@ -3809,7 +3915,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L034]
+### [L037]
 
 代表路径：licenses/python/pywebview-6.2.1/LICENSE
 共用组件数：1
@@ -3846,7 +3952,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-### [L035]
+### [L038]
 
 代表路径：licenses/python/requests-2.34.2/LICENSE
 共用组件数：1
@@ -4029,7 +4135,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-### [L036]
+### [L039]
 
 代表路径：licenses/python/requests-2.34.2/NOTICE
 共用组件数：1
@@ -4039,7 +4145,7 @@ Copyright 2019 Kenneth Reitz
 
 ---
 
-### [L037]
+### [L040]
 
 代表路径：licenses/python/typing-extensions-4.16.0/LICENSE
 共用组件数：1
@@ -4326,7 +4432,7 @@ PERFORMANCE OF THIS SOFTWARE.
 
 ---
 
-### [L038]
+### [L041]
 
 代表路径：licenses/python/urllib3-2.8.1/LICENSE.txt
 共用组件数：1
@@ -4355,7 +4461,37 @@ SOFTWARE.
 
 ---
 
-### [L039]
+### [L042]
+
+代表路径：licenses/python/winrt-runtime-4.2.1/LICENSE
+共用组件数：5
+
+    MIT License
+
+    Copyright (c) Microsoft Corporation. All rights reserved.
+    Copyright (c) 2021-2026 David Lechner <david@pybricks.com>
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE
+
+---
+
+### [L043]
 
 代表路径：licenses/rust/adler2-2.0.1/LICENSE-0BSD
 共用组件数：1
@@ -4375,7 +4511,7 @@ OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ---
 
-### [L040]
+### [L044]
 
 代表路径：licenses/rust/adler2-2.0.1/LICENSE-APACHE
 共用组件数：1
@@ -4584,7 +4720,7 @@ limitations under the License.
 
 ---
 
-### [L041]
+### [L045]
 
 代表路径：licenses/rust/adler2-2.0.1/LICENSE-MIT
 共用组件数：40
@@ -4615,7 +4751,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L042]
+### [L046]
 
 代表路径：licenses/rust/aead-0.5.2/LICENSE-APACHE
 共用组件数：21
@@ -4824,7 +4960,7 @@ limitations under the License.
 
 ---
 
-### [L043]
+### [L047]
 
 代表路径：licenses/rust/aead-0.5.2/LICENSE-MIT
 共用组件数：1
@@ -4858,7 +4994,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L044]
+### [L048]
 
 代表路径：licenses/rust/ahash-0.8.17/LICENSE-APACHE
 共用组件数：59
@@ -5067,7 +5203,7 @@ limitations under the License.
 
 ---
 
-### [L045]
+### [L049]
 
 代表路径：licenses/rust/ahash-0.8.17/LICENSE-MIT
 共用组件数：1
@@ -5100,7 +5236,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L046]
+### [L050]
 
 代表路径：licenses/rust/argon2-0.5.3/LICENSE-MIT
 共用组件数：1
@@ -5133,7 +5269,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L047]
+### [L051]
 
 代表路径：licenses/rust/async-trait-0.1.95/LICENSE-APACHE
 共用组件数：24
@@ -5317,7 +5453,7 @@ END OF TERMS AND CONDITIONS
 
 ---
 
-### [L048]
+### [L052]
 
 代表路径：licenses/rust/atomic-waker-1.1.2/LICENSE-THIRD-PARTY
 共用组件数：2
@@ -5370,7 +5506,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L049]
+### [L053]
 
 代表路径：licenses/rust/autocfg-1.5.2/LICENSE-MIT
 共用组件数：1
@@ -5403,7 +5539,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L050]
+### [L054]
 
 代表路径：licenses/rust/aws-lc-rs-1.20.0/LICENSE
 共用组件数：1
@@ -5613,7 +5749,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ---
 
-### [L051]
+### [L055]
 
 代表路径：licenses/rust/aws-lc-sys-0.48.0/LICENSE
 共用组件数：1
@@ -5937,7 +6073,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ---
 
-### [L052]
+### [L056]
 
 代表路径：licenses/rust/aws-lc-sys-0.48.0/aws-lc/third_party/fiat/LICENSE
 共用组件数：1
@@ -5967,7 +6103,7 @@ SOFTWARE.
 
 ---
 
-### [L053]
+### [L057]
 
 代表路径：licenses/rust/base64-0.22.1/LICENSE-MIT
 共用组件数：1
@@ -5996,7 +6132,7 @@ THE SOFTWARE.
 
 ---
 
-### [L054]
+### [L058]
 
 代表路径：licenses/rust/base64-0.23.1/LICENSE-MIT
 共用组件数：1
@@ -6025,7 +6161,7 @@ THE SOFTWARE.
 
 ---
 
-### [L055]
+### [L059]
 
 代表路径：licenses/rust/base64ct-1.8.3/LICENSE-MIT
 共用组件数：1
@@ -6059,7 +6195,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L056]
+### [L060]
 
 代表路径：licenses/rust/bitflags-2.13.2/LICENSE-MIT
 共用组件数：4
@@ -6092,7 +6228,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L057]
+### [L061]
 
 代表路径：licenses/rust/blake2-0.10.6/LICENSE-MIT
 共用组件数：1
@@ -6126,7 +6262,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L058]
+### [L062]
 
 代表路径：licenses/rust/block-buffer-0.10.4/LICENSE-MIT
 共用组件数：1
@@ -6159,7 +6295,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L059]
+### [L063]
 
 代表路径：licenses/rust/boringtun-0.7.1/LICENSE.md
 共用组件数：1
@@ -6176,7 +6312,7 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 
 ---
 
-### [L060]
+### [L064]
 
 代表路径：licenses/rust/bumpalo-3.20.4/LICENSE-MIT
 共用组件数：1
@@ -6209,7 +6345,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L061]
+### [L065]
 
 代表路径：licenses/rust/bytemuck-1.25.2/LICENSE-APACHE
 共用组件数：1
@@ -6278,7 +6414,7 @@ limitations under the License.
 
 ---
 
-### [L062]
+### [L066]
 
 代表路径：licenses/rust/bytemuck-1.25.2/LICENSE-MIT
 共用组件数：1
@@ -6295,7 +6431,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ---
 
-### [L063]
+### [L067]
 
 代表路径：licenses/rust/bytemuck-1.25.2/LICENSE-ZLIB
 共用组件数：1
@@ -6314,7 +6450,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 
 ---
 
-### [L064]
+### [L068]
 
 代表路径：licenses/rust/byteorder-lite-0.1.0/LICENSE-MIT
 共用组件数：2
@@ -6343,7 +6479,7 @@ THE SOFTWARE.
 
 ---
 
-### [L065]
+### [L069]
 
 代表路径：licenses/rust/byteorder-lite-0.1.0/UNLICENSE
 共用组件数：2
@@ -6375,7 +6511,7 @@ For more information, please refer to <http://unlicense.org/>
 
 ---
 
-### [L066]
+### [L070]
 
 代表路径：licenses/rust/bytes-1.12.2/LICENSE
 共用组件数：1
@@ -6408,7 +6544,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L067]
+### [L071]
 
 代表路径：licenses/rust/cc-1.15.0/LICENSE-MIT
 共用组件数：13
@@ -6441,7 +6577,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L068]
+### [L072]
 
 代表路径：licenses/rust/cfg_aliases-0.2.2/LICENSE
 共用组件数：1
@@ -6458,7 +6594,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ---
 
-### [L069]
+### [L073]
 
 代表路径：licenses/rust/cfg_aliases-0.2.2/NOTICES.md
 共用组件数：1
@@ -6492,7 +6628,7 @@ The `cfg_aliases!` macro uses a lot of the code from [`tectonic_cfg_support::tar
 
 ---
 
-### [L070]
+### [L074]
 
 代表路径：licenses/rust/chacha20-0.9.1/LICENSE-MIT
 共用组件数：1
@@ -6525,7 +6661,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L071]
+### [L075]
 
 代表路径：licenses/rust/chacha20poly1305-0.10.1/LICENSE-MIT
 共用组件数：1
@@ -6558,7 +6694,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L072]
+### [L076]
 
 代表路径：licenses/rust/cipher-0.4.4/LICENSE-MIT
 共用组件数：1
@@ -6591,7 +6727,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L073]
+### [L077]
 
 代表路径：licenses/rust/color_quant-1.1.0/LICENSE
 共用组件数：1
@@ -6620,7 +6756,7 @@ SOFTWARE.
 
 ---
 
-### [L074]
+### [L078]
 
 代表路径：licenses/rust/core-foundation-0.10.1/LICENSE-MIT
 共用组件数：2
@@ -6653,7 +6789,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L075]
+### [L079]
 
 代表路径：licenses/rust/cpufeatures-0.2.17/LICENSE-MIT
 共用组件数：1
@@ -6686,7 +6822,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L076]
+### [L080]
 
 代表路径：licenses/rust/crc32fast-1.5.6/LICENSE-APACHE
 共用组件数：3
@@ -6895,7 +7031,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L077]
+### [L081]
 
 代表路径：licenses/rust/crc32fast-1.5.6/LICENSE-MIT
 共用组件数：1
@@ -6924,7 +7060,7 @@ SOFTWARE.
 
 ---
 
-### [L078]
+### [L082]
 
 代表路径：licenses/rust/crossbeam-utils-0.8.23/LICENSE-MIT
 共用组件数：1
@@ -6959,7 +7095,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L079]
+### [L083]
 
 代表路径：licenses/rust/crypto-common-0.1.7/LICENSE-MIT
 共用组件数：1
@@ -6992,7 +7128,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L080]
+### [L084]
 
 代表路径：licenses/rust/curve25519-dalek-4.1.4/LICENSE
 共用组件数：1
@@ -7065,7 +7201,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-### [L081]
+### [L085]
 
 代表路径：licenses/rust/digest-0.10.7/LICENSE-MIT
 共用组件数：2
@@ -7098,7 +7234,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L082]
+### [L086]
 
 代表路径：licenses/rust/document-features-0.2.12/LICENSE-APACHE
 共用组件数：1
@@ -7179,7 +7315,7 @@ limitations under the License.
 
 ---
 
-### [L083]
+### [L087]
 
 代表路径：licenses/rust/document-features-0.2.12/LICENSE-MIT
 共用组件数：1
@@ -7206,7 +7342,7 @@ SOFTWARE.
 
 ---
 
-### [L084]
+### [L088]
 
 代表路径：licenses/rust/dunce-1.0.5/LICENSE
 共用组件数：1
@@ -7335,7 +7471,7 @@ express Statement of Purpose.
 
 ---
 
-### [L085]
+### [L089]
 
 代表路径：licenses/rust/encoding_rs-0.8.35/COPYRIGHT
 共用组件数：1
@@ -7360,7 +7496,7 @@ designated (see the individual files for PD/CC0-dedicated sections).
 
 ---
 
-### [L086]
+### [L090]
 
 代表路径：licenses/rust/encoding_rs-0.8.35/LICENSE-APACHE
 共用组件数：3
@@ -7570,7 +7706,7 @@ designated (see the individual files for PD/CC0-dedicated sections).
 
 ---
 
-### [L087]
+### [L091]
 
 代表路径：licenses/rust/encoding_rs-0.8.35/LICENSE-MIT
 共用组件数：1
@@ -7603,7 +7739,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L088]
+### [L092]
 
 代表路径：licenses/rust/encoding_rs-0.8.35/LICENSE-WHATWG
 共用组件数：1
@@ -7637,7 +7773,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-### [L089]
+### [L093]
 
 代表路径：licenses/rust/equivalent-1.0.3/LICENSE-MIT
 共用组件数：1
@@ -7670,7 +7806,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L090]
+### [L094]
 
 代表路径：licenses/rust/errno-0.3.15/LICENSE-MIT
 共用组件数：1
@@ -7703,7 +7839,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L091]
+### [L095]
 
 代表路径：licenses/rust/fast_image_resize-6.2.0/LICENSE-APACHE
 共用组件数：1
@@ -7912,7 +8048,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L092]
+### [L096]
 
 代表路径：licenses/rust/fast_image_resize-6.2.0/LICENSE-MIT
 共用组件数：1
@@ -7941,7 +8077,7 @@ SOFTWARE.
 
 ---
 
-### [L093]
+### [L097]
 
 代表路径：licenses/rust/fdeflate-0.3.7/LICENSE-APACHE
 共用组件数：7
@@ -8126,7 +8262,7 @@ SOFTWARE.
 
 ---
 
-### [L094]
+### [L098]
 
 代表路径：licenses/rust/fdeflate-0.3.7/LICENSE-MIT
 共用组件数：3
@@ -8159,7 +8295,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L095]
+### [L099]
 
 代表路径：licenses/rust/fiat-crypto-0.2.9/COPYRIGHT
 共用组件数：1
@@ -8174,7 +8310,7 @@ the BSD 1-Clause License <LICENSE-BSD-1> or
 
 ---
 
-### [L096]
+### [L100]
 
 代表路径：licenses/rust/fiat-crypto-0.2.9/LICENSE-APACHE
 共用组件数：2
@@ -8197,7 +8333,7 @@ limitations under the License.
 
 ---
 
-### [L097]
+### [L101]
 
 代表路径：licenses/rust/fiat-crypto-0.2.9/LICENSE-BSD-1
 共用组件数：1
@@ -8228,7 +8364,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-### [L098]
+### [L102]
 
 代表路径：licenses/rust/fiat-crypto-0.2.9/LICENSE-MIT
 共用组件数：1
@@ -8257,7 +8393,7 @@ SOFTWARE.
 
 ---
 
-### [L099]
+### [L103]
 
 代表路径：licenses/rust/fips204-0.4.6/LICENSE-MIT
 共用组件数：1
@@ -8290,7 +8426,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L100]
+### [L104]
 
 代表路径：licenses/rust/flate2-1.1.11/LICENSE-MIT
 共用组件数：1
@@ -8323,7 +8459,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L101]
+### [L105]
 
 代表路径：licenses/rust/flume-0.12.0/LICENSE-APACHE
 共用组件数：1
@@ -8532,7 +8668,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L102]
+### [L106]
 
 代表路径：licenses/rust/futures-core-0.3.34/LICENSE-APACHE
 共用组件数：3
@@ -8742,7 +8878,7 @@ limitations under the License.
 
 ---
 
-### [L103]
+### [L107]
 
 代表路径：licenses/rust/futures-core-0.3.34/LICENSE-MIT
 共用组件数：3
@@ -8776,7 +8912,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L104]
+### [L108]
 
 代表路径：licenses/rust/generic-array-0.14.7/LICENSE
 共用组件数：1
@@ -8805,7 +8941,7 @@ SOFTWARE.
 
 ---
 
-### [L105]
+### [L109]
 
 代表路径：licenses/rust/getifaddrs-0.6.2/LICENSE-APACHE
 共用组件数：1
@@ -9014,7 +9150,7 @@ Apache License
 
 ---
 
-### [L106]
+### [L110]
 
 代表路径：licenses/rust/getifaddrs-0.6.2/LICENSE-MIT
 共用组件数：1
@@ -9027,7 +9163,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ---
 
-### [L107]
+### [L111]
 
 代表路径：licenses/rust/getrandom-0.2.17/LICENSE-APACHE
 共用组件数：2
@@ -9236,7 +9372,7 @@ limitations under the License.
 
 ---
 
-### [L108]
+### [L112]
 
 代表路径：licenses/rust/getrandom-0.2.17/LICENSE-MIT
 共用组件数：1
@@ -9270,7 +9406,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L109]
+### [L113]
 
 代表路径：licenses/rust/getrandom-0.4.4/LICENSE-MIT
 共用组件数：1
@@ -9304,7 +9440,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L110]
+### [L114]
 
 代表路径：licenses/rust/gif-0.14.2/LICENSE-MIT
 共用组件数：1
@@ -9333,7 +9469,7 @@ SOFTWARE.
 
 ---
 
-### [L111]
+### [L115]
 
 代表路径：licenses/rust/hashbrown-0.17.2/LICENSE-MIT
 共用组件数：1
@@ -9366,7 +9502,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L112]
+### [L116]
 
 代表路径：licenses/rust/hex-0.4.3/LICENSE-MIT
 共用组件数：1
@@ -9394,7 +9530,7 @@ SOFTWARE.
 
 ---
 
-### [L113]
+### [L117]
 
 代表路径：licenses/rust/imagesize-0.15.0/LICENSE
 共用组件数：1
@@ -9423,7 +9559,7 @@ SOFTWARE.
 
 ---
 
-### [L114]
+### [L118]
 
 代表路径：licenses/rust/indexmap-2.15.0/LICENSE-MIT
 共用组件数：1
@@ -9456,7 +9592,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L115]
+### [L119]
 
 代表路径：licenses/rust/inout-0.1.4/LICENSE-MIT
 共用组件数：1
@@ -9490,7 +9626,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L116]
+### [L120]
 
 代表路径：licenses/rust/ip_network-0.4.1/LICENSE
 共用组件数：1
@@ -9519,7 +9655,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-### [L117]
+### [L121]
 
 代表路径：licenses/rust/ip_network_table-0.2.0/LICENSE
 共用组件数：1
@@ -9548,7 +9684,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-### [L118]
+### [L122]
 
 代表路径：licenses/rust/ip_network_table-deps-treebitmap-0.5.0/LICENSE-MIT
 共用组件数：1
@@ -9581,7 +9717,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L119]
+### [L123]
 
 代表路径：licenses/rust/ipnet-2.12.3/LICENSE-APACHE
 共用组件数：1
@@ -9790,7 +9926,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L120]
+### [L124]
 
 代表路径：licenses/rust/ipnet-2.12.3/LICENSE-MIT
 共用组件数：1
@@ -9805,7 +9941,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ---
 
-### [L121]
+### [L125]
 
 代表路径：licenses/rust/jpeg-encoder-0.7.1/LICENSE-APACHE
 共用组件数：1
@@ -10014,7 +10150,7 @@ limitations under the License.
 
 ---
 
-### [L122]
+### [L126]
 
 代表路径：licenses/rust/jpeg-encoder-0.7.1/LICENSE-IJG
 共用组件数：1
@@ -10091,7 +10227,7 @@ assumed by the product vendor.
 
 ---
 
-### [L123]
+### [L127]
 
 代表路径：licenses/rust/jpeg-encoder-0.7.1/LICENSE-MIT
 共用组件数：1
@@ -10124,7 +10260,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L124]
+### [L128]
 
 代表路径：licenses/rust/keccak-0.1.6/LICENSE-MIT
 共用组件数：1
@@ -10157,7 +10293,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L125]
+### [L129]
 
 代表路径：licenses/rust/libc-0.2.191/LICENSE-MIT
 共用组件数：2
@@ -10190,7 +10326,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L126]
+### [L130]
 
 代表路径：licenses/rust/libloading-0.9.1/LICENSE
 共用组件数：1
@@ -10210,7 +10346,7 @@ THIS SOFTWARE.
 
 ---
 
-### [L127]
+### [L131]
 
 代表路径：licenses/rust/libwebp-sys2-0.1.11/LICENSE
 共用组件数：2
@@ -10229,7 +10365,7 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 
 ---
 
-### [L128]
+### [L132]
 
 代表路径：licenses/rust/libwebp-sys2-0.1.11/c_src/COPYING
 共用组件数：2
@@ -10266,7 +10402,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-### [L129]
+### [L133]
 
 代表路径：licenses/rust/libwebp-sys2-0.1.11/c_src/PATENTS
 共用组件数：2
@@ -10297,7 +10433,7 @@ litigation is filed.
 
 ---
 
-### [L130]
+### [L134]
 
 代表路径：licenses/rust/litrs-1.1.0/LICENSE-MIT
 共用组件数：1
@@ -10330,7 +10466,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L131]
+### [L135]
 
 代表路径：licenses/rust/lock_api-0.4.14/LICENSE-MIT
 共用组件数：4
@@ -10363,7 +10499,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L132]
+### [L136]
 
 代表路径：licenses/rust/memchr-2.8.4/COPYING
 共用组件数：1
@@ -10374,7 +10510,7 @@ You may use this code under the terms of either license.
 
 ---
 
-### [L133]
+### [L137]
 
 代表路径：licenses/rust/memoffset-0.9.1/LICENSE
 共用组件数：1
@@ -10401,7 +10537,7 @@ SOFTWARE.
 
 ---
 
-### [L134]
+### [L138]
 
 代表路径：licenses/rust/miniz_oxide-0.8.9/LICENSE
 共用组件数：2
@@ -10434,7 +10570,7 @@ SOFTWARE.
 
 ---
 
-### [L135]
+### [L139]
 
 代表路径：licenses/rust/miniz_oxide-0.8.9/LICENSE-MIT.md
 共用组件数：2
@@ -10466,7 +10602,7 @@ SOFTWARE.
 
 ---
 
-### [L136]
+### [L140]
 
 代表路径：licenses/rust/miniz_oxide-0.8.9/LICENSE-ZLIB.md
 共用组件数：2
@@ -10488,7 +10624,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 
 ---
 
-### [L137]
+### [L141]
 
 代表路径：licenses/rust/mio-1.2.6/LICENSE
 共用组件数：1
@@ -10515,7 +10651,7 @@ THE SOFTWARE.
 
 ---
 
-### [L138]
+### [L142]
 
 代表路径：licenses/rust/moxcms-0.8.2/LICENSE-APACHE.md
 共用组件数：2
@@ -10724,7 +10860,7 @@ THE SOFTWARE.
 
 ---
 
-### [L139]
+### [L143]
 
 代表路径：licenses/rust/moxcms-0.8.2/LICENSE.md
 共用组件数：2
@@ -10758,7 +10894,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-### [L140]
+### [L144]
 
 代表路径：licenses/rust/netconfig-rs-0.1.7/LICENSE
 共用组件数：1
@@ -10787,7 +10923,7 @@ SOFTWARE.
 
 ---
 
-### [L141]
+### [L145]
 
 代表路径：licenses/rust/netlink-packet-core-0.9.0/LICENSE-MIT
 共用组件数：2
@@ -10820,7 +10956,7 @@ SOFTWARE.
 
 ---
 
-### [L142]
+### [L146]
 
 代表路径：licenses/rust/netlink-packet-core-1.0.0/LICENSE-MIT
 共用组件数：1
@@ -10853,7 +10989,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L143]
+### [L147]
 
 代表路径：licenses/rust/netlink-packet-route-0.33.0/LICENSE-MIT
 共用组件数：1
@@ -10878,7 +11014,7 @@ SOFTWARE.
 
 ---
 
-### [L144]
+### [L148]
 
 代表路径：licenses/rust/netlink-packet-route-1.0.0-rc3/LICENSE-MIT
 共用组件数：1
@@ -10911,7 +11047,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L145]
+### [L149]
 
 代表路径：licenses/rust/nix-0.30.1/LICENSE
 共用组件数：3
@@ -10940,7 +11076,7 @@ THE SOFTWARE.
 
 ---
 
-### [L146]
+### [L150]
 
 代表路径：licenses/rust/opaque-debug-0.3.1/LICENSE-MIT
 共用组件数：1
@@ -10973,7 +11109,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L147]
+### [L151]
 
 代表路径：licenses/rust/parking-2.2.1/LICENSE-THIRD-PARTY
 共用组件数：1
@@ -10990,7 +11126,7 @@ copied, modified, or distributed except according to those terms.
 
 ---
 
-### [L148]
+### [L152]
 
 代表路径：licenses/rust/password-hash-0.5.0/LICENSE-MIT
 共用组件数：1
@@ -11023,7 +11159,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L149]
+### [L153]
 
 代表路径：licenses/rust/png-0.18.1/LICENSE-MIT
 共用组件数：1
@@ -11056,7 +11192,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L150]
+### [L154]
 
 代表路径：licenses/rust/poly1305-0.8.0/LICENSE-MIT
 共用组件数：1
@@ -11089,7 +11225,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L151]
+### [L155]
 
 代表路径：licenses/rust/quick-error-2.0.1/LICENSE-MIT
 共用组件数：1
@@ -11116,7 +11252,7 @@ SOFTWARE.
 
 ---
 
-### [L152]
+### [L156]
 
 代表路径：licenses/rust/r-efi-7.2.0/AUTHORS
 共用组件数：1
@@ -11202,7 +11338,7 @@ AUTHORS: (ordered alphabetically)
 
 ---
 
-### [L153]
+### [L157]
 
 代表路径：licenses/rust/rand_core-0.6.4/COPYRIGHT
 共用组件数：1
@@ -11222,7 +11358,7 @@ published under these same licenses.
 
 ---
 
-### [L154]
+### [L158]
 
 代表路径：licenses/rust/rand_core-0.6.4/LICENSE-APACHE
 共用组件数：1
@@ -11417,7 +11553,7 @@ APPENDIX: How to apply the Apache License to your work.
 
 ---
 
-### [L155]
+### [L159]
 
 代表路径：licenses/rust/rand_core-0.6.4/LICENSE-MIT
 共用组件数：1
@@ -11451,7 +11587,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L156]
+### [L160]
 
 代表路径：licenses/rust/redox_syscall-0.5.18/LICENSE
 共用组件数：1
@@ -11481,7 +11617,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L157]
+### [L161]
 
 代表路径：licenses/rust/ring-0.17.14/LICENSE
 共用组件数：1
@@ -11498,7 +11634,7 @@ for the license to code that was sourced from the once_cell project.
 
 ---
 
-### [L158]
+### [L162]
 
 代表路径：licenses/rust/ring-0.17.14/LICENSE-BoringSSL
 共用组件数：1
@@ -11778,7 +11914,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-### [L159]
+### [L163]
 
 代表路径：licenses/rust/ring-0.17.14/LICENSE-other-bits
 共用组件数：1
@@ -11799,7 +11935,7 @@ CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ---
 
-### [L160]
+### [L164]
 
 代表路径：licenses/rust/ring-0.17.14/src/polyfill/once_cell/LICENSE-MIT
 共用组件数：1
@@ -11830,7 +11966,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L161]
+### [L165]
 
 代表路径：licenses/rust/route_manager-0.2.19/LICENSE
 共用组件数：3
@@ -12039,7 +12175,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L162]
+### [L166]
 
 代表路径：licenses/rust/rustls-0.23.49/LICENSE-ISC
 共用组件数：1
@@ -12062,7 +12198,7 @@ THIS SOFTWARE.
 
 ---
 
-### [L163]
+### [L167]
 
 代表路径：licenses/rust/rustls-0.23.49/LICENSE-MIT
 共用组件数：1
@@ -12095,7 +12231,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L164]
+### [L168]
 
 代表路径：licenses/rust/rustls-pki-types-1.16.0/LICENSE-APACHE
 共用组件数：1
@@ -12304,7 +12440,7 @@ limitations under the License.
 
 ---
 
-### [L165]
+### [L169]
 
 代表路径：licenses/rust/rustls-pki-types-1.16.0/LICENSE-MIT
 共用组件数：1
@@ -12337,7 +12473,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L166]
+### [L170]
 
 代表路径：licenses/rust/rustls-webpki-0.103.17/LICENSE
 共用组件数：1
@@ -12364,7 +12500,7 @@ third-party/chromium/LICENSE.
 
 ---
 
-### [L167]
+### [L171]
 
 代表路径：licenses/rust/scopeguard-1.2.0/LICENSE-MIT
 共用组件数：1
@@ -12397,7 +12533,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L168]
+### [L172]
 
 代表路径：licenses/rust/serde_spanned-1.1.3/LICENSE-APACHE
 共用组件数：5
@@ -12606,7 +12742,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L169]
+### [L173]
 
 代表路径：licenses/rust/serde_spanned-1.1.3/LICENSE-MIT
 共用组件数：5
@@ -12633,7 +12769,7 @@ SOFTWARE.
 
 ---
 
-### [L170]
+### [L174]
 
 代表路径：licenses/rust/sha2-0.10.9/LICENSE-MIT
 共用组件数：1
@@ -12668,7 +12804,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L171]
+### [L175]
 
 代表路径：licenses/rust/sha3-0.10.9/LICENSE-MIT
 共用组件数：1
@@ -12704,7 +12840,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L172]
+### [L176]
 
 代表路径：licenses/rust/shlex-2.0.1/LICENSE-APACHE
 共用组件数：1
@@ -12725,7 +12861,7 @@ limitations under the License.
 
 ---
 
-### [L173]
+### [L177]
 
 代表路径：licenses/rust/shlex-2.0.1/LICENSE-MIT
 共用组件数：1
@@ -12754,7 +12890,7 @@ THE SOFTWARE.
 
 ---
 
-### [L174]
+### [L178]
 
 代表路径：licenses/rust/signal-hook-registry-1.4.9/LICENSE-MIT
 共用组件数：1
@@ -12787,7 +12923,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L175]
+### [L179]
 
 代表路径：licenses/rust/simd-adler32-0.3.10/LICENSE.md
 共用组件数：1
@@ -12816,7 +12952,7 @@ SOFTWARE.
 
 ---
 
-### [L176]
+### [L180]
 
 代表路径：licenses/rust/smallvec-1.16.7/LICENSE-MIT
 共用组件数：1
@@ -12849,7 +12985,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L177]
+### [L181]
 
 代表路径：licenses/rust/spin-0.9.9/LICENSE
 共用组件数：2
@@ -12878,7 +13014,7 @@ SOFTWARE.
 
 ---
 
-### [L178]
+### [L182]
 
 代表路径：licenses/rust/subtle-2.6.1/LICENSE
 共用组件数：1
@@ -12915,7 +13051,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-### [L179]
+### [L183]
 
 代表路径：licenses/rust/system-configuration-sys-0.6.0/LICENSE-MIT
 共用组件数：1
@@ -12948,7 +13084,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L180]
+### [L184]
 
 代表路径：licenses/rust/tokio-1.55.1/LICENSE
 共用组件数：1
@@ -12977,7 +13113,7 @@ SOFTWARE.
 
 ---
 
-### [L181]
+### [L185]
 
 代表路径：licenses/rust/tokio-macros-2.7.2/LICENSE
 共用组件数：1
@@ -13007,7 +13143,7 @@ SOFTWARE.
 
 ---
 
-### [L182]
+### [L186]
 
 代表路径：licenses/rust/tokio-rustls-0.26.6/LICENSE-APACHE
 共用组件数：1
@@ -13216,7 +13352,7 @@ limitations under the License.
 
 ---
 
-### [L183]
+### [L187]
 
 代表路径：licenses/rust/tokio-rustls-0.26.6/LICENSE-MIT
 共用组件数：1
@@ -13249,7 +13385,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L184]
+### [L188]
 
 代表路径：licenses/rust/tracing-0.1.45/LICENSE
 共用组件数：3
@@ -13282,7 +13418,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L185]
+### [L189]
 
 代表路径：licenses/rust/tun-rs-2.8.21/LICENSE
 共用组件数：1
@@ -13492,7 +13628,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L186]
+### [L190]
 
 代表路径：licenses/rust/tun-rs-2.8.21/vendor/wintun-0.14.1/LICENSE.txt
 共用组件数：2
@@ -13584,7 +13720,7 @@ Prebuilt Binaries License
 
 ---
 
-### [L187]
+### [L191]
 
 代表路径：licenses/rust/typenum-1.20.1/LICENSE
 共用组件数：1
@@ -13593,7 +13729,7 @@ MIT OR Apache-2.0
 
 ---
 
-### [L188]
+### [L192]
 
 代表路径：licenses/rust/typenum-1.20.1/LICENSE-APACHE
 共用组件数：1
@@ -13802,7 +13938,7 @@ limitations under the License.
 
 ---
 
-### [L189]
+### [L193]
 
 代表路径：licenses/rust/typenum-1.20.1/LICENSE-MIT
 共用组件数：1
@@ -13831,7 +13967,7 @@ SOFTWARE.
 
 ---
 
-### [L190]
+### [L194]
 
 代表路径：licenses/rust/unicode-ident-1.0.27/LICENSE-UNICODE
 共用组件数：1
@@ -13878,7 +14014,7 @@ authorization of the copyright holder.
 
 ---
 
-### [L191]
+### [L195]
 
 代表路径：licenses/rust/universal-hash-0.5.1/LICENSE-MIT
 共用组件数：1
@@ -13911,7 +14047,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L192]
+### [L196]
 
 代表路径：licenses/rust/untrusted-0.9.0/LICENSE.txt
 共用组件数：1
@@ -13932,7 +14068,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L193]
+### [L197]
 
 代表路径：licenses/rust/vcpkg-0.2.15/LICENSE-MIT
 共用组件数：1
@@ -13965,7 +14101,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L194]
+### [L198]
 
 代表路径：licenses/rust/version_check-0.9.5/LICENSE-MIT
 共用组件数：1
@@ -13992,7 +14128,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L195]
+### [L199]
 
 代表路径：licenses/rust/wasi-0.11.1+wasi-snapshot-preview1/LICENSE-Apache-2.0_WITH_LLVM-exception
 共用组件数：1
@@ -14219,7 +14355,7 @@ Software.
 
 ---
 
-### [L196]
+### [L200]
 
 代表路径：licenses/rust/weezl-0.1.12/LICENSE-MIT
 共用组件数：1
@@ -14248,7 +14384,7 @@ SOFTWARE.
 
 ---
 
-### [L197]
+### [L201]
 
 代表路径：licenses/rust/widestring-1.2.1/LICENSE-APACHE
 共用组件数：1
@@ -14432,7 +14568,7 @@ SOFTWARE.
 
 ---
 
-### [L198]
+### [L202]
 
 代表路径：licenses/rust/widestring-1.2.1/LICENSE-MIT
 共用组件数：1
@@ -14459,7 +14595,7 @@ SOFTWARE.
 
 ---
 
-### [L199]
+### [L203]
 
 代表路径：licenses/rust/windows-0.101.0/LICENSE-APACHE
 共用组件数：34
@@ -14668,7 +14804,7 @@ SOFTWARE.
 
 ---
 
-### [L200]
+### [L204]
 
 代表路径：licenses/rust/windows-0.101.0/LICENSE-MIT
 共用组件数：35
@@ -14697,7 +14833,7 @@ SOFTWARE.
 
 ---
 
-### [L201]
+### [L205]
 
 代表路径：licenses/rust/windows_i686_gnu-0.52.6/LICENSE-APACHE
 共用组件数：1
@@ -14906,7 +15042,7 @@ SOFTWARE.
 
 ---
 
-### [L202]
+### [L206]
 
 代表路径：licenses/rust/winnow-1.0.5/LICENSE-MIT
 共用组件数：1
@@ -14932,7 +15068,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L203]
+### [L207]
 
 代表路径：licenses/rust/winreg-0.56.0/LICENSE
 共用组件数：1
@@ -14959,7 +15095,7 @@ THE SOFTWARE.
 
 ---
 
-### [L204]
+### [L208]
 
 代表路径：licenses/rust/winresource-0.1.34/LICENSE
 共用组件数：1
@@ -14992,7 +15128,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L205]
+### [L209]
 
 代表路径：licenses/rust/x25519-dalek-2.0.1/LICENSE
 共用组件数：1
@@ -15029,7 +15165,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-### [L206]
+### [L210]
 
 代表路径：licenses/rust/zerocopy-0.8.66/LICENSE-APACHE
 共用组件数：2
@@ -15238,7 +15374,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-### [L207]
+### [L211]
 
 代表路径：licenses/rust/zerocopy-0.8.66/LICENSE-BSD
 共用组件数：2
@@ -15270,7 +15406,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-### [L208]
+### [L212]
 
 代表路径：licenses/rust/zerocopy-0.8.66/LICENSE-MIT
 共用组件数：2
@@ -15303,7 +15439,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L209]
+### [L213]
 
 代表路径：licenses/rust/zeroize-1.9.2/LICENSE-MIT
 共用组件数：1
@@ -15336,7 +15472,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L210]
+### [L214]
 
 代表路径：licenses/rust/zeroize_derive-1.5.0/LICENSE-MIT
 共用组件数：1
@@ -15369,7 +15505,7 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-### [L211]
+### [L215]
 
 代表路径：licenses/rust/zlib-rs-0.6.10/LICENSE
 共用组件数：1
@@ -15396,7 +15532,7 @@ freely, subject to the following restrictions:
 
 ---
 
-### [L212]
+### [L216]
 
 代表路径：licenses/rust/zune-core-0.5.5/LICENSE-MIT
 共用组件数：2
@@ -15425,7 +15561,7 @@ SOFTWARE.
 
 ---
 
-### [L213]
+### [L217]
 
 代表路径：licenses/rust/zune-core-0.5.5/LICENSE-ZLIB
 共用组件数：2

@@ -13,6 +13,12 @@ export interface PluginChromeNavItem {
   visible?: boolean
 }
 
+export interface PluginChromeNavHeaderAction {
+  id: string
+  icon?: string
+  title: string
+}
+
 export interface PluginChromeNavSection {
   id?: string
   section?: string
@@ -20,6 +26,7 @@ export interface PluginChromeNavSection {
   visible?: boolean
   collapsible?: boolean
   collapsed?: boolean
+  headerAction?: PluginChromeNavHeaderAction | null
   items: PluginChromeNavItem[]
 }
 
@@ -145,6 +152,7 @@ export interface PluginChromeNavState {
   badgeVariant?: PluginChromeBadgeVariant
   meta?: string
   items?: PluginChromeNavItem[]
+  headerAction?: PluginChromeNavHeaderAction | null
 }
 
 export interface PluginChromeState {
@@ -160,6 +168,8 @@ export interface PluginChromeState {
   nav?: Record<string, PluginChromeNavState>
   search?: PluginChromeSearch
   statusItems?: PluginChromeStatusItem[]
+  /** 内容 iframe 内是否打开了模态弹窗；壳据此在外层侧栏与顶栏铺设联动暗化遮罩。 */
+  modalOpen?: boolean
   /**
    * 内容页当前所在的同步作用域（目录相对路径；空串 = 全部根）。
    *

@@ -159,6 +159,12 @@ check('不就地修改传入状态（App.vue 用赋值替换整条记录）', ()
   assert.deepEqual(state, snapshot, '传入的状态被就地改写了');
 });
 
+check('modalOpen 仅接受布尔值', () => {
+  assert.equal(protocol.mergeChromeState(baseState(), { modalOpen: true }).modalOpen, true);
+  assert.equal(protocol.mergeChromeState({ ...baseState(), modalOpen: true }, { modalOpen: false }).modalOpen, false);
+  assert.equal(protocol.mergeChromeState({ ...baseState(), modalOpen: true }, { modalOpen: 'yes' }).modalOpen, true);
+});
+
 check('未提到的字段不影响既有状态', () => {
   assert.deepEqual(protocol.mergeChromeState(baseState(), { unknown: true, kind: 'whatever' }), baseState());
 });

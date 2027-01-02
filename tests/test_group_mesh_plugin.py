@@ -45,7 +45,12 @@ EXPECTED_V2_APIS = {
     'reject_join_request',
     'resend_join_request',
     'request_device_add',
-    'set_space_admins',
+    'list_space_roles',
+    'upsert_space_role',
+    'delete_space_role',
+    'set_member_roles',
+    'add_member_role',
+    'remove_member',
     'remove_device',
     'rotate_space_subnet',
     'update_space_meta',
@@ -61,6 +66,7 @@ EXPECTED_V2_APIS = {
     'publish_service',
     'withdraw_service',
     'wait_changed',
+    'get_self_activity',
     'get_settings',
     'save_settings',
     'add_share',
@@ -143,6 +149,37 @@ class GroupMeshV2PluginTests(unittest.TestCase):
         self.assertIn((plugin.get_data_root() / 'identity').resolve(), protected)
         self.assertIn((plugin.get_data_root() / 'account').resolve(), protected)
 
+    def test_activity_custom_labels_follow_source_app(self) -> None:
+        plugin = self._boot_plugin('activity_labels')
+        api = plugin.register_api()
+        dsh = 'app:d:\\demo\\dsh.exe'
+        self.assertTrue(api['save_settings']({'activity_source': dsh, 'activity_custom_text': '正在填写提示词'})['success'])
+        self.assertEqual(api['get_settings']()['activity_custom_text'], '正在填写提示词')
+        # 切到别的来源：旧文案不会带过去
+        self.assertTrue(api['save_settings']({'activity_source': 'music:qqmusic.exe', 'activity_custom_text': '正在填写提示词'})['success'])
+        self.assertEqual(api['get_settings']()['activity_custom_text'], '')
+        # 换回原来源：它自己的文案自动恢复
+        self.assertTrue(api['save_settings']({'activity_source': dsh, 'activity_custom_text': ''})['success'])
+        self.assertEqual(api['get_settings']()['activity_custom_text'], '正在填写提示词')
+        # 在同一来源下改成新文案
+        self.assertTrue(api['save_settings']({'activity_source': dsh, 'activity_custom_text': '正在写代码'})['success'])
+        self.assertEqual(api['get_settings']()['activity_custom_text'], '正在写代码')
+        # 清空：恢复默认文案
+        self.assertTrue(api['save_settings']({'activity_source': dsh, 'activity_custom_text': ''})['success'])
+        self.assertEqual(api['get_settings']()['activity_custom_text'], '')
+        # 弹窗里清空旧来源模板后直接切换并保存：删除与新来源模板在同一次保存里落盘
+        self.assertTrue(api['save_settings']({'activity_source': dsh, 'activity_custom_text': '正在写代码'})['success'])
+        self.assertTrue(api['save_settings']({'activity_source': 'music:qqmusic.exe', 'activity_custom_text': '正在优雅地听{name}'})['success'])
+        res = api['save_settings']({
+            'activity_source': 'music:qqmusic.exe',
+            'activity_custom_text': '正在优雅地听{name}',
+            '__option_drafts': {'activity_source': {dsh: {'activity_custom_text': ''}}},
+        })
+        self.assertTrue(res['success'])
+        formats = plugin.setting('activity_formats') or {}
+        self.assertNotIn(dsh, formats)
+        self.assertEqual(formats.get('music:qqmusic.exe'), '正在优雅地听{name}')
+
     def test_device_pairing_confirmation_and_personal_space_auto_enrollment(self) -> None:
         primary = self._boot_plugin('primary')
         sub = self._boot_plugin('subordinate')
@@ -201,6 +238,48 @@ class GroupMeshV2PluginTests(unittest.TestCase):
         self.assertEqual(sub_status['account']['role'], 'subordinate')
         self.assertEqual(sub_status['space']['id'], personal_sid)
         self.assertEqual(sub_status['space']['device_count'], 2)
+
+        # 同账号设备自动加入主设备之后新建的空间
+        created = p_api['create_space']({
+            'name': '同账号自动加入空间',
+            'subnet': '10.166.8.0/24',
+        })
+        self.assertTrue(created['success'], created)
+        created_sid = created['space_id']
+        deadline = time.monotonic() + 8.0
+        joined_status = None
+        while time.monotonic() < deadline:
+            status_now = s_api['get_status']({'space_id': created_sid})
+            if status_now.get('success') and status_now.get('space'):
+                joined_status = status_now
+                break
+            time.sleep(0.05)
+        self.assertIsNotNone(joined_status, '从属设备未自动同步主设备新建的空间')
+        assert joined_status is not None
+        self.assertEqual(joined_status['space']['id'], created_sid)
+        self.assertEqual(joined_status['space']['device_count'], 2)
+        self.assertIn(
+            'Alice-Laptop',
+            [
+                dev.get('device_name')
+                for member in joined_status['roster']['members']
+                for dev in member.get('devices') or []
+            ],
+        )
+
+        # 旧配对数据没有保存主设备端点时，从已同步空间反查并周期拉取新空间
+        legacy_meta = sub.coord.store.load_account_meta()
+        legacy_meta.pop('primary_endpoints', None)
+        sub.coord.store.save_account_meta(legacy_meta)
+        fallback_created = primary.coord.store.create_space(
+            name='旧配对回退拉取空间',
+            subnet='10.166.9.0/24',
+        )
+        fallback_sid = fallback_created['space_id']
+        sub.coord.sync_once()
+        fallback_status = s_api['get_status']({'space_id': fallback_sid})
+        self.assertTrue(fallback_status.get('success'), fallback_status)
+        self.assertEqual((fallback_status.get('space') or {}).get('id'), fallback_sid)
 
         # 从属设备不允许导出恢复包
         denied_exp = s_api['export_recovery_code']({'confirm': True})

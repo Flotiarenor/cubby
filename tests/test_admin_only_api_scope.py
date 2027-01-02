@@ -97,6 +97,30 @@ class SystemBrowseDirAdminOnlyTests(unittest.TestCase):
         """结构守卫：从清单里删掉这一项就等于限权消失，行为用例不会替它报警。"""
         self.assertIn('system_browse_dir', _ADMIN_ONLY_API)
 
+    def test_window_control_endpoints_are_admin_only(self):
+        actions = (
+            'system_toggle_fullscreen',
+            'system_set_window_fullscreen',
+            'system_minimize_window',
+            'system_toggle_maximize_window',
+            'system_close_window',
+            'system_start_window_drag',
+            'system_start_window_resize',
+        )
+        self.store.add('bob', 'bob-token', role=ROLE_MEMBER, name='Bob')
+        for method in actions:
+            with self.subTest(method=method):
+                self.assertIn(method, _ADMIN_ONLY_API)
+                resp = self.client.post(
+                    f'/api/{method}',
+                    json={'args': []},
+                    headers={TOKEN_HEADER: 'bob-token'},
+                )
+                self.assertEqual(resp.status_code, 403)
+        # 只读窗口探测供浏览器端判断桌面能力与同步状态，不参与宿主控制。
+        for method in ('system_get_window_state', 'system_get_window_fullscreen'):
+            self.assertNotIn(method, _ADMIN_ONLY_API)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -193,6 +193,7 @@ Object.assign(MediaPlayerApp.prototype, {
     },
 
     _toggleLyrics() {
+        if (typeof this._closeSpeedMenus === 'function') this._closeSpeedMenus();
         const item = this.core.currentItem;
         if (!item) return;
         if (this.settings.lyrics_enabled === false) {
@@ -262,6 +263,7 @@ Object.assign(MediaPlayerApp.prototype, {
     },
 
     _enterFullscreen() {
+        if (typeof this._closeSpeedMenus === 'function') this._closeSpeedMenus();
         this.isFullscreen = true;
         const stage = document.getElementById('mp-stage');
         stage.classList.add('fs-on');
@@ -270,12 +272,22 @@ Object.assign(MediaPlayerApp.prototype, {
         try {
             parent.document.documentElement.setAttribute('data-video-fullscreen', 'true');
         } catch (e) { }
+        if (this._winStateHandler) {
+            try { parent.removeEventListener('cubby:window-state', this._winStateHandler); } catch (e) { }
+        }
+        this._winStateHandler = (ev) => {
+            if (ev && ev.detail && ev.detail.fullscreen === false && this.isFullscreen) {
+                this._exitFullscreen();
+            }
+        };
+        try { parent.addEventListener('cubby:window-state', this._winStateHandler); } catch (e) { }
         try {
             if (stage.requestFullscreen) stage.requestFullscreen().catch(() => { });
         } catch (e) { }
         try {
             const api = parent.pywebview && parent.pywebview.api;
-            if (api && api.system_toggle_fullscreen) api.system_toggle_fullscreen();
+            if (api && api.system_set_window_fullscreen) api.system_set_window_fullscreen(true);
+            else if (api && api.system_toggle_fullscreen) api.system_toggle_fullscreen();
         } catch (e) { }
 
         this._bindFsMove();
@@ -283,7 +295,13 @@ Object.assign(MediaPlayerApp.prototype, {
     },
 
     _exitFullscreen() {
+        const wasFs = this.isFullscreen;
         this.isFullscreen = false;
+        if (typeof this._closeSpeedMenus === 'function') this._closeSpeedMenus();
+        if (this._winStateHandler) {
+            try { parent.removeEventListener('cubby:window-state', this._winStateHandler); } catch (e) { }
+            this._winStateHandler = null;
+        }
         const stage = document.getElementById('mp-stage');
         stage.classList.remove('fs-on', 'controls-hidden');
         this._showControls();
@@ -297,17 +315,22 @@ Object.assign(MediaPlayerApp.prototype, {
                 document.exitFullscreen().catch(() => { });
             }
         } catch (e) { }
-        try {
-            const api = parent.pywebview && parent.pywebview.api;
-            if (api && api.system_toggle_fullscreen) api.system_toggle_fullscreen();
-        } catch (e) { }
+        if (wasFs) {
+            try {
+                const api = parent.pywebview && parent.pywebview.api;
+                if (api && api.system_set_window_fullscreen) api.system_set_window_fullscreen(false);
+                else if (api && api.system_toggle_fullscreen) api.system_toggle_fullscreen();
+            } catch (e) { }
+        }
     },
 
     _bindFsMove() {
         if (this.fsMoveHandler) document.removeEventListener('mousemove', this.fsMoveHandler);
         this.fsMoveHandler = () => {
             this._showControls();
-            if (this.settings.auto_hide_enabled !== false) this._scheduleAutoHide();
+            if (this.settings.auto_hide_enabled !== false && !this._speedMenuOpen) {
+                this._scheduleAutoHide();
+            }
         };
         document.addEventListener('mousemove', this.fsMoveHandler);
     },
@@ -327,6 +350,8 @@ Object.assign(MediaPlayerApp.prototype, {
         if (this.hideTimer) clearTimeout(this.hideTimer);
         const delay = Math.max(1, (this.settings.auto_hide_delay ?? 3) || 1) * 1000;
         this.hideTimer = setTimeout(() => {
+            this.hideTimer = null;
+            if (this._speedMenuOpen) return;
             const el = this.core.mediaElement;
             if (this.isFullscreen && el && !el.paused) this._hideControls();
         }, delay);
@@ -396,6 +421,7 @@ Object.assign(MediaPlayerApp.prototype, {
                     this.toggleFullscreen();
                     break;
                 case 'Escape':
+                    if (typeof this._closeSpeedMenus === 'function') this._closeSpeedMenus();
                     if (this.isFullscreen) {
                         this._exitFullscreen();
                         return;

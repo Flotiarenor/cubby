@@ -13,6 +13,7 @@ pub const MAX_LINE_BYTES: usize = 2 * 1024 * 1024;
 pub enum ErrorCode {
     BadRequest,
     InvalidConfig,
+    UnsupportedSchema,
     Unauthorized,
     IpcUnauthorized,
     NotRunning,
@@ -95,6 +96,62 @@ pub struct VirtualSpaceStatus {
     pub enabled: bool,
     pub address_present: bool,
     pub forwarding_active: bool,
+    #[serde(default)]
+    pub lan_broadcast_reflect: bool,
+    #[serde(default)]
+    pub broadcast_reflected: u64,
+    #[serde(default)]
+    pub broadcast_dropped: BroadcastDropCounters,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BroadcastDropCounters {
+    #[serde(default)]
+    pub malformed: u64,
+    #[serde(default)]
+    pub too_large: u64,
+    #[serde(default)]
+    pub rate: u64,
+    #[serde(default)]
+    pub unknown_dest: u64,
+    #[serde(default)]
+    pub cross_space: u64,
+    #[serde(default)]
+    pub no_peer: u64,
+    #[serde(default)]
+    pub total: u64,
+}
+
+impl BroadcastDropCounters {
+    pub fn record_malformed(&mut self) {
+        self.malformed += 1;
+        self.total += 1;
+    }
+
+    pub fn record_too_large(&mut self) {
+        self.too_large += 1;
+        self.total += 1;
+    }
+
+    pub fn record_rate(&mut self) {
+        self.rate += 1;
+        self.total += 1;
+    }
+
+    pub fn record_unknown_dest(&mut self) {
+        self.unknown_dest += 1;
+        self.total += 1;
+    }
+
+    pub fn record_cross_space(&mut self) {
+        self.cross_space += 1;
+        self.total += 1;
+    }
+
+    pub fn record_no_peer(&mut self) {
+        self.no_peer += 1;
+        self.total += 1;
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,6 +222,14 @@ pub async fn dispatch(controller: &dyn TunnelController, request: Request) -> Re
 
 async fn apply_config(controller: &dyn TunnelController, params: Value) -> Result<Value, IpcError> {
     let config_value = params.get("config").cloned().unwrap_or(params);
+    if let Some(schema) = config_value.get("schema").and_then(Value::as_str) {
+        if schema != crate::config::SCHEMA_TUNNEL_V4 {
+            return Err(IpcError::new(
+                ErrorCode::UnsupportedSchema,
+                format!("unsupported tunnel schema: {schema:?}"),
+            ));
+        }
+    }
     let is_v3 =
         config_value.get("schema").is_some() || config_value.get("virtual_spaces").is_some();
     let err_code = if is_v3 {
@@ -174,9 +239,14 @@ async fn apply_config(controller: &dyn TunnelController, params: Value) -> Resul
     };
     let config: TunnelConfig = serde_json::from_value(config_value)
         .map_err(|e| IpcError::new(err_code, format!("invalid config: {e}")))?;
-    config
-        .validate()
-        .map_err(|e| IpcError::new(err_code, format!("invalid config: {e}")))?;
+    config.validate().map_err(|e| {
+        let message = format!("invalid config: {e}");
+        if message.contains("unsupported tunnel schema") {
+            IpcError::new(ErrorCode::UnsupportedSchema, message)
+        } else {
+            IpcError::new(err_code, message)
+        }
+    })?;
     controller.apply_config(config).await
 }
 
@@ -227,6 +297,7 @@ mod tests {
     async fn error_codes_use_fixed_wire_strings() {
         let cases = [
             (ErrorCode::BadRequest, "\"bad_request\""),
+            (ErrorCode::UnsupportedSchema, "\"unsupported_schema\""),
             (ErrorCode::Unauthorized, "\"unauthorized\""),
             (ErrorCode::NotRunning, "\"not_running\""),
             (ErrorCode::TunError, "\"tun_error\""),
@@ -327,6 +398,27 @@ mod tests {
         .await;
         assert!(!invalid.ok);
         assert_eq!(invalid.error.expect("error").code, ErrorCode::BadRequest);
+
+        let legacy_schema = dispatch(
+            &controller,
+            Request::new(
+                serde_json::json!(40),
+                "apply_config",
+                serde_json::json!({
+                    "config": {
+                        "schema": "cubby.netd.tunnel/3",
+                        "private_key": BASE64_STANDARD.encode([1u8; 32]),
+                        "virtual_spaces": []
+                    }
+                }),
+            ),
+        )
+        .await;
+        assert!(!legacy_schema.ok);
+        assert_eq!(
+            legacy_schema.error.expect("error").code,
+            ErrorCode::UnsupportedSchema
+        );
 
         let status = dispatch(
             &controller,

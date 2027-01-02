@@ -85,8 +85,19 @@
             <button id="btn-queue" class="mp-icon-btn" title="播放队列"><svg class="obx-icon"><use href="#list-music"></use></svg></button>
             <button id="btn-eq" class="mp-icon-btn" title="均衡器"><svg class="obx-icon"><use href="#sliders-horizontal"></use></svg></button>
             <div class="mp-volume">
-              <button id="btn-volume-icon" class="mp-icon-btn" title="静音"><svg class="obx-icon"><use href="#volume-2"></use></svg></button>
-              <input type="range" id="volume-bar" class="mp-range mp-volume-bar" min="0" max="1" step="0.02" value="1">
+              <button id="btn-volume-icon" class="mp-icon-btn" title="静音" aria-label="静音"><svg class="obx-icon"><use href="#volume-2"></use></svg></button>
+              <input type="range" id="volume-bar" class="mp-range mp-volume-bar" min="0" max="1" step="0.02" value="1" aria-label="音量">
+            </div>
+            <div class="mp-speed-wrap" id="speed-wrap">
+              <button id="btn-speed" class="mp-icon-btn mp-speed-btn" type="button" title="播放倍速" aria-label="播放倍速" aria-haspopup="menu" aria-expanded="false">1x</button>
+              <div id="speed-menu" class="mp-speed-menu" role="menu" aria-label="倍速选择" hidden>
+                <button type="button" class="mp-speed-opt" data-mp-speed="0.5" role="menuitemradio" aria-checked="false">0.5x</button>
+                <button type="button" class="mp-speed-opt" data-mp-speed="0.75" role="menuitemradio" aria-checked="false">0.75x</button>
+                <button type="button" class="mp-speed-opt is-active" data-mp-speed="1" role="menuitemradio" aria-checked="true">1x</button>
+                <button type="button" class="mp-speed-opt" data-mp-speed="1.25" role="menuitemradio" aria-checked="false">1.25x</button>
+                <button type="button" class="mp-speed-opt" data-mp-speed="1.5" role="menuitemradio" aria-checked="false">1.5x</button>
+                <button type="button" class="mp-speed-opt" data-mp-speed="2" role="menuitemradio" aria-checked="false">2x</button>
+              </div>
             </div>
             <button id="btn-video-mode" class="mp-icon-btn hidden" title="画面 / 仅声音"><svg class="obx-icon"><use href="#clapperboard"></use></svg></button>
             <button id="btn-wide" class="mp-icon-btn" title="宽屏模式"><svg class="obx-icon"><use href="#monitor"></use></svg></button>
@@ -190,10 +201,21 @@
           <div class="mp-lyrics-dock-right">
             <span class="mp-lyrics-badge hidden" id="lyrics-quality-badge"></span>
             <div class="mp-volume">
-              <button id="btn-lyrics-volume-icon" class="mp-icon-btn" title="静音">
+              <button id="btn-lyrics-volume-icon" class="mp-icon-btn" title="静音" aria-label="静音">
                 <svg class="obx-icon"><use href="#volume-2"></use></svg>
               </button>
-              <input type="range" id="lyrics-volume-bar" class="mp-range mp-volume-bar" min="0" max="1" step="0.02" value="1">
+              <input type="range" id="lyrics-volume-bar" class="mp-range mp-volume-bar" min="0" max="1" step="0.02" value="1" aria-label="音量">
+            </div>
+            <div class="mp-speed-wrap" id="lyrics-speed-wrap">
+              <button id="btn-lyrics-speed" class="mp-icon-btn mp-speed-btn" type="button" title="播放倍速" aria-label="播放倍速" aria-haspopup="menu" aria-expanded="false">1x</button>
+              <div id="lyrics-speed-menu" class="mp-speed-menu" role="menu" aria-label="倍速选择" hidden>
+                <button type="button" class="mp-speed-opt" data-mp-speed="0.5" role="menuitemradio" aria-checked="false">0.5x</button>
+                <button type="button" class="mp-speed-opt" data-mp-speed="0.75" role="menuitemradio" aria-checked="false">0.75x</button>
+                <button type="button" class="mp-speed-opt is-active" data-mp-speed="1" role="menuitemradio" aria-checked="true">1x</button>
+                <button type="button" class="mp-speed-opt" data-mp-speed="1.25" role="menuitemradio" aria-checked="false">1.25x</button>
+                <button type="button" class="mp-speed-opt" data-mp-speed="1.5" role="menuitemradio" aria-checked="false">1.5x</button>
+                <button type="button" class="mp-speed-opt" data-mp-speed="2" role="menuitemradio" aria-checked="false">2x</button>
+              </div>
             </div>
             <button id="btn-lyrics-exit" class="mp-icon-btn" title="退出全屏">⛶</button>
           </div>

@@ -41,6 +41,7 @@ from shell.backend.file_server import create_app
 from shell.backend.json_cache import write_json
 from shell.backend.media_catalog import list_subdirectories
 from shell.backend.native_kernel import shutdown_kernel
+from shell.backend.network_locations import NetworkLocationStore
 from shell.backend.paths import (
     USER_DATA_DIR_ENV,
     get_config_dir,
@@ -53,7 +54,20 @@ from shell.backend.plugin_manager import PluginManager
 from shell.backend.shell_info import ShellInfo, stored_log_level
 from shell.backend.shell_prefs import ShellPrefs
 from shell.backend.window_state import (
+    bind_windows_state_events,
+    install_windows_frameless_chrome,
+)
+from shell.backend.window_state import (
+    close_window as close_desktop_window,
+)
+from shell.backend.window_state import (
     get_state as window_fullscreen_state,
+)
+from shell.backend.window_state import (
+    get_window_state as get_desktop_window_state,
+)
+from shell.backend.window_state import (
+    minimize_window as minimize_desktop_window,
 )
 from shell.backend.window_state import (
     register_window as register_desktop_window,
@@ -62,7 +76,16 @@ from shell.backend.window_state import (
     set_fullscreen as set_window_fullscreen,
 )
 from shell.backend.window_state import (
+    start_window_drag as start_desktop_window_drag,
+)
+from shell.backend.window_state import (
+    start_window_resize as start_desktop_window_resize,
+)
+from shell.backend.window_state import (
     toggle_fullscreen as toggle_window_fullscreen,
+)
+from shell.backend.window_state import (
+    toggle_maximize_window as toggle_maximize_desktop_window,
 )
 
 if TYPE_CHECKING:
@@ -875,6 +898,9 @@ def _run_app(config, manager, web_only: bool | None = None, fallback_reason: str
     # 壳偏好：与 file_server 里那个实例指向同一份 `<config>/shell.json`，
     # 共用 SettingsStore 的同一把锁（见 shell/backend/shell_prefs.py）。
     shell_prefs = ShellPrefs(str(get_config_dir()))
+    # 网络位置来源登记（本地目录 → 团体 / 用户 / 共享目录 / 下级目录），
+    # 与 file_server 同一份 `<config>/network_locations.json`。
+    network_locations = NetworkLocationStore(str(get_config_dir()))
 
     # PyWebView 的 js_api 载体：属性名即暴露给前端的方法名。
     # 这里刻意用 setattr 动态挂载（而不是逐个 `api.xxx = ...`）：方法集合包含
@@ -893,6 +919,12 @@ def _run_app(config, manager, web_only: bool | None = None, fallback_reason: str
         # （切换是相对量，窗口已经是全屏时会把用户切出去）
         'system_set_window_fullscreen': set_window_fullscreen,
         'system_get_window_fullscreen': window_fullscreen_state,
+        'system_minimize_window': minimize_desktop_window,
+        'system_toggle_maximize_window': toggle_maximize_desktop_window,
+        'system_close_window': close_desktop_window,
+        'system_get_window_state': get_desktop_window_state,
+        'system_start_window_drag': start_desktop_window_drag,
+        'system_start_window_resize': start_desktop_window_resize,
         # 插件设置弹窗的目录选择器（shell/base.js 的 type:"directory"）用它列盘符/子目录；
         # 桌面模式下 js_api 只拿到这张表，所以必须在这里也注册一次（web 模式在 file_server）
         'system_browse_dir': lambda path='': list_subdirectories(path),
@@ -911,6 +943,9 @@ def _run_app(config, manager, web_only: bool | None = None, fallback_reason: str
         # 壳偏好（启动与窗口 / 外观 / 背景 / 玻璃）：与 file_server 同一份实现
         'system_get_shell_prefs': shell_prefs.read,
         'system_set_shell_prefs': shell_prefs.apply_patch,
+        # 网络位置来源元数据：与 file_server 同一份实现
+        'system_get_network_locations': network_locations.read,
+        'system_set_network_locations': network_locations.set_locations,
     }
     shell_methods.update(manager.freshness_api_methods())
     # 应用内检查更新：与 HTTP 通道同一张方法表（唯一来源 update_check.api_methods()）
@@ -932,6 +967,15 @@ def _run_app(config, manager, web_only: bool | None = None, fallback_reason: str
     _run_desktop_window(config, manager, api, host, port)
 
 
+def _desktop_window_url(host: str, port: int) -> str:
+    """桌面 pywebview 窗口入口。
+
+    `cubby-desktop=1` 是原生桌面窗口的本地标记：浏览器里的 `bridge` 也会安装
+    `window.pywebview` HTTP 替身，单靠这个对象无法区分真实桌面窗口与普通浏览器。
+    """
+    return f'http://{host}:{port}/?cubby-desktop=1'
+
+
 def _run_desktop_window(config, manager, api, host, port):
     """起本地 Flask + 桌面窗口，阻塞到用户关窗。
 
@@ -947,7 +991,30 @@ def _run_desktop_window(config, manager, api, host, port):
         return
 
     log.info(f"[Cubby] 窗口后端: {_window_backend_label(platform.system())}")
-    window = webview.create_window('格子铺', f'http://{host}:{port}', js_api=api, width=1400, height=900, text_select=True)
+    is_win = platform.system() == 'Windows'
+    window = webview.create_window(
+        '格子铺',
+        _desktop_window_url(host, port),
+        js_api=api,
+        width=1400,
+        height=900,
+        min_size=(960, 620),
+        text_select=True,
+        # Windows 由下面的 Win32 WndProc 自绘无标题栏；Linux/macOS 保留原生标题栏，
+        # 否则它们既没有系统标题栏，也没有 Win32 的拖动/缩放后端。
+        frameless=False,
+        easy_drag=False,
+    )
+    if is_win and window is not None and hasattr(window, 'events'):
+        try:
+            before_show = getattr(window.events, 'before_show', None)
+            if before_show is not None:
+                before_show += lambda: install_windows_frameless_chrome(window)
+            else:
+                window.events.shown += lambda: install_windows_frameless_chrome(window)
+            bind_windows_state_events(window)
+        except Exception as exc:
+            log.debug(f'[Cubby] 注册无标题栏窗口钩子失败: {exc}')
     # 窗口已建：此后 system_*_window_fullscreen 才有对象可操作（--web-only 不会走到这里，
     # 那条通道因此继续给出"没有桌面窗口"的明确拒绝）
     register_desktop_window()

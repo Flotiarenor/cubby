@@ -101,9 +101,9 @@ Object.assign(ImageViewer.prototype, {
         const promoted = this.albumConfig.promoted || [];
         const visibleEmpty = this.albumConfig.visible_empty_dirs || [];
         const items = [];
-        // 子相册默认折叠：depth===1 的容器目录给出「展开/收纳」切换；
-        // 更深层的目录由祖先决定是否可见，不在这里单独展开
-        if (album.depth === 1 && album.has_children) {
+        // 子相册默认折叠：顶层容器目录与额外根 / 网络位置根的命名空间节点
+        // 给出「展开/收纳」切换；更深层的目录由祖先决定是否可见，不在这里单独展开
+        if (this._canToggleChildren(album)) {
             const isCollapsed = this._isCollapsed(album);
             items.push({
                 label: isCollapsed ? '展开子相册' : '收纳子相册',

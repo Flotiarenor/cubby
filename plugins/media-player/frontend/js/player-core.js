@@ -17,8 +17,16 @@ class MediaPlayerCore {
         this.resumeMode = 'restart';
 
         this._volume = 1;            // 线性位置（0~1，存储/传输语义）
+        this._preMuteVolume = 1;     // 静音前记忆的线性音量位置
         this._volumeMapper = new VolumeMapper(2.5);   // 指数映射：低音量区更精细
         this._muted = false;
+        this._playbackRate = 1;
+        try {
+            const savedRate = parseFloat(localStorage.getItem('cubbyMediaSpeed') || '1');
+            if ([0.5, 0.75, 1, 1.25, 1.5, 2].includes(savedRate)) {
+                this._playbackRate = savedRate;
+            }
+        } catch (e) { }
         this._progressSaver = null;
         this._pendingResume = 0;
         this._lastBackendSave = 0;
@@ -217,8 +225,10 @@ class MediaPlayerCore {
         const el = this.mediaElement;
         el.src = src;
         this._applyVolume();
+        this._applyPlaybackRate();
         el.muted = this._muted;
         el.load();
+        this._applyPlaybackRate();
 
         if (autoplay) {
             el.play().catch((e) => console.log('自动播放被阻止:', e));
@@ -357,8 +367,30 @@ class MediaPlayerCore {
         return this.playMode;
     }
 
-    // ===== 音量 =====
+    // ===== 音量与倍速 =====
     get volume() { return this._volume; }
+
+    get playbackRate() { return this._playbackRate; }
+
+    _applyPlaybackRate() {
+        const rate = this._playbackRate || 1;
+        this.audio.defaultPlaybackRate = rate;
+        this.audio.playbackRate = rate;
+        this.video.defaultPlaybackRate = rate;
+        this.video.playbackRate = rate;
+    }
+
+    set playbackRate(rate) {
+        const next = Number(rate);
+        if (!isFinite(next) || next <= 0) return;
+        const clamped = Math.max(0.5, Math.min(2, next));
+        this._playbackRate = clamped;
+        this._applyPlaybackRate();
+        try { localStorage.setItem('cubbyMediaSpeed', String(clamped)); } catch (e) { }
+        if (this.app && typeof this.app.updateSpeedUI === 'function') {
+            this.app.updateSpeedUI();
+        }
+    }
 
     // 统一应用点：仅此处把线性位置映射为实际音量系数（指数映射）
     _applyVolume() {
@@ -368,15 +400,34 @@ class MediaPlayerCore {
     }
 
     set volume(v) {
-        this._volume = Math.max(0, Math.min(1, v));
+        const next = Math.max(0, Math.min(1, Number(v) || 0));
+        if (next > 0) {
+            this._preMuteVolume = next;
+            this._muted = false;
+        } else {
+            if (this._volume > 0) this._preMuteVolume = this._volume;
+            this._muted = true;
+        }
+        this._volume = next;
         this._applyVolume();
+        this.audio.muted = this._muted;
+        this.video.muted = this._muted;
         try { localStorage.setItem('cubbyMediaVolume', String(this._volume)); } catch (e) { }
         this.app.updateVolumeUI();
         this._debouncedSavePlayback();
     }
 
     toggleMute() {
-        this._muted = !this._muted;
+        if (this._muted || this._volume === 0) {
+            this._muted = false;
+            if (this._volume <= 0) {
+                this._volume = this._preMuteVolume > 0 ? this._preMuteVolume : 1;
+                this._applyVolume();
+            }
+        } else {
+            if (this._volume > 0) this._preMuteVolume = this._volume;
+            this._muted = true;
+        }
         this.audio.muted = this._muted;
         this.video.muted = this._muted;
         this.app.updateVolumeUI();
@@ -399,6 +450,7 @@ class MediaPlayerCore {
         this._pendingResume = 0;
         el.src = MPUtils.mediaUrl(this.currentItem.path);
         this._applyVolume();
+        this._applyPlaybackRate();
         el.muted = this._muted;
         el.load();
         const resume = () => {
@@ -501,6 +553,7 @@ class MediaPlayerCore {
         if (pb.volume !== undefined && pb.volume !== null) {
             // pb.volume 是线性位置（保存时即线性语义），直接赋值，映射在 _applyVolume
             this._volume = Math.max(0, Math.min(1, Number(pb.volume) || 1));
+            if (this._volume > 0) this._preMuteVolume = this._volume;
             this._applyVolume();
         }
 
@@ -514,6 +567,7 @@ class MediaPlayerCore {
         this.videoMode = item.kind !== 'video' || savedVideoMode !== 'audio';
         const el = this.mediaElement;
         el.src = item.stream_url || item.url || MPUtils.mediaUrl(item.path);
+        this._applyPlaybackRate();
         el.load();
         this._startProgressSaver();
         this.app.onTrackChange(item);
@@ -640,6 +694,7 @@ class MediaPlayerCore {
     _bindMediaEvents(el) {
         el.addEventListener('loadedmetadata', () => {
             if (el === this.mediaElement && this.currentItem) {
+                this._applyPlaybackRate();
                 this._failedIds.delete(this.currentItem.id);
                 this._retryCounts.delete(this.currentItem.id);
                 // 视频「读取即取封面」：播放加载成功时立刻在后台抽帧，

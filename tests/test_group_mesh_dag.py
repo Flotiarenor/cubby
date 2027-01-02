@@ -17,10 +17,12 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from shell.groupmesh.agent_bridge import AgentBridge, MeshError, find_agent_binary
 from shell.groupmesh.change_notifier import ChangeNotifier
+from shell.groupmesh.coordinator import _ordered_endpoints
 from shell.groupmesh.space_dag import (
     TIER1_INVITE_MAX_BYTES,
     TIER2_INVITE_MAX_BYTES,
     SpaceStore,
+    _all_devices_map,
     atomic_write_json,
     read_json_or,
 )
@@ -138,6 +140,29 @@ class ChangeNotifierTests(unittest.TestCase):
 
 
 @unittest.skipUnless(_HAS_AGENT, '需要已构建的 cubby-mesh-agent 原生二进制')
+class PairEndpointOrderingTests(unittest.TestCase):
+    def test_pair_endpoints_prefer_lan_over_vpn_tun_public_and_ipv6(self) -> None:
+        endpoints = [
+            ['26.234.197.234', 19443],
+            ['2409:8a60:2ab1:94b0:612e:e9dd:1846:68f9', 19443],
+            ['100.112.234.1', 19443],
+            ['172.28.80.1', 19443],
+            ['192.168.31.4', 19443],
+            ['192.168.31.4', 19443],
+        ]
+        ordered = _ordered_endpoints(endpoints)
+        self.assertEqual(
+            [item[0] for item in ordered],
+            [
+                '192.168.31.4',
+                '172.28.80.1',
+                '26.234.197.234',
+                '100.112.234.1',
+                '2409:8a60:2ab1:94b0:612e:e9dd:1846:68f9',
+            ],
+        )
+
+
 class SpaceDagAndWalTests(unittest.TestCase):
     """多空间成对原子提交、管理员权限边界、DAG 分叉 LCA 投影、策略防回退、解散与 WAL 对账。"""
 
@@ -158,6 +183,25 @@ class SpaceDagAndWalTests(unittest.TestCase):
         ident = bridge.call_json('crypto.get_public_identity')
         return bridge, SpaceStore(droot, bridge), ident
 
+    def _make_subordinate_cert(self, owner_bridge: AgentBridge, name: str) -> dict:
+        sub_dir = self._root / f'subordinate_{name}'
+        sub_bridge = AgentBridge(sub_dir)
+        self._bridges.append(sub_bridge)
+        self.addCleanup(sub_bridge.close)
+        dev_info = sub_bridge.call_json('crypto.create_device', {'device_name': name})
+        return owner_bridge.call_json(
+            'crypto.sign_device_cert',
+            {
+                'schema': 'cubby.device-cert/1',
+                'device_key': dev_info['device_key'],
+                'tls_pub': dev_info['tls_pub'],
+                'wg_public': dev_info['wg_public'],
+                'device_name': name,
+                'role': 'subordinate',
+                'issued_at': 1700000000,
+            },
+        )['cert']
+
     def test_admin_permissions_fork_lca_policy_stale_and_owner_resolution(self) -> None:
         _ba, store_owner, id_owner = self._make_node('alice')
         _bb, store_admin, id_admin = self._make_node('bob')
@@ -173,11 +217,17 @@ class SpaceDagAndWalTests(unittest.TestCase):
             peer_cert=id_admin['device_cert'],
             member_name='bob',
         )
-        pol_update = store_owner.set_space_admins(
+        role = store_owner.upsert_space_role(
             sid,
-            [{'account_pub': id_admin['account_pub'], 'permissions': ['announcement', 'approve_join']}],
+            name='内容管理员',
+            kind='permission',
+            permissions=['announcement', 'approve_join'],
+        )['role']
+        pol_update = store_owner.set_member_roles(
+            sid, id_admin['account_pub'], [role['role_id']]
         )
-        self.assertEqual(pol_update['policy_version'], 2)
+        self.assertTrue(pol_update['success'], pol_update)
+        self.assertEqual(pol_update['policy_version'], 3)
 
         # Bob 同步空间包
         store_admin.ingest_space_bundle(sid, store_owner.export_space_bundle(sid))
@@ -239,12 +289,13 @@ class SpaceDagAndWalTests(unittest.TestCase):
         self.assertFalse(snap_after['conflicted'])
         self.assertEqual(len(snap_after['roster_heads']), 1)
 
-        # 群主撤销 Bob 管理员权限（推进到 policy_version=3）；Bob 离线基于旧 policy_version=2 签发的分支必须被 policy_stale 拒收
+        # 群主撤销 Bob 管理员权限（推进策略版本）；Bob 离线基于旧策略版本签发的分支必须被 policy_stale 拒收
         old_admin_bundle_before_revoke = store_owner.export_space_bundle(sid)
         store_admin.ingest_space_bundle(sid, old_admin_bundle_before_revoke)
-        store_owner.set_space_admins(sid, [])  # policy_version -> 3
+        revoked = store_owner.set_member_roles(sid, id_admin['account_pub'], [])
+        self.assertEqual(revoked['policy_version'], 4)
 
-        # Bob 仍停留在 policy_version=2，离线改公告产生旧策略分支
+        # Bob 仍停留在旧策略版本，离线改公告产生旧策略分支
         store_admin.update_space_meta(sid, announcement='被撤权前的离线旧策略写入')
         stale_bundle = store_admin.export_space_bundle(sid)
         with self.assertRaises(MeshError) as ctx_stale:
@@ -407,6 +458,111 @@ class SpaceDagAndWalTests(unittest.TestCase):
             )
         self.assertEqual(ctx_qf.exception.code, 'queue_full')
         self.assertEqual(len(store_owner.list_pending_requests(sid)), 32)
+
+    def test_removed_subordinate_device_is_not_auto_re_enrolled(self) -> None:
+        bridge_owner, store_owner, _id_owner = self._make_node('owner_revoked')
+        created = store_owner.create_space(
+            name='同账号撤销空间',
+            subnet='100.90.33.0/24',
+        )
+        sid = created['space_id']
+        cert = self._make_subordinate_cert(bridge_owner, 'laptop')
+        sub_key = cert['device_key']
+        self.assertEqual(store_owner.auto_enroll_subordinate_in_owned_spaces(cert), [sid])
+        snap = store_owner.load_space_snapshot(sid)
+        self.assertIn(sub_key, _all_devices_map(snap['effective_roster']))
+
+        bad_cert = copy.deepcopy(cert)
+        bad_cert['account_pub'] = 'not-the-owner-account'
+        self.assertEqual(store_owner.auto_enroll_subordinate_in_owned_spaces(bad_cert), [])
+
+        removed = store_owner.remove_device(sid, sub_key)
+        self.assertTrue(removed['success'], removed)
+        self.assertIn(sub_key, store_owner.load_removed_devices(sid))
+        after_remove = store_owner.load_space_snapshot(sid)
+        self.assertNotIn(sub_key, _all_devices_map(after_remove['effective_roster']))
+
+        # 下一次同账号同步触发的自动入团必须跳过已被移除的设备。
+        self.assertEqual(store_owner.auto_enroll_subordinate_in_owned_spaces(cert), [])
+        after_sync = store_owner.load_space_snapshot(sid)
+        self.assertNotIn(sub_key, _all_devices_map(after_sync['effective_roster']))
+        self.assertEqual(after_sync['roster_heads'], after_remove['roster_heads'])
+
+        # 显式重新批准同一设备后清除撤销记录，之后可按正常流程重新入册。
+        re_approved = store_owner.approve_member_device(
+            sid,
+            peer_cert=cert,
+            member_name='Owner',
+        )
+        self.assertTrue(re_approved['success'], re_approved)
+        self.assertNotIn(sub_key, store_owner.load_removed_devices(sid))
+        self.assertIn(
+            sub_key,
+            _all_devices_map(store_owner.load_space_snapshot(sid)['effective_roster']),
+        )
+
+    def test_remove_last_device_of_role_member_cleans_assignment_and_policy(self) -> None:
+        _bridge_owner, store_owner, id_owner = self._make_node('owner_role_remove')
+        _bridge_peer, _store_peer, id_peer = self._make_node('peer_role_remove')
+        sid = store_owner.create_space(
+            name='角色设备移除空间',
+            subnet='100.90.34.0/24',
+        )['space_id']
+        store_owner.approve_member_device(
+            sid,
+            peer_cert=id_peer['device_cert'],
+            member_name='RoleMember',
+        )
+        permission_role = store_owner.upsert_space_role(
+            sid,
+            name='测试权限身份',
+            kind='permission',
+            permissions=['remove_member'],
+        )['role']
+        display_role = store_owner.upsert_space_role(
+            sid,
+            name='测试展示标签',
+            kind='display',
+            permissions=[],
+            color='#fb7185',
+            icon='⭐',
+        )['role']
+        store_owner.set_member_roles(
+            sid,
+            id_peer['account_pub'],
+            [permission_role['role_id'], display_role['role_id']],
+        )
+        snap_before = store_owner.load_space_snapshot(sid)
+        policy_version_before = int(snap_before['policy']['version'])
+
+        removed = store_owner.remove_device(sid, id_peer['device_key'])
+        self.assertTrue(removed['success'], removed)
+        self.assertEqual(removed['policy_version'], policy_version_before + 1)
+
+        snap_after = store_owner.load_space_snapshot(sid)
+        self.assertEqual(int(snap_after['policy']['version']), policy_version_before + 1)
+        effective = snap_after['effective_roster']
+        self.assertNotIn(id_peer['account_pub'], {
+            str(member.get('account_pub') or '')
+            for member in effective.get('members') or []
+        })
+        self.assertNotIn(id_peer['account_pub'], {
+            str(entry.get('account_pub') or '')
+            for entry in effective.get('role_assignments') or []
+            if isinstance(entry, dict)
+        })
+
+        head_id = snap_after['roster_heads'][0]
+        certs = dict(snap_after['certs'])
+        certs[id_owner['device_key']] = id_owner['device_cert']
+        store_owner.verify_roster_candidate(
+            snap_after['rosters'][head_id],
+            snap_after['rosters'],
+            snap_after['policy'],
+            snap_after['policy_head'],
+            certs,
+            policies_by_id=snap_after['policies'],
+        )
 
 
 if __name__ == '__main__':

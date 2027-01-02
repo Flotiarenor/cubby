@@ -6,6 +6,7 @@ use base64::prelude::*;
 use serde::{Deserialize, Serialize};
 
 pub const SCHEMA_TUNNEL_V3: &str = "cubby.netd.tunnel/3";
+pub const SCHEMA_TUNNEL_V4: &str = "cubby.netd.tunnel/4";
 pub const DEFAULT_INTERFACE_NAME: &str = "cubby0";
 pub const DEFAULT_PREFIX_LEN: u8 = 24;
 pub const DEFAULT_MTU: u16 = 1420;
@@ -57,6 +58,8 @@ pub struct VirtualSpaceConfig {
     pub enabled: bool,
     #[serde(default)]
     pub hub_forwarding: bool,
+    #[serde(default, alias = "lan_raw_reflect")]
+    pub lan_broadcast_reflect: bool,
 }
 
 impl VirtualSpaceConfig {
@@ -191,11 +194,23 @@ impl TunnelConfig {
         self.schema.is_some() || !self.virtual_spaces.is_empty()
     }
 
+    pub fn is_v4(&self) -> bool {
+        self.schema.as_deref() == Some(SCHEMA_TUNNEL_V4)
+    }
+
+    /// Returns the offending schema string when a snapshot explicitly uses a
+    /// schema version other than `cubby.netd.tunnel/4`.
+    pub fn unsupported_schema(&self) -> Option<&str> {
+        self.schema
+            .as_deref()
+            .filter(|schema| *schema != SCHEMA_TUNNEL_V4)
+    }
+
     pub fn enabled_virtual_spaces(&self) -> Vec<&VirtualSpaceConfig> {
         self.virtual_spaces.iter().filter(|s| s.enabled).collect()
     }
 
-    /// True when this is a `cubby.netd.tunnel/3` snapshot with zero enabled spaces
+    /// True when this is a `cubby.netd.tunnel/4` snapshot with zero enabled spaces
     /// (meaning `cubby-netd` must stop the engine and destroy the `cubby0` interface).
     pub fn should_destroy_interface(&self) -> bool {
         self.is_v3() && self.enabled_virtual_spaces().is_empty()
@@ -215,7 +230,7 @@ impl TunnelConfig {
 
     pub fn validate(&self) -> Result<(), ConfigError> {
         if let Some(schema) = self.schema.as_deref() {
-            if schema != SCHEMA_TUNNEL_V3 {
+            if schema != SCHEMA_TUNNEL_V4 {
                 return Err(ConfigError(format!(
                     "unsupported tunnel schema: {schema:?}"
                 )));
@@ -351,7 +366,7 @@ impl PeerConfig {
             let cidr = entry.parse_cidr()?;
             if is_v3 {
                 let space_id = entry.space_id().ok_or_else(|| {
-                    ConfigError("tunnel/3 peer allowed_ips entries must carry space_id".to_owned())
+                    ConfigError("tunnel/4 peer allowed_ips entries must carry space_id".to_owned())
                 })?;
                 let space_cidr = space_cidrs.get(space_id).ok_or_else(|| {
                     ConfigError(format!(
@@ -546,15 +561,15 @@ mod tests {
     }
 
     #[test]
-    fn validates_tunnel_v3_multi_pool_spaces_and_rejects_overlap_or_192_168() {
+    fn validates_tunnel_v4_multi_pool_spaces_and_rejects_overlap_or_192_168() {
         let v3 = serde_json::json!({
-            "schema": "cubby.netd.tunnel/3",
+            "schema": "cubby.netd.tunnel/4",
             "interface_name": "cubby0",
             "listen_port": 51820,
             "private_key": key(1),
             "mtu": 1420,
             "virtual_spaces": [
-                {"space_id": "sp1", "subnet": "100.88.14.0/24", "local_vip": "100.88.14.1", "enabled": true, "hub_forwarding": true},
+                {"space_id": "sp1", "subnet": "100.88.14.0/24", "local_vip": "100.88.14.1", "enabled": true, "hub_forwarding": true, "lan_broadcast_reflect": true},
                 {"space_id": "sp2", "subnet": "10.140.9.0/24", "local_vip": "10.140.9.1", "enabled": true, "hub_forwarding": false},
                 {"space_id": "sp3", "subnet": "172.26.4.0/24", "local_vip": "172.26.4.1", "enabled": false, "hub_forwarding": false}
             ],
@@ -575,8 +590,11 @@ mod tests {
         });
         let parsed: TunnelConfig = serde_json::from_value(v3).expect("parse v3");
         assert!(parsed.is_v3());
+        assert!(parsed.is_v4());
         assert!(!parsed.should_destroy_interface());
         assert!(parsed.validate().is_ok());
+        assert!(parsed.virtual_spaces[0].lan_broadcast_reflect);
+        assert!(!parsed.virtual_spaces[1].lan_broadcast_reflect);
         assert_eq!(parsed.desired_ipv4_bindings().len(), 2);
 
         // 192.168.0.0/16 is forbidden
@@ -590,6 +608,13 @@ mod tests {
         overlap.virtual_spaces[1].subnet = "100.88.14.0/24".to_owned();
         overlap.virtual_spaces[1].local_vip = Ipv4Addr::new(100, 88, 14, 5);
         assert!(overlap.validate().is_err());
+
+        // Legacy tunnel/3 snapshots are explicitly rejected.
+        let mut old = parsed.clone();
+        old.schema = Some("cubby.netd.tunnel/3".to_owned());
+        assert!(old.validate().is_err());
+        assert!(old.unsupported_schema().is_some());
+        assert!(old.schema.is_some());
     }
 
     #[test]

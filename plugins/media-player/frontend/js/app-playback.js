@@ -66,6 +66,7 @@ Object.assign(MediaPlayerApp.prototype, {
         }
 
         this.updateStageLyrics(this.lyrics.currentIndex);
+        this.updateSpeedUI();
         this._updateMiniEq(this._playing);
     },
 
@@ -192,15 +193,36 @@ Object.assign(MediaPlayerApp.prototype, {
         const bar = document.getElementById('volume-bar');
         const icon = document.getElementById('btn-volume-icon');
         if (!bar) return;
-        bar.value = this.core.volume;
-        MPUtils.setRangePercent(bar, this.core.volume * 100);
+        const muted = !!(this.core._muted || this.core.volume === 0);
+        const v = muted ? 0 : this.core.volume;
+        bar.value = v;
+        MPUtils.setRangePercent(bar, v * 100);
         if (icon) {
-            if (this.core._muted || this.core.volume === 0) icon.innerHTML = MPUtils.icon('icon:volume-x');
-            else if (this.core.volume < 0.35) icon.innerHTML = MPUtils.icon('icon:volume-1');
-            else if (this.core.volume < 0.7) icon.innerHTML = MPUtils.icon('icon:volume-1');
+            if (muted) icon.innerHTML = MPUtils.icon('icon:volume-x');
+            else if (v < 0.5) icon.innerHTML = MPUtils.icon('icon:volume-1');
             else icon.innerHTML = MPUtils.icon('icon:volume-2');
+            icon.title = muted ? '取消静音' : '静音';
+            icon.setAttribute('aria-label', muted ? '取消静音' : '静音');
         }
         if (this.lyrics) this.lyrics.syncPlaybackState();
+    },
+
+    updateSpeedUI() {
+        const rate = (this.core && this.core.playbackRate) || 1;
+        const label = `${rate}x`;
+        ['btn-speed', 'btn-lyrics-speed'].forEach(id => {
+            const btn = document.getElementById(id);
+            if (btn) btn.textContent = label;
+        });
+        ['speed-menu', 'lyrics-speed-menu'].forEach(id => {
+            const menu = document.getElementById(id);
+            if (!menu) return;
+            menu.querySelectorAll('[data-mp-speed]').forEach(opt => {
+                const active = Math.abs(parseFloat(opt.dataset.mpSpeed) - rate) < 0.01;
+                opt.classList.toggle('is-active', active);
+                opt.setAttribute('aria-checked', active ? 'true' : 'false');
+            });
+        });
     },
 
     _updateFavButton(itemId) {

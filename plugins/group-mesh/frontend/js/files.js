@@ -75,11 +75,11 @@
       box.innerHTML =
         '<div class="empty-state empty-state--inline">' +
           '<div class="empty-state-text">当前空间尚未共享本机文件夹</div>' +
-          '<div class="empty-state-hint">在下方选择本机目录即可对该空间成员按权限开放读取或上传。</div>' +
+          '<div class="empty-state-hint">选择本机目录后可按空间权限开放读取或写入。</div>' +
         '</div>';
       return;
     }
-    var aclLabels = { group: '全体成员', admins: '群主与管理员', owner: '仅我的账号' };
+    var aclLabels = { group: '全体成员', admins: '频道主与管理员', owner: '仅我的账号' };
     box.innerHTML = '<div class="gm-row-list">' + state.localShares.map(function (item) {
       var acl = item.acl || {};
       var readLabel = aclLabels[acl.read] || acl.read || '全体成员';
@@ -169,13 +169,14 @@
     if (!state.peers.length) {
       list.innerHTML =
         '<div class="empty-state empty-state--inline">' +
-          '<div class="empty-state-text">暂无其他在线设备共享</div>' +
+          '<div class="empty-state-text">暂无可浏览的成员共享</div>' +
           '<div class="empty-state-hint">邀请成员加入空间或绑定另一台设备后，对方开放的共享目录会显示在这里。</div>' +
         '</div>';
       return;
     }
     list.innerHTML = state.peers.map(function (peer) {
-      var dotCls = peer.online ? 'gm-dot gm-dot-online' : 'gm-dot';
+      var reachable = Boolean(peer.online);
+      var reachLabel = reachable ? '上次探测可达' : '暂不可达';
       var shares = Array.isArray(peer.shares) ? peer.shares : [];
       var sharesHtml = shares.length
         ? shares.map(function (sh) {
@@ -196,7 +197,8 @@
       return (
         '<div class="gm-peer-group">' +
           '<div class="gm-peer-head">' +
-            '<span><span class="' + dotCls + '"></span> ' + esc(peer.name || peer.device_id) + '</span>' +
+            '<span><span class="gm-badge gm-badge-muted gm-peer-reach">' + esc(reachLabel) + '</span> ' +
+              esc(peer.name || peer.device_id) + '</span>' +
             (peer.vip ? '<span class="gm-mono">' + esc(peer.vip) + '</span>' : '') +
           '</div>' +
           sharesHtml +
@@ -326,7 +328,7 @@
 
   function downloadFile(remotePath) {
     if (!state.spaceId || !deps) { return; }
-    showTransferBar('<span>正在通过后量子二进制流下载 <code>' + esc(remotePath) + '</code>…</span>');
+    showTransferBar('<span>正在安全下载 <code>' + esc(remotePath) + '</code>…</span>');
     deps.call('download_remote', {
       space_id: state.spaceId,
       device_id: state.selectedDeviceId,
