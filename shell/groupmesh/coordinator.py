@@ -2239,12 +2239,63 @@ class MeshCoordinator:
         except Exception:
             return None
 
+    def _known_primary_endpoints(self) -> List[List[Any]]:
+        acct = self.get_account()
+        owner_acct = str(acct.get('account_pub') or '')
+        if not owner_acct:
+            return []
+        meta = self.store.load_account_meta()
+        personal_id = str(meta.get('personal_space_id') or '')
+        space_ids = self.store.list_space_ids()
+        if personal_id in space_ids:
+            space_ids = [personal_id] + [sid for sid in space_ids if sid != personal_id]
+        for sid in space_ids:
+            try:
+                snap = self.store.load_space_snapshot(sid)
+            except Exception:
+                continue
+            eff = snap.get('effective_roster')
+            certs_map = snap.get('certs') or {}
+            if not isinstance(eff, dict):
+                continue
+            for member in eff.get('members') or []:
+                if not isinstance(member, dict) or member.get('account_pub') != owner_acct:
+                    continue
+                for dev in member.get('devices') or []:
+                    if not isinstance(dev, dict):
+                        continue
+                    dkey = str(dev.get('device_key') or '')
+                    cert = certs_map.get(dkey)
+                    if (
+                        not dkey
+                        or not isinstance(cert, dict)
+                        or cert.get('role') != 'primary'
+                    ):
+                        continue
+                    try:
+                        own_reg = self.store.load_registrations(sid).get(dkey)
+                    except Exception:
+                        own_reg = None
+                    if isinstance(own_reg, dict):
+                        eps = _ordered_endpoints(own_reg.get('endpoints') or [])
+                        if eps:
+                            return eps
+                    eps = self._known_endpoints_for_account_device(dkey, exclude_space_id=sid)
+                    if eps:
+                        return eps
+        return []
+
     def _sync_owned_spaces_from_primary(self) -> int:
         acct = self.get_account()
         if not acct.get('initialized') or acct.get('primary'):
             return 0
         meta = self.store.load_account_meta()
         endpoints = _ordered_endpoints(meta.get('primary_endpoints') or [])
+        if not endpoints:
+            endpoints = self._known_primary_endpoints()
+            if endpoints:
+                meta['primary_endpoints'] = endpoints
+                self.store.save_account_meta(meta)
         if not endpoints:
             return 0
         for ep in endpoints:

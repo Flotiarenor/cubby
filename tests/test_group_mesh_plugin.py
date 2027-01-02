@@ -267,6 +267,20 @@ class GroupMeshV2PluginTests(unittest.TestCase):
             ],
         )
 
+        # 旧配对数据没有保存主设备端点时，从已同步空间反查并周期拉取新空间
+        legacy_meta = sub.coord.store.load_account_meta()
+        legacy_meta.pop('primary_endpoints', None)
+        sub.coord.store.save_account_meta(legacy_meta)
+        fallback_created = primary.coord.store.create_space(
+            name='旧配对回退拉取空间',
+            subnet='10.166.9.0/24',
+        )
+        fallback_sid = fallback_created['space_id']
+        sub.coord.sync_once()
+        fallback_status = s_api['get_status']({'space_id': fallback_sid})
+        self.assertTrue(fallback_status.get('success'), fallback_status)
+        self.assertEqual((fallback_status.get('space') or {}).get('id'), fallback_sid)
+
         # 从属设备不允许导出恢复包
         denied_exp = s_api['export_recovery_code']({'confirm': True})
         self.assertFalse(denied_exp['success'])
