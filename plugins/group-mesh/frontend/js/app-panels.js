@@ -16,6 +16,9 @@
   var getMemberProfileInfo = App.getMemberProfileInfo;
   var avatarCircleHtml = App.avatarCircleHtml;
   var canManageRoles = App.canManageRoles;
+  var canRemoveMembers = App.canRemoveMembers;
+  var openRolesModal = App.openRolesModal;
+  var openMemberRolesModal = App.openMemberRolesModal;
   var sanitizeHexColor = App.sanitizeHexColor;
   var call = App.call;
 
@@ -484,6 +487,23 @@
 
     var blocks = [];
 
+    if (canManageRoles() || canRemoveMembers()) {
+      var memberButtons = [];
+      if (canManageRoles()) {
+        memberButtons.push('<button type="button" class="btn btn-sm btn-primary" data-open-identity-groups="1">身份组权限管理</button>');
+      }
+      if (canManageRoles() || canRemoveMembers()) {
+        memberButtons.push('<button type="button" class="btn btn-sm" data-open-member-roles="1">角色标签管理</button>');
+      }
+      blocks.push(
+        '<div class="gm-gov-block">' +
+          '<h3>成员身份与标签</h3>' +
+          '<div class="gm-hint">权限身份由频道主定义并分配；展示标签不带任何权限。成员搜索、详情复选框与踢出在“角色标签管理”中。</div>' +
+          '<div class="gm-actions">' + memberButtons.join('') + '</div>' +
+        '</div>'
+      );
+    }
+
     if (caps.can_rotate_subnet) {
       blocks.push(
         '<div class="gm-gov-block">' +
@@ -495,55 +515,6 @@
           '</div>' +
         '</div>'
       );
-    }
-
-    if (caps.can_set_admins && st.roster && st.policy) {
-      var ownerAcct = st.policy.owner_account || '';
-      var adminMap = {};
-      (st.policy.admins || []).forEach(function (a) {
-        adminMap[a.account_pub] = a.permissions || [];
-      });
-      var candidates = (st.roster.members || []).filter(function (m) {
-        return m.account_pub && m.account_pub !== ownerAcct;
-      });
-      var permDefs = [
-        ['announcement', '修改公告'],
-        ['approve_join', '批准入团'],
-        ['reject_join', '拒绝申请'],
-        ['remove_member', '移除普通成员'],
-        ['issue_auto_invite', '签发免审口令'],
-        ['manage_channels', '管理频道'],
-        ['manage_network', '管理局域网发现']
-      ];
-      if (candidates.length) {
-        blocks.push(
-          '<div class="gm-gov-block">' +
-            '<h3>管理员权限委派（策略版本 v' + escapeHtml(String(st.policy.version || 1)) + '）</h3>' +
-            candidates.map(function (m) {
-              var curPerms = adminMap[m.account_pub] || [];
-              return (
-                '<div class="gm-row-item" data-admin-acct="' + escapeHtml(m.account_pub) + '">' +
-                  '<div><strong>' + escapeHtml(m.name) + '</strong></div>' +
-                  '<div class="gm-perm-checks">' +
-                    permDefs.map(function (pd) {
-                      var checked = curPerms.indexOf(pd[0]) >= 0 ? ' checked' : '';
-                      return (
-                        '<label class="gm-check">' +
-                          '<input type="checkbox" data-perm-key="' + pd[0] + '"' + checked + '>' +
-                          '<span>' + pd[1] + '</span>' +
-                        '</label>'
-                      );
-                    }).join('') +
-                  '</div>' +
-                '</div>'
-              );
-            }).join('') +
-            '<div class="gm-actions" style="margin-top:8px">' +
-              '<button type="button" class="btn btn-sm btn-primary" id="btn-save-admins">保存管理员策略</button>' +
-            '</div>' +
-          '</div>'
-        );
-      }
     }
 
     govBody.innerHTML = blocks.join('');
@@ -589,7 +560,6 @@
     var drawer = el('member-drawer');
     var titleEl = el('member-drawer-title');
     var body = el('member-drawer-body');
-    var rolesBtn = el('btn-open-roles-modal');
     if (!drawer || !body) { return; }
 
     var sp = st && st.space;
@@ -598,9 +568,6 @@
       return;
     }
     drawer.hidden = false;
-    if (rolesBtn) {
-      rolesBtn.hidden = !canManageRoles();
-    }
     var members = st.roster.members || [];
     var deviceCount = 0;
     members.forEach(function (member) {

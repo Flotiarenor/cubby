@@ -108,6 +108,7 @@ class GroupMeshV2FrontendE2ETest(unittest.TestCase):
             '<script>\n'
             f'window.__STUB_STATUS = {json.dumps(status_payload, ensure_ascii=False)};\n'
             'window.__CALLS = [];\n'
+            'window.__ROLE_ASSIGNMENTS = {};\n'
             'window.Bridge = {\n'
             '  call: function(method, args) {\n'
             '    window.__CALLS.push({method: method, args: args});\n'
@@ -117,6 +118,9 @@ class GroupMeshV2FrontendE2ETest(unittest.TestCase):
             '    if (method === "get_space_history") return Promise.resolve({success:true, history:[{roster_id:"abcdef1234567890", version:1, subnet:"100.88.14.0/24", policy_version:1, created_at:1700000000, is_head:true}]});\n'
             '    if (method === "get_invite") return Promise.resolve({success:true, invite:"cubby:stub_invite_code"});\n'
             '    if (method === "get_self_activity") return Promise.resolve({success:true, supported:true, activity:{kind:"game", source:"steam", app_id:"steam:730", exe:"D:/SteamLibrary/steamapps/common/Counter-Strike 2/cs2.exe", name:"Counter-Strike 2", started_at:1700000000, elapsed_seconds:3725, icon:null}});\n'
+            '    if (method === "list_space_roles") return Promise.resolve({success:true, roles:(window.__STUB_STATUS.roles||[]), member_roles:window.__ROLE_ASSIGNMENTS, head_id:"h_0"});\n'
+            '    if (method === "add_member_role") { var ids=(window.__ROLE_ASSIGNMENTS[args.account_pub]||[]).slice(); if(ids.indexOf(args.role_id)<0) ids.push(args.role_id); window.__ROLE_ASSIGNMENTS[args.account_pub]=ids; return Promise.resolve({success:true, account_pub:args.account_pub, role_ids:ids, member_roles:window.__ROLE_ASSIGNMENTS, roster_id:"h_add"}); }\n'
+            '    if (method === "set_member_roles") { if(args.role_ids.length) window.__ROLE_ASSIGNMENTS[args.account_pub]=args.role_ids.slice(); else delete window.__ROLE_ASSIGNMENTS[args.account_pub]; return Promise.resolve({success:true, account_pub:args.account_pub, role_ids:(window.__ROLE_ASSIGNMENTS[args.account_pub]||[]), member_roles:window.__ROLE_ASSIGNMENTS, roster_id:"h_set"}); }\n'
             '    if (method === "wait_changed") return new Promise(function(){});\n'
             '    return Promise.resolve({success:true});\n'
             '  }\n'
@@ -206,7 +210,13 @@ class GroupMeshV2FrontendE2ETest(unittest.TestCase):
                     },
                 ],
             },
-            'policy': {'space_id': sid, 'version': 1, 'owner_account': 'acct_owner', 'disbanded': False, 'admins': []},
+            'policy': {'space_id': sid, 'version': 1, 'owner_account': 'acct_owner', 'disbanded': False, 'roles': []},
+            'roles': [{
+                'role_id': 'role_aaaaaaaa', 'name': '夜猫子', 'kind': 'display', 'permissions': [],
+                'color': '#22d3ee', 'icon': '🌙', 'position': 30, 'member_accounts': [],
+            }],
+            'role_assignments': {},
+            'role_head_id': 'h_0',
             'pending_requests': [{
                 'device_id': 'dev_new', 'device_key': 'dkey_new', 'account_pub': 'acct_new',
                 'name': '小林', 'device_name': '小林台式机', 'wg_public': 'wg', 'endpoints': [],
@@ -231,7 +241,7 @@ class GroupMeshV2FrontendE2ETest(unittest.TestCase):
             'capabilities': {
                 'can_write_roster': False, 'can_approve': True, 'can_reject': True,
                 'can_edit_announcement': True, 'can_remove_member': True, 'can_issue_auto': True,
-                'can_set_admins': True, 'can_resolve_conflict': True, 'can_rotate_subnet': True,
+                'can_manage_roles': True, 'can_resolve_conflict': True, 'can_rotate_subnet': True,
                 'can_publish_service': True, 'can_toggle_tun': True, 'can_pair_devices': True,
             },
             'tun': {
@@ -272,6 +282,80 @@ class GroupMeshV2FrontendE2ETest(unittest.TestCase):
         self.assertTrue(wait_until(lambda: '正在玩 Counter-Strike 2' in text_for(self.driver, 'profile-popover')))
         self.assertIn('已持续 1 小时 2 分', text_for(self.driver, 'profile-popover'))
         self.assertIn('随身本', text_for(self.driver, 'profile-popover'))
+
+        # Clicking + re-renders the popover but must not let the outside-click handler close it.
+        self.driver.execute_script(
+            "document.getElementById('btn-toggle-profile-tags').click();"
+        )
+        self.assertTrue(wait_until(lambda: '夜猫子' in text_for(self.driver, 'profile-popover')))
+        self.assertFalse(self.driver.execute_script(
+            "return document.getElementById('profile-popover').hidden;"
+        ))
+        self.driver.execute_script(
+            "document.querySelector('[data-add-member-role=\"role_aaaaaaaa\"]').click();"
+        )
+        self.assertTrue(wait_until(
+            lambda: '已拥有全部可添加身份' in text_for(self.driver, 'profile-popover')
+        ))
+        self.assertFalse(self.driver.execute_script(
+            "return document.getElementById('profile-popover').hidden;"
+        ))
+        self.assertTrue(self.driver.execute_script(
+            "return window.__CALLS.some(c => c.method === 'add_member_role'"
+            " && c.args.role_id === 'role_aaaaaaaa');"
+        ))
+
+        # The old drawer button is gone; governance exposes both management entries.
+        self.assertEqual(self.driver.execute_script(
+            "return document.getElementById('btn-open-roles-modal') ? 1 : 0;"
+        ), 0)
+        self.assertIn('身份组权限管理', text_for(self.driver, 'governance-body'))
+        self.assertIn('角色标签管理', text_for(self.driver, 'governance-body'))
+
+        self.driver.execute_script(
+            "document.querySelector('[data-open-member-roles=\"1\"]').click();"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "return document.getElementById('member-roles-modal').classList.contains('active');"
+        )))
+        self.assertIn('老白', text_for(self.driver, 'member-roles-list'))
+        self.driver.execute_script(
+            "var el = document.getElementById('member-roles-search');"
+            "el.value = '老白'; el.dispatchEvent(new Event('input', {bubbles: true}));"
+        )
+        self.assertTrue(wait_until(
+            lambda: '阿泽' not in text_for(self.driver, 'member-roles-list')
+        ))
+        self.driver.execute_script(
+            "document.querySelector('[data-member-role-acct=\"acct_bob\"]').click();"
+        )
+        self.assertTrue(wait_until(lambda: '展示标签' in text_for(self.driver, 'member-roles-detail')))
+        self.driver.execute_script(
+            "document.querySelector('#member-roles-detail [data-role-id=\"role_aaaaaaaa\"]').click();"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "return window.__CALLS.some(c => c.method === 'set_member_roles'"
+            " && c.args.account_pub === 'acct_bob');"
+        )))
+
+        self.driver.execute_script(
+            "document.querySelector('[data-close-modal=\"member-roles-modal\"]').click();"
+        )
+        self.driver.execute_script(
+            "document.querySelector('[data-open-identity-groups=\"1\"]').click();"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "return document.getElementById('roles-modal').classList.contains('active');"
+        )))
+        self.assertIn('权限身份', text_for(self.driver, 'roles-modal'))
+        self.driver.execute_script(
+            "var n = document.getElementById('role-edit-name'); n.value = '夜猫子二号';"
+            "document.getElementById('btn-role-save').click();"
+        )
+        self.assertTrue(wait_until(lambda: self.driver.execute_script(
+            "return window.__CALLS.some(c => c.method === 'upsert_space_role'"
+            " && c.args.name === '夜猫子二号' && c.args.kind === 'display');"
+        )))
 
 
 if __name__ == '__main__':

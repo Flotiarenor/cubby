@@ -18,6 +18,7 @@ from shell.groupmesh.coordinator import MeshCoordinator
 _const = load_sibling(__file__, 'const', 'group_mesh')
 _account_api = load_sibling(__file__, 'account_api', 'group_mesh')
 _space_api = load_sibling(__file__, 'space_api', 'group_mesh')
+_governance_api = load_sibling(__file__, 'governance_api', 'group_mesh')
 _tun_api = load_sibling(__file__, 'tun_api', 'group_mesh')
 _files_api = load_sibling(__file__, 'files_api', 'group_mesh')
 _chat_api = load_sibling(__file__, 'chat_api', 'group_mesh')
@@ -44,6 +45,7 @@ class GroupMeshPlugin(PluginBase):
         )
         self.accounts = _account_api.AccountApi(self.coord, rules)
         self.spaces = _space_api.SpaceApi(self.coord, rules)
+        self.governance = _governance_api.GovernanceApi(self.coord, rules)
         self.tun = _tun_api.TunApi(self.coord, rules)
         self.files = _files_api.FilesApi(self.coord, rules, lambda: engine_for(self))
         self.chat = _chat_api.ChatApi(self.coord, rules)
@@ -83,7 +85,7 @@ class GroupMeshPlugin(PluginBase):
             'reject_join_request': self.spaces.reject_join_request,
             'resend_join_request': self.spaces.resend_join_request,
             'request_device_add': self.spaces.request_device_add,
-            'set_space_admins': self.spaces.set_space_admins,
+            'remove_member': self.governance.remove_member,
             'remove_device': self.spaces.remove_device,
             'rotate_space_subnet': self.spaces.rotate_space_subnet,
             'update_space_meta': self.spaces.update_space_meta,
@@ -104,10 +106,11 @@ class GroupMeshPlugin(PluginBase):
             'update_profile': self.spaces.update_profile,
             'get_avatar': self.spaces.get_avatar,
             'get_banner': self.spaces.get_banner,
-            'list_space_roles': self.spaces.list_space_roles,
-            'upsert_space_role': self.spaces.upsert_space_role,
-            'delete_space_role': self.spaces.delete_space_role,
-            'set_member_roles': self.spaces.set_member_roles,
+            'list_space_roles': self.governance.list_space_roles,
+            'upsert_space_role': self.governance.upsert_space_role,
+            'delete_space_role': self.governance.delete_space_role,
+            'set_member_roles': self.governance.set_member_roles,
+            'add_member_role': self.governance.add_member_role,
             'add_share': self.files.add_share,
             'remove_share': self.files.remove_share,
             'refresh_share_roots': self.files.refresh_share_roots,

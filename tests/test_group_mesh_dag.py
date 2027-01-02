@@ -173,11 +173,17 @@ class SpaceDagAndWalTests(unittest.TestCase):
             peer_cert=id_admin['device_cert'],
             member_name='bob',
         )
-        pol_update = store_owner.set_space_admins(
+        role = store_owner.upsert_space_role(
             sid,
-            [{'account_pub': id_admin['account_pub'], 'permissions': ['announcement', 'approve_join']}],
+            name='内容管理员',
+            kind='permission',
+            permissions=['announcement', 'approve_join'],
+        )['role']
+        pol_update = store_owner.set_member_roles(
+            sid, id_admin['account_pub'], [role['role_id']]
         )
-        self.assertEqual(pol_update['policy_version'], 2)
+        self.assertTrue(pol_update['success'], pol_update)
+        self.assertEqual(pol_update['policy_version'], 3)
 
         # Bob 同步空间包
         store_admin.ingest_space_bundle(sid, store_owner.export_space_bundle(sid))
@@ -239,12 +245,13 @@ class SpaceDagAndWalTests(unittest.TestCase):
         self.assertFalse(snap_after['conflicted'])
         self.assertEqual(len(snap_after['roster_heads']), 1)
 
-        # 群主撤销 Bob 管理员权限（推进到 policy_version=3）；Bob 离线基于旧 policy_version=2 签发的分支必须被 policy_stale 拒收
+        # 群主撤销 Bob 管理员权限（推进策略版本）；Bob 离线基于旧策略版本签发的分支必须被 policy_stale 拒收
         old_admin_bundle_before_revoke = store_owner.export_space_bundle(sid)
         store_admin.ingest_space_bundle(sid, old_admin_bundle_before_revoke)
-        store_owner.set_space_admins(sid, [])  # policy_version -> 3
+        revoked = store_owner.set_member_roles(sid, id_admin['account_pub'], [])
+        self.assertEqual(revoked['policy_version'], 4)
 
-        # Bob 仍停留在 policy_version=2，离线改公告产生旧策略分支
+        # Bob 仍停留在旧策略版本，离线改公告产生旧策略分支
         store_admin.update_space_meta(sid, announcement='被撤权前的离线旧策略写入')
         stale_bundle = store_admin.export_space_bundle(sid)
         with self.assertRaises(MeshError) as ctx_stale:

@@ -293,10 +293,10 @@ class FakeCoord:
         return res
 
 
-_API_MODULES: Optional[Tuple[Any, Any, Any]] = None
+_API_MODULES: Optional[Tuple[Any, Any, Any, Any]] = None
 
 
-def _load_api_modules() -> Tuple[Any, Any, Any]:
+def _load_api_modules() -> Tuple[Any, Any, Any, Any]:
     global _API_MODULES
     cached = _API_MODULES
     if cached is not None:
@@ -304,6 +304,9 @@ def _load_api_modules() -> Tuple[Any, Any, Any]:
     root = PROJECT_ROOT / 'plugins' / 'group-mesh' / 'backend'
     chat_spec = importlib.util.spec_from_file_location('test_gm_chat_api_mod', str(root / 'chat_api.py'))
     space_spec = importlib.util.spec_from_file_location('test_gm_space_api_mod', str(root / 'space_api.py'))
+    governance_spec = importlib.util.spec_from_file_location(
+        'test_gm_governance_api_mod', str(root / 'governance_api.py')
+    )
     stickers_spec = importlib.util.spec_from_file_location(
         'test_gm_stickers_api_mod', str(root / 'stickers_api.py')
     )
@@ -311,29 +314,35 @@ def _load_api_modules() -> Tuple[Any, Any, Any]:
     assert chat_spec.loader is not None
     assert space_spec is not None
     assert space_spec.loader is not None
+    assert governance_spec is not None
+    assert governance_spec.loader is not None
     assert stickers_spec is not None
     assert stickers_spec.loader is not None
     chat_mod = importlib.util.module_from_spec(chat_spec)
     chat_spec.loader.exec_module(chat_mod)
     space_mod = importlib.util.module_from_spec(space_spec)
     space_spec.loader.exec_module(space_mod)
+    governance_mod = importlib.util.module_from_spec(governance_spec)
+    governance_spec.loader.exec_module(governance_mod)
     stickers_mod = importlib.util.module_from_spec(stickers_spec)
     stickers_spec.loader.exec_module(stickers_mod)
-    modules = (chat_mod, space_mod, stickers_mod)
+    modules = (chat_mod, space_mod, stickers_mod, governance_mod)
     _API_MODULES = modules
     return modules
 
 
 def _make_api(store: SpaceStore, agent: FakeAgent, downloads_base: Path) -> Dict[str, Any]:
     coord = FakeCoord(store, agent, downloads_base)
-    chat_mod, space_mod, stickers_mod = _load_api_modules()
+    chat_mod, space_mod, stickers_mod, governance_mod = _load_api_modules()
     chat_api = chat_mod.ChatApi(coord, RULES)
     space_api = space_mod.SpaceApi(coord, RULES)
+    governance_api = governance_mod.GovernanceApi(coord, RULES)
     stickers_api = stickers_mod.StickersApi(coord, RULES, chat_api=chat_api)
     return {
         'coord': coord,
         'chat_api': chat_api,
         'space_api': space_api,
+        'governance': governance_api,
         'stickers_api': stickers_api,
         'stickers_store': stickers_api.store,
         'store': store,
@@ -374,6 +383,24 @@ def _add_peer(
     owner_env['agent'].rpc_targets[peer_env['agent'].device_key] = peer_env['chat_store'].handle_inbound_rpc
     peer_env['agent'].rpc_targets[owner_env['agent'].device_key] = owner_env['chat_store'].handle_inbound_rpc
     return peer_env
+
+
+def _grant_permissions(
+    store: SpaceStore,
+    sid: str,
+    account_pub: str,
+    permissions: List[str],
+    *,
+    name: str = '测试权限身份',
+) -> Dict[str, Any]:
+    role = store.upsert_space_role(
+        sid,
+        name=name,
+        kind='permission',
+        permissions=list(permissions),
+    )['role']
+    store.set_member_roles(sid, account_pub, [role['role_id']])
+    return role
 
 
 def _signed_message(
@@ -1134,18 +1161,14 @@ class ChatPersistenceTests(unittest.TestCase):
         owner_store = env['store']
         peer1 = _add_peer(self._tmp, env, 'dag_leaf_p1')
         peer2 = _add_peer(self._tmp, env, 'dag_leaf_p2')
-        admins = [
-            {
-                'account_pub': peer1['agent'].account_pub,
-                'permissions': ['manage_channels', 'manage_network'],
-            },
-            {
-                'account_pub': peer2['agent'].account_pub,
-                'permissions': ['manage_channels', 'manage_network'],
-            },
-        ]
-        granted = owner_store.set_space_admins(sid, admins)
-        self.assertTrue(granted['success'], granted)
+        role1 = _grant_permissions(
+            owner_store, sid, peer1['agent'].account_pub,
+            ['manage_channels', 'manage_network'], name='旧分支权限身份',
+        )
+        _grant_permissions(
+            owner_store, sid, peer2['agent'].account_pub,
+            ['manage_channels', 'manage_network'], name='新分支权限身份',
+        )
         base_bundle = owner_store.export_space_bundle(sid)
         peer1['store'].ingest_space_bundle(sid, base_bundle)
         peer2['store'].ingest_space_bundle(sid, base_bundle)
@@ -1158,8 +1181,11 @@ class ChatPersistenceTests(unittest.TestCase):
         old_head = old_snap['roster_heads'][0]
         old_roster = copy.deepcopy(old_snap['rosters'][old_head])
 
-        upgraded = owner_store.set_space_admins(sid, admins)
+        upgraded = owner_store.upsert_space_role(
+            sid, role_id=role1['role_id'], name='已更新权限身份',
+        )
         self.assertTrue(upgraded['success'], upgraded)
+        self.assertGreater(upgraded['policy_version'], old_snap['policy']['version'])
         combined = owner_store.export_space_bundle(sid)
         ordered_rosters = {old_head: old_roster}
         for rid, roster in combined['rosters'].items():
@@ -1189,12 +1215,9 @@ class ChatPersistenceTests(unittest.TestCase):
         conflict_peer['store'].ingest_space_bundle(
             conflict_sid, conflict_owner.export_space_bundle(conflict_sid)
         )
-        conflict_admins = [{
-            'account_pub': conflict_peer['agent'].account_pub,
-            'permissions': ['manage_channels', 'manage_network'],
-        }]
-        self.assertTrue(
-            conflict_owner.set_space_admins(conflict_sid, conflict_admins)['success']
+        _grant_permissions(
+            conflict_owner, conflict_sid, conflict_peer['agent'].account_pub,
+            ['manage_channels', 'manage_network'],
         )
         conflict_bundle = conflict_owner.export_space_bundle(conflict_sid)
         conflict_peer['store'].ingest_space_bundle(conflict_sid, conflict_bundle)
@@ -2213,7 +2236,6 @@ class ChatPersistenceTests(unittest.TestCase):
         space_api = env['space_api']
         store = env['store']
         notifier = env['notifier']
-        owner_agent = env['agent']
 
         listed = chat_api.list_channels({'space_id': sid})
         self.assertTrue(listed['success'], listed)
@@ -2384,17 +2406,10 @@ class ChatPersistenceTests(unittest.TestCase):
         )
         self.assertEqual(bad_bool['code'], 'bad_request')
 
-        owner_grant = env['store'].set_space_admins(
-            sid,
-            [
-                {'account_pub': owner_agent.account_pub, 'permissions': ['announcement']},
-                {
-                    'account_pub': member_agent.account_pub,
-                    'permissions': ['manage_channels', 'manage_network'],
-                },
-            ],
+        _grant_permissions(
+            env['store'], sid, member_agent.account_pub,
+            ['manage_channels', 'manage_network'],
         )
-        self.assertTrue(owner_grant['success'], owner_grant)
         member_store.ingest_space_bundle(sid, store.export_space_bundle(sid))
         granted_channels = member_chat.list_channels({'space_id': sid})
         self.assertTrue(granted_channels['can_manage'])
@@ -2568,36 +2583,35 @@ class ProfileRolesReactionsTests(unittest.TestCase):
         env = self._env('rolesowner', '100.121.20.0/24')
         sid = env['sid']
         space_api = env['space_api']
+        governance = env['governance']
         acct = env['agent'].account_pub
 
-        listed = space_api.list_space_roles({'space_id': sid})
+        listed = governance.list_space_roles({'space_id': sid})
         self.assertTrue(listed['success'], listed)
         roles = {item['role_id']: item for item in listed['roles']}
-        self.assertEqual(roles['owner']['name'], '群主')
-        self.assertEqual(roles['owner']['position'], 0)
+        self.assertNotIn('owner', roles)
+        self.assertNotIn('member', roles)
         self.assertEqual(roles['admin']['name'], '管理员')
-        self.assertEqual(roles['admin']['position'], 1)
-        self.assertEqual(roles['member']['name'], '成员')
-        self.assertEqual(roles['member']['position'], 99)
-        for rid in ('owner', 'admin', 'member'):
-            self.assertTrue(roles[rid]['is_system'])
-            self.assertEqual(roles[rid]['color'], '')
-            self.assertEqual(roles[rid]['icon'], '')
-        self.assertIn(acct, roles['owner']['member_accounts'])
+        self.assertEqual(roles['admin']['kind'], 'permission')
+        self.assertEqual(roles['senior_admin']['name'], '高级管理员')
+        self.assertEqual(roles['senior_admin']['kind'], 'permission')
+        self.assertIn('remove_member', roles['senior_admin']['permissions'])
+        self.assertIn('manage_channels', roles['senior_admin']['permissions'])
+        self.assertIn('manage_network', roles['senior_admin']['permissions'])
+        self.assertIn('issue_auto_invite', roles['admin']['permissions'])
+        self.assertEqual(listed['member_roles'], {})
         ordered = [(item['position'], item['role_id']) for item in listed['roles']]
         self.assertEqual(ordered, sorted(ordered))
 
-        renamed = space_api.upsert_space_role({
-            'space_id': sid, 'role_id': 'owner', 'name': '老板',
+        renamed = governance.upsert_space_role({
+            'space_id': sid, 'role_id': 'admin', 'name': '总管',
             'color': '#FFAA00', 'icon': '👑',
         })
         self.assertTrue(renamed['success'], renamed)
-        self.assertEqual(renamed['role']['role_id'], 'owner')
-        self.assertEqual(renamed['role']['name'], '老板')
+        self.assertEqual(renamed['role']['role_id'], 'admin')
+        self.assertEqual(renamed['role']['name'], '总管')
         self.assertEqual(renamed['role']['color'], '#FFAA00')
-        self.assertEqual(renamed['role']['icon'], '👑')
-        self.assertTrue(renamed['role']['is_system'])
-        self.assertEqual(renamed['role']['position'], 0)
+        self.assertEqual(renamed['role']['kind'], 'permission')
 
         for bad in (
             {'name': ''},
@@ -2606,23 +2620,27 @@ class ProfileRolesReactionsTests(unittest.TestCase):
             {'name': 'ok', 'color': '#12345'},
             {'name': 'ok', 'icon': '123456789'},
             {'role_id': 'vip', 'name': 'VIP'},
+            {'name': '空权限', 'kind': 'permission', 'permissions': []},
+            {'name': '假标签', 'kind': 'display', 'permissions': ['announcement']},
         ):
-            res = space_api.upsert_space_role({'space_id': sid, **bad})
+            res = governance.upsert_space_role({'space_id': sid, **bad})
             self.assertEqual(res['code'], 'bad_request', (bad, res))
 
-        created = space_api.upsert_space_role({
-            'space_id': sid, 'name': 'VIP', 'color': '#00aa00', 'icon': '⭐', 'position': 2,
+        created = governance.upsert_space_role({
+            'space_id': sid, 'name': 'VIP', 'kind': 'display',
+            'color': '#00aa00', 'icon': '⭐', 'position': 2,
         })
         self.assertTrue(created['success'], created)
         role = created['role']
         self.assertRegex(role['role_id'], r'^role_[0-9a-f]{8}$')
-        self.assertFalse(role['is_system'])
+        self.assertEqual(role['kind'], 'display')
+        self.assertEqual(role['permissions'], [])
         self.assertEqual(role['position'], 2)
         rid = role['role_id']
-        after = space_api.list_space_roles({'space_id': sid})['roles']
-        self.assertEqual([item['role_id'] for item in after], ['owner', 'admin', rid, 'member'])
+        after = governance.list_space_roles({'space_id': sid})['roles']
+        self.assertEqual([item['role_id'] for item in after], [rid, 'admin', 'senior_admin'])
 
-        edited = space_api.upsert_space_role({
+        edited = governance.upsert_space_role({
             'space_id': sid, 'role_id': rid, 'name': '星标',
         })
         self.assertEqual(edited['role']['name'], '星标')
@@ -2630,49 +2648,60 @@ class ProfileRolesReactionsTests(unittest.TestCase):
 
         peer_env = _add_peer(self._tmp, env, 'rolespeer')
         peer_acct = peer_env['agent'].account_pub
-        assigned = space_api.set_member_roles({
+        assigned = governance.set_member_roles({
             'space_id': sid, 'account_pub': peer_acct, 'role_ids': [rid],
         })
         self.assertTrue(assigned['success'], assigned)
         self.assertEqual(assigned['role_ids'], [rid])
         roles2 = {
             item['role_id']: item
-            for item in space_api.list_space_roles({'space_id': sid})['roles']
+            for item in governance.list_space_roles({'space_id': sid})['roles']
         }
         self.assertEqual(roles2[rid]['member_accounts'], [peer_acct])
         self.assertEqual(
-            space_api.set_member_roles({
+            governance.set_member_roles({
                 'space_id': sid, 'account_pub': peer_acct, 'role_ids': ['owner'],
             })['code'],
             'bad_request',
         )
         self.assertEqual(
-            space_api.set_member_roles({
+            governance.set_member_roles({
                 'space_id': sid, 'account_pub': peer_acct, 'role_ids': ['role_deadbeef'],
             })['code'],
             'bad_request',
         )
         self.assertEqual(
-            space_api.set_member_roles({
+            governance.set_member_roles({
                 'space_id': sid, 'account_pub': peer_acct, 'role_ids': 'not-a-list',
             })['code'],
             'bad_request',
         )
-        cleared = space_api.set_member_roles({
+        self.assertEqual(
+            governance.set_member_roles({
+                'space_id': sid, 'account_pub': acct, 'role_ids': ['admin'],
+            })['code'],
+            'bad_request',
+        )
+        owner_tag = governance.set_member_roles({
+            'space_id': sid, 'account_pub': acct, 'role_ids': [rid],
+        })
+        self.assertTrue(owner_tag['success'], owner_tag)
+        self.assertEqual(owner_tag['role_ids'], [rid])
+        cleared = governance.set_member_roles({
             'space_id': sid, 'account_pub': peer_acct, 'role_ids': [],
         })
         self.assertTrue(cleared['success'], cleared)
         self.assertEqual(cleared['role_ids'], [])
 
         self.assertEqual(
-            space_api.delete_space_role({'space_id': sid, 'role_id': 'owner'})['code'],
-            'bad_request',
-        )
-        self.assertEqual(
-            space_api.delete_space_role({'space_id': sid, 'role_id': 'role_deadbeef'})['code'],
+            governance.delete_space_role({'space_id': sid, 'role_id': 'owner'})['code'],
             'not_found',
         )
-        deleted = space_api.delete_space_role({'space_id': sid, 'role_id': rid})
+        self.assertEqual(
+            governance.delete_space_role({'space_id': sid, 'role_id': 'role_deadbeef'})['code'],
+            'not_found',
+        )
+        deleted = governance.delete_space_role({'space_id': sid, 'role_id': rid})
         self.assertTrue(deleted['success'], deleted)
         self.assertTrue(deleted['deleted'])
         self.assertNotIn(rid, [item['role_id'] for item in deleted['roles']])
@@ -2681,42 +2710,167 @@ class ProfileRolesReactionsTests(unittest.TestCase):
         self.assertIn('profiles', status)
         self.assertIn('roles', status)
         self.assertTrue(any(
-            item['role_id'] == 'owner' and item['name'] == '老板'
+            item['role_id'] == 'admin' and item['name'] == '总管'
             for item in status['roles']
         ))
 
-    def test_space_admin_role_management_uses_policy_admins(self) -> None:
+    def test_space_admin_role_management_is_owner_only(self) -> None:
         env = self._env('rolesadmin', '100.121.25.0/24')
         sid = env['sid']
         owner_store = env['store']
         admin_peer = _add_peer(self._tmp, env, 'rolesadminpeer')
         member_peer = _add_peer(self._tmp, env, 'rolesmemberpeer')
-        granted = owner_store.set_space_admins(
-            sid,
-            [{
-                'account_pub': admin_peer['agent'].account_pub,
-                'permissions': ['manage_channels'],
-            }],
-        )
-        self.assertTrue(granted['success'], granted)
+        _grant_permissions(owner_store, sid, admin_peer['agent'].account_pub, ['manage_channels'])
         bundle = owner_store.export_space_bundle(sid)
         admin_peer['store'].ingest_space_bundle(sid, bundle)
         member_peer['store'].ingest_space_bundle(sid, bundle)
 
-        admin_created = admin_peer['space_api'].upsert_space_role(
+        # Permission identities and assignments are owner-only even for administrators.
+        admin_created = admin_peer['governance'].upsert_space_role(
             {'space_id': sid, 'name': '管理员标签'}
         )
-        self.assertTrue(admin_created['success'], admin_created)
-        admin_deleted = admin_peer['space_api'].delete_space_role(
-            {'space_id': sid, 'role_id': admin_created['role']['role_id']}
-        )
-        self.assertTrue(admin_deleted['success'], admin_deleted)
+        self.assertEqual(admin_created['code'], 'forbidden_owner_only')
+        admin_assign = admin_peer['governance'].set_member_roles({
+            'space_id': sid,
+            'account_pub': member_peer['agent'].account_pub,
+            'role_ids': ['admin'],
+        })
+        self.assertEqual(admin_assign['code'], 'forbidden_owner_only')
 
-        member_denied = member_peer['space_api'].upsert_space_role(
+        member_denied = member_peer['governance'].upsert_space_role(
             {'space_id': sid, 'name': '普通成员标签'}
         )
-        self.assertFalse(member_denied['success'])
-        self.assertEqual(member_denied['code'], 'policy_permission_denied')
+        self.assertEqual(member_denied['code'], 'forbidden_owner_only')
+
+    def test_display_tags_union_permissions_and_member_kick(self) -> None:
+        env = self._env('roleskick', '100.121.26.0/24')
+        sid = env['sid']
+        owner_store = env['store']
+        owner_acct = env['agent'].account_pub
+        senior = _add_peer(self._tmp, env, 'senior_peer')
+        member = _add_peer(self._tmp, env, 'kick_member_peer')
+        second_admin = _add_peer(self._tmp, env, 'second_admin_peer')
+
+        display = owner_store.upsert_space_role(
+            sid, name='高级管理员', kind='display', permissions=[], color='#fb7185', icon='⭐',
+        )['role']
+        self.assertEqual(display['permissions'], [])
+        tagged = owner_store.set_member_roles(sid, member['agent'].account_pub, [display['role_id']])
+        self.assertTrue(tagged['success'], tagged)
+        member['store'].ingest_space_bundle(sid, owner_store.export_space_bundle(sid))
+        member_status = member['space_api'].get_status({'space_id': sid})
+        self.assertFalse(member_status['capabilities']['can_remove_member'])
+        self.assertFalse(member_status['capabilities']['can_manage_channels'])
+        self.assertIn(display['role_id'], member_status['role_assignments'][member['agent'].account_pub])
+
+        # The channel owner may wear display tags but never a permission identity.
+        owner_tag = owner_store.set_member_roles(sid, owner_acct, [display['role_id']])
+        self.assertTrue(owner_tag['success'], owner_tag)
+        with self.assertRaises(MeshError) as owner_perm_ctx:
+            owner_store.set_member_roles(sid, owner_acct, ['senior_admin'])
+        self.assertEqual(owner_perm_ctx.exception.code, 'bad_request')
+
+        # Assigning a real permission identity grants the union of its permissions.
+        role_a = owner_store.upsert_space_role(
+            sid, name='频道管理甲', kind='permission', permissions=['manage_channels'],
+        )['role']
+        role_b = owner_store.upsert_space_role(
+            sid, name='频道管理乙', kind='permission', permissions=['manage_channels'],
+        )['role']
+        owner_store.set_member_roles(
+            sid, senior['agent'].account_pub,
+            ['senior_admin', role_a['role_id'], role_b['role_id'], display['role_id']],
+        )
+        senior['store'].ingest_space_bundle(sid, owner_store.export_space_bundle(sid))
+        senior_status = senior['space_api'].get_status({'space_id': sid})
+        self.assertTrue(senior_status['capabilities']['can_remove_member'])
+        self.assertTrue(senior_status['capabilities']['can_manage_channels'])
+        self.assertTrue(senior_status['capabilities']['can_manage_network'])
+        self.assertFalse(senior_status['capabilities']['can_manage_roles'])
+
+        # Removing one duplicate-permission identity keeps the permission granted by the other.
+        owner_store.set_member_roles(
+            sid, senior['agent'].account_pub,
+            ['senior_admin', role_b['role_id'], display['role_id']],
+        )
+        senior['store'].ingest_space_bundle(sid, owner_store.export_space_bundle(sid))
+        still = senior['space_api'].get_status({'space_id': sid})
+        self.assertTrue(still['capabilities']['can_manage_channels'])
+
+        # A display tag grants no authority, so a high administrator may kick that ordinary member.
+        kicked = senior['governance'].remove_member({
+            'space_id': sid,
+            'account_pub': member['agent'].account_pub,
+        })
+        self.assertTrue(kicked['success'], kicked)
+        owner_store.ingest_space_bundle(sid, senior['store'].export_space_bundle(sid))
+        snap = owner_store.load_space_snapshot(sid)
+        remaining = {m['account_pub'] for m in snap['effective_roster']['members']}
+        self.assertNotIn(member['agent'].account_pub, remaining)
+        assignments = snap['effective_roster']['role_assignments']
+        self.assertNotIn(member['agent'].account_pub, {
+            entry['account_pub'] for entry in assignments
+        })
+
+        # Administrators cannot kick another permission-identity holder, and nobody can kick the owner.
+        _grant_permissions(
+            owner_store, sid, second_admin['agent'].account_pub, ['approve_join'],
+        )
+        senior['store'].ingest_space_bundle(sid, owner_store.export_space_bundle(sid))
+        denied_peer = senior['governance'].remove_member({
+            'space_id': sid,
+            'account_pub': second_admin['agent'].account_pub,
+        })
+        self.assertEqual(denied_peer['code'], 'policy_permission_denied')
+        denied_owner = senior['governance'].remove_member({
+            'space_id': sid,
+            'account_pub': owner_acct,
+        })
+        self.assertEqual(denied_owner['code'], 'bad_request')
+        denied_self = senior['governance'].remove_member({
+            'space_id': sid,
+            'account_pub': senior['agent'].account_pub,
+        })
+        self.assertEqual(denied_self['code'], 'policy_permission_denied')
+
+    def test_add_member_role_is_add_only_and_revocation_advances_policy(self) -> None:
+        env = self._env('rolesadd', '100.121.27.0/24')
+        sid = env['sid']
+        owner_store = env['store']
+        peer = _add_peer(self._tmp, env, 'roles_add_peer')
+        peer_acct = peer['agent'].account_pub
+        tag = owner_store.upsert_space_role(
+            sid, name='夜猫子', kind='display', permissions=[],
+        )['role']
+        added = env['governance'].add_member_role({
+            'space_id': sid,
+            'account_pub': peer_acct,
+            'role_id': tag['role_id'],
+        })
+        self.assertTrue(added['success'], added)
+        self.assertEqual(added['role_ids'], [tag['role_id']])
+        again = env['governance'].add_member_role({
+            'space_id': sid,
+            'account_pub': peer_acct,
+            'role_id': tag['role_id'],
+        })
+        self.assertTrue(again['success'], again)
+        self.assertTrue(again.get('already_assigned'))
+
+        before = owner_store.load_space_snapshot(sid)['policy']['version']
+        granted = _grant_permissions(
+            owner_store, sid, peer_acct, ['remove_member'],
+        )
+        after_grant = owner_store.load_space_snapshot(sid)['policy']['version']
+        self.assertGreater(after_grant, before)
+        peer['store'].ingest_space_bundle(sid, owner_store.export_space_bundle(sid))
+        self.assertTrue(peer['space_api'].get_status({'space_id': sid})['capabilities']['can_remove_member'])
+
+        revoked = owner_store.set_member_roles(sid, peer_acct, [tag['role_id']])
+        self.assertGreater(revoked['policy_version'], after_grant)
+        peer['store'].ingest_space_bundle(sid, owner_store.export_space_bundle(sid))
+        self.assertFalse(peer['space_api'].get_status({'space_id': sid})['capabilities']['can_remove_member'])
+        self.assertIn(granted['role_id'], [item['role_id'] for item in owner_store.load_space_governance(sid)['roles']])
 
     def test_reactions_toggle_limits_channel_map_and_api_validation(self) -> None:
         env = self._env('reactowner', '100.121.30.0/24')

@@ -19,6 +19,7 @@ from .change_notifier import ChangeNotifier
 from .file_plane import SpaceFilePlane
 from .space_dag import (
     SpaceStore,
+    _admin_perms_map,
     _all_devices_map,
     atomic_write_json,
     device_id_of,
@@ -903,11 +904,7 @@ class MeshCoordinator:
                 members_out: List[Dict[str, Any]] = []
                 flat_devices: List[Dict[str, Any]] = []
                 owner_acct = str(policy.get('owner_account') or '')
-                admin_accts = {
-                    str(a.get('account_pub') or '')
-                    for a in (policy.get('admins') or [])
-                    if isinstance(a, dict)
-                }
+                admin_accts = set(_admin_perms_map(policy, eff).keys())
                 for m in eff.get('members') or []:
                     macct = str(m.get('account_pub') or '')
                     mrole = 'owner' if macct == owner_acct else ('admin' if macct in admin_accts else 'member')
@@ -969,14 +966,14 @@ class MeshCoordinator:
         name: str,
         icon: str = '',
         subnet: Optional[str] = None,
-        admins: Optional[List[Dict[str, Any]]] = None,
+        roles: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         self.ensure_listener()
         created = self.store.create_space(
             name=name,
             icon=icon,
             subnet=subnet,
-            admins=admins,
+            roles=roles,
             is_personal=False,
         )
         sid = str(created['space_id'])
@@ -1266,13 +1263,75 @@ class MeshCoordinator:
         self.notifier.bump()
         return res
 
-    def set_space_admins(
+    def load_space_governance(self, space_id: str) -> Dict[str, Any]:
+        return self.store.load_space_governance(space_id)
+
+    def upsert_space_role(
         self,
         space_id: str,
-        admins: List[Dict[str, Any]],
+        *,
+        role_id: Optional[str] = None,
+        name: Any = None,
+        kind: Any = None,
+        permissions: Any = None,
+        color: Any = None,
+        icon: Any = None,
+        position: Any = None,
         base_head_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        res = self.store.set_space_admins(space_id, admins, base_head_id)
+        res = self.store.upsert_space_role(
+            space_id,
+            role_id=role_id,
+            name=name,
+            kind=kind,
+            permissions=permissions,
+            color=color,
+            icon=icon,
+            position=position,
+            base_head_id=base_head_id,
+        )
+        self._wake_sync_and_bump(reconcile_tun=False)
+        return res
+
+    def delete_space_role(
+        self,
+        space_id: str,
+        role_id: Any,
+        base_head_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        res = self.store.delete_space_role(space_id, role_id, base_head_id)
+        self._wake_sync_and_bump(reconcile_tun=False)
+        return res
+
+    def set_member_roles(
+        self,
+        space_id: str,
+        account_pub: Any,
+        role_ids: Any,
+        base_head_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        res = self.store.set_member_roles(space_id, account_pub, role_ids, base_head_id)
+        self._wake_sync_and_bump(reconcile_tun=False)
+        return res
+
+    def add_member_role(
+        self,
+        space_id: str,
+        account_pub: Any,
+        role_id: Any,
+        base_head_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        res = self.store.add_member_role(space_id, account_pub, role_id, base_head_id)
+        self._wake_sync_and_bump(reconcile_tun=False)
+        return res
+
+    def remove_member(
+        self,
+        space_id: str,
+        account_pub: Any,
+        base_head_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        res = self.store.remove_member(space_id, account_pub, base_head_id)
         self._wake_sync_and_bump(reconcile_tun=False)
         return res
 
@@ -1832,7 +1891,7 @@ class MeshCoordinator:
             'can_edit_announcement': False,
             'can_remove_member': False,
             'can_issue_auto': False,
-            'can_set_admins': False,
+            'can_manage_roles': False,
             'can_resolve_conflict': False,
             'can_rotate_subnet': False,
             'can_publish_service': False,

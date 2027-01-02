@@ -1,4 +1,4 @@
-"""Mutable account profiles, sha256-cached small avatars, space custom roles/tags, and message reactions."""
+"""Mutable account profiles, sha256-cached small avatars, and message reactions."""
 
 from __future__ import annotations
 
@@ -22,8 +22,6 @@ MAX_BANNER_BYTES = 512 * 1024
 AVATAR_MIMES = frozenset({'image/png', 'image/jpeg', 'image/webp'})
 MAX_DISPLAY_NAME_LEN = 40
 MAX_BIO_LEN = 200
-MAX_ROLE_NAME_LEN = 32
-MAX_ROLE_ICON_LEN = 8
 MAX_REACTION_EMOJI_LEN = 16
 MAX_REACTIONS_PER_MESSAGE = 24
 MAX_ACCOUNT_REACTION_MESSAGES = 1000
@@ -31,15 +29,6 @@ MAX_ACCOUNT_REACTION_MESSAGES = 1000
 _SPACE_ID_RE = re.compile(r'^[0-9a-f]{32}$')
 _CHANNEL_ID_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,31}$')
 _HEX64_RE = re.compile(r'^[0-9a-f]{64}$')
-_ROLE_ID_RE = re.compile(r'^role_[0-9a-f]{8}$')
-_COLOR_RE = re.compile(r'^#[0-9a-fA-F]{6}$')
-
-_SYSTEM_ROLE_DEFAULTS: Dict[str, Dict[str, Any]] = {
-    'owner': {'name': '群主', 'position': 0},
-    'admin': {'name': '管理员', 'position': 1},
-    'member': {'name': '成员', 'position': 99},
-}
-SYSTEM_ROLE_IDS = frozenset(_SYSTEM_ROLE_DEFAULTS)
 
 _LOCKS_GUARD = threading.Lock()
 _LOCKS: Dict[str, threading.RLock] = {}
@@ -121,40 +110,8 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
                 except OSError:
                     pass
             raise MeshError('storage_error', f'写入存储失败 ({path.name}): {exc}') from exc
-
-
-def _normalize_role(role_id: str, raw: Any) -> Dict[str, Any]:
-    default = _SYSTEM_ROLE_DEFAULTS.get(role_id, {'name': role_id, 'position': 50})
-    src: Dict[str, Any] = raw if isinstance(raw, dict) else {}
-    raw_name = src.get('name')
-    name = raw_name.strip() if isinstance(raw_name, str) else ''
-    if not name:
-        name = str(default['name'])
-    name = name[:MAX_ROLE_NAME_LEN]
-    raw_color = src.get('color')
-    color = raw_color if isinstance(raw_color, str) else ''
-    if color and not _COLOR_RE.fullmatch(color):
-        color = ''
-    raw_icon = src.get('icon')
-    icon = raw_icon if isinstance(raw_icon, str) else ''
-    if len(icon) > MAX_ROLE_ICON_LEN:
-        icon = icon[:MAX_ROLE_ICON_LEN]
-    raw_pos = src.get('position')
-    if _is_strict_int(raw_pos) and int(raw_pos) >= 0:
-        position = int(raw_pos)
-    else:
-        position = int(default['position'])
-    return {
-        'role_id': role_id,
-        'name': name,
-        'color': color,
-        'icon': icon,
-        'position': position,
-    }
-
-
 class ProfileRoleStore:
-    """Persistent account profiles + cached avatars, space roles/tags, and emoji reactions."""
+    """Persistent account profiles + cached avatars and emoji reactions."""
 
     def __init__(self, source: Any = None, *, root: Any = None, store: Any = None) -> None:
         if store is not None:
@@ -194,23 +151,6 @@ class ProfileRoleStore:
         ):
             raise MeshError('policy_permission_denied', '仅空间成员可执行此操作')
         return eff
-
-    def require_space_admin(self, account_pub: str, space_id: str) -> None:
-        eff = self.require_space_member(account_pub, space_id)
-        if self.space_store is None:
-            raise MeshError('space_not_found', f'空间存储不可用: {space_id}')
-        snap = self.space_store.load_space_snapshot(space_id)
-        policy = snap.get('policy') if isinstance(snap, dict) else None
-        policy_map = policy if isinstance(policy, dict) else {}
-        owner = str(policy_map.get('owner_account') or eff.get('owner_account') or '')
-        if account_pub == owner:
-            return
-        admins = policy_map.get('admins') or []
-        if not any(
-            isinstance(a, dict) and str(a.get('account_pub') or '') == account_pub
-            for a in admins
-        ):
-            raise MeshError('policy_permission_denied', '仅群主或管理员可管理空间身份组与标签')
 
     # ── profiles & small avatars ───────────────────────────────────────────
 
@@ -547,255 +487,6 @@ class ProfileRoleStore:
                 atomic_write_json(path, profiles)
                 changed = True
         return changed
-
-    # ── space custom roles / tags ──────────────────────────────────────────
-
-    def _roles_path(self, space_id: Any) -> Path:
-        sid = _validate_space_id(space_id)
-        return self.root / 'spaces' / sid / 'roles.json'
-
-    def _load_roles_doc(self, space_id: str) -> Dict[str, Any]:
-        raw = read_json_or(self._roles_path(space_id), {})
-        src = raw if isinstance(raw, dict) else {}
-        stored = src.get('roles')
-        roles: Dict[str, Dict[str, Any]] = {}
-        for rid in _SYSTEM_ROLE_DEFAULTS:
-            raw_role = stored.get(rid) if isinstance(stored, dict) else None
-            roles[rid] = _normalize_role(rid, raw_role)
-        if isinstance(stored, dict):
-            for rid, raw_role in stored.items():
-                if not isinstance(rid, str) or rid in roles or not _ROLE_ID_RE.fullmatch(rid):
-                    continue
-                roles[rid] = _normalize_role(rid, raw_role)
-        member_roles: Dict[str, List[str]] = {}
-        assignments = src.get('member_roles')
-        if isinstance(assignments, dict):
-            for acct, raw_ids in assignments.items():
-                if not isinstance(acct, str) or not acct or not isinstance(raw_ids, list):
-                    continue
-                cleaned: List[str] = []
-                for rid in raw_ids:
-                    if (
-                        isinstance(rid, str)
-                        and rid in roles
-                        and rid not in SYSTEM_ROLE_IDS
-                        and rid not in cleaned
-                    ):
-                        cleaned.append(rid)
-                if cleaned:
-                    member_roles[acct] = cleaned
-        return {'version': 1, 'roles': roles, 'member_roles': member_roles}
-
-    def _system_members(self, space_id: str) -> Dict[str, List[str]]:
-        empty = {'owner': [], 'admin': [], 'member': []}
-        store = self.space_store
-        if store is None:
-            return empty
-        try:
-            snap = store.load_space_snapshot(space_id)
-        except Exception:
-            return empty
-        policy = snap.get('policy') if isinstance(snap, dict) else None
-        eff = snap.get('effective_roster') if isinstance(snap, dict) else None
-        owner = ''
-        admins: List[str] = []
-        members: List[str] = []
-        if isinstance(policy, dict):
-            owner = str(policy.get('owner_account') or '')
-            raw_admins = policy.get('admins')
-            if isinstance(raw_admins, list):
-                for item in raw_admins:
-                    if isinstance(item, dict) and isinstance(item.get('account_pub'), str):
-                        admins.append(item['account_pub'])
-        if isinstance(eff, dict) and isinstance(eff.get('members'), list):
-            for item in eff['members']:
-                if isinstance(item, dict) and isinstance(item.get('account_pub'), str):
-                    members.append(item['account_pub'])
-        admin_set = sorted({acct for acct in admins if acct and acct != owner})
-        member_set = sorted({
-            acct for acct in members
-            if acct and acct != owner and acct not in admin_set
-        })
-        return {
-            'owner': [owner] if owner else [],
-            'admin': admin_set,
-            'member': member_set,
-        }
-
-    def list_space_roles(self, space_id: str) -> List[Dict[str, Any]]:
-        path = self._roles_path(space_id)
-        with _lock_for(path):
-            doc = self._load_roles_doc(space_id)
-        roles: Dict[str, Dict[str, Any]] = doc['roles']
-        member_roles: Dict[str, List[str]] = doc['member_roles']
-        system_members = self._system_members(space_id)
-        custom_members: Dict[str, List[str]] = {
-            rid: [] for rid in roles if rid not in SYSTEM_ROLE_IDS
-        }
-        for acct, rids in member_roles.items():
-            for rid in rids:
-                if rid in custom_members:
-                    custom_members[rid].append(acct)
-        out: List[Dict[str, Any]] = []
-        for rid, role in roles.items():
-            is_system = rid in SYSTEM_ROLE_IDS
-            accounts = (
-                system_members.get(rid, [])
-                if is_system
-                else sorted(custom_members.get(rid, []))
-            )
-            out.append({
-                'role_id': rid,
-                'name': str(role.get('name') or ''),
-                'color': str(role.get('color') or ''),
-                'icon': str(role.get('icon') or ''),
-                'position': int(role.get('position') or 0),
-                'is_system': is_system,
-                'member_accounts': accounts,
-            })
-        out.sort(key=lambda item: (int(item['position']), str(item['role_id'])))
-        return out
-
-    def upsert_space_role(
-        self,
-        space_id: str,
-        role_id: Any = None,
-        name: Any = None,
-        color: Any = None,
-        icon: Any = None,
-        position: Any = None,
-    ) -> Dict[str, Any]:
-        path = self._roles_path(space_id)
-        if role_id is not None and not isinstance(role_id, str):
-            raise MeshError('bad_request', 'role_id 必须是字符串')
-        requested_id = role_id.strip() if isinstance(role_id, str) else ''
-        if requested_id and requested_id not in SYSTEM_ROLE_IDS and not _ROLE_ID_RE.fullmatch(requested_id):
-            raise MeshError('bad_request', '自定义角色 ID 必须为 role_<8位小写十六进制>')
-        with _lock_for(path):
-            doc = self._load_roles_doc(space_id)
-            roles: Dict[str, Dict[str, Any]] = doc['roles']
-            rid = requested_id
-            existing = roles.get(rid) if rid else None
-            if name is None:
-                if existing is None:
-                    raise MeshError('bad_request', '角色名称不能为空')
-                new_name = str(existing.get('name') or '')
-            else:
-                if not isinstance(name, str):
-                    raise MeshError('bad_request', '角色名称必须是字符串')
-                clean_name = name.strip()
-                if not (1 <= len(clean_name) <= MAX_ROLE_NAME_LEN):
-                    raise MeshError('bad_request', '角色名称长度需为 1~32 个字符')
-                new_name = clean_name
-            if color is None:
-                new_color = str(existing.get('color') or '') if existing else ''
-            else:
-                if not isinstance(color, str):
-                    raise MeshError('bad_request', '角色颜色必须是字符串')
-                if color != '' and not _COLOR_RE.fullmatch(color):
-                    raise MeshError('bad_request', '角色颜色必须为空串或 #rrggbb')
-                new_color = color
-            if icon is None:
-                new_icon = str(existing.get('icon') or '') if existing else ''
-            else:
-                if not isinstance(icon, str):
-                    raise MeshError('bad_request', '角色图标必须是字符串')
-                if len(icon) > MAX_ROLE_ICON_LEN:
-                    raise MeshError('bad_request', '角色图标最多 8 个字符')
-                new_icon = icon
-            if position is None:
-                new_position = int(existing.get('position') or 0) if existing else 50
-            else:
-                if not _is_strict_int(position) or int(position) < 0:
-                    raise MeshError('bad_request', '角色排序位置必须是非负整数')
-                new_position = int(position)
-            if not rid:
-                rid = f'role_{uuid.uuid4().hex[:8]}'
-                while rid in roles:
-                    rid = f'role_{uuid.uuid4().hex[:8]}'
-            roles[rid] = {
-                'role_id': rid,
-                'name': new_name,
-                'color': new_color,
-                'icon': new_icon,
-                'position': new_position,
-            }
-            atomic_write_json(path, doc)
-        for item in self.list_space_roles(space_id):
-            if item['role_id'] == rid:
-                return item
-        return {
-            'role_id': rid,
-            'name': new_name,
-            'color': new_color,
-            'icon': new_icon,
-            'position': new_position,
-            'is_system': rid in SYSTEM_ROLE_IDS,
-            'member_accounts': [],
-        }
-
-    def delete_space_role(self, space_id: str, role_id: Any) -> Dict[str, Any]:
-        path = self._roles_path(space_id)
-        if not isinstance(role_id, str) or not role_id.strip():
-            raise MeshError('bad_request', '缺少 role_id')
-        rid = role_id.strip()
-        if rid in SYSTEM_ROLE_IDS:
-            raise MeshError('bad_request', '系统内置角色不可删除')
-        if not _ROLE_ID_RE.fullmatch(rid):
-            raise MeshError('bad_request', '非法角色标识')
-        with _lock_for(path):
-            doc = self._load_roles_doc(space_id)
-            roles: Dict[str, Dict[str, Any]] = doc['roles']
-            if rid not in roles:
-                raise MeshError('not_found', f'角色不存在: {rid}')
-            roles.pop(rid, None)
-            member_roles: Dict[str, List[str]] = doc['member_roles']
-            for acct, rids in list(member_roles.items()):
-                kept = [item for item in rids if item != rid]
-                if kept:
-                    member_roles[acct] = kept
-                else:
-                    member_roles.pop(acct, None)
-            atomic_write_json(path, doc)
-        return {
-            'success': True,
-            'space_id': space_id,
-            'role_id': rid,
-            'deleted': True,
-        }
-
-    def set_member_roles(self, space_id: str, account_pub: Any, role_ids: Any) -> Dict[str, Any]:
-        path = self._roles_path(space_id)
-        acct = _validate_account_pub(account_pub)
-        if not isinstance(role_ids, list):
-            raise MeshError('bad_request', 'role_ids 必须是数组')
-        cleaned: List[str] = []
-        for item in role_ids:
-            if not isinstance(item, str) or not item.strip():
-                raise MeshError('bad_request', '角色 ID 必须是字符串')
-            rid = item.strip()
-            if rid not in cleaned:
-                cleaned.append(rid)
-        with _lock_for(path):
-            doc = self._load_roles_doc(space_id)
-            roles: Dict[str, Dict[str, Any]] = doc['roles']
-            for rid in cleaned:
-                if rid in SYSTEM_ROLE_IDS:
-                    raise MeshError('bad_request', f'不能分配系统内置角色: {rid}')
-                if rid not in roles:
-                    raise MeshError('bad_request', f'角色不存在: {rid}')
-            member_roles: Dict[str, List[str]] = doc['member_roles']
-            if cleaned:
-                member_roles[acct] = cleaned
-            else:
-                member_roles.pop(acct, None)
-            atomic_write_json(path, doc)
-        return {
-            'success': True,
-            'space_id': space_id,
-            'account_pub': acct,
-            'role_ids': list(cleaned),
-        }
 
     # ── message emoji reactions ────────────────────────────────────────────
 

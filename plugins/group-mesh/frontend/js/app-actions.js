@@ -18,6 +18,13 @@
   var refresh = App.refresh;
   var freshnessChanged = App.freshnessChanged;
   var openRolesModal = App.openRolesModal;
+  var openMemberRolesModal = App.openMemberRolesModal;
+  var selectMemberRoleAccount = App.selectMemberRoleAccount;
+  var setMemberRoleChecked = App.setMemberRoleChecked;
+  var addMemberRole = App.addMemberRole;
+  var kickMember = App.kickMember;
+  var removeRoleById = App.removeRoleById;
+  var syncRoleKindEditor = App.syncRoleKindEditor;
   var resetRoleEditor = App.resetRoleEditor;
   var saveRoleFromEditor = App.saveRoleFromEditor;
   var findRoleById = App.findRoleById;
@@ -182,9 +189,12 @@
         pushChrome();
       });
     }
-    var openRolesBtn = el('btn-open-roles-modal');
-    if (openRolesBtn) {
-      openRolesBtn.addEventListener('click', openRolesModal);
+    var memberRolesSearch = el('member-roles-search');
+    if (memberRolesSearch) {
+      memberRolesSearch.addEventListener('input', function () {
+        state.memberRolesQuery = memberRolesSearch.value || '';
+        if (typeof App.renderMemberRolesList === 'function') { App.renderMemberRolesList(); }
+      });
     }
 
     // 个人资料编辑表单（头像/横幅裁剪与资料字段）
@@ -211,14 +221,21 @@
     if (resetRoleBtn) {
       resetRoleBtn.addEventListener('click', resetRoleEditor);
     }
+    if (el('role-edit-kind')) {
+      el('role-edit-kind').addEventListener('change', function () {
+        if (syncRoleKindEditor) { syncRoleKindEditor(); }
+      });
+    }
 
     document.addEventListener('click', function (ev) {
       var pop = el('profile-popover');
       if (!pop || pop.hidden) { return; }
-      if (ev.target && typeof ev.target.closest === 'function') {
-        if (ev.target.closest('#profile-popover') || ev.target.closest('[data-open-profile]')) {
-          return;
-        }
+      var path = typeof ev.composedPath === 'function' ? ev.composedPath() : [];
+      if (path.indexOf(pop) >= 0 || (pop.contains && ev.target && pop.contains(ev.target))) {
+        return;
+      }
+      if (ev.target && typeof ev.target.closest === 'function' && ev.target.closest('[data-open-profile]')) {
+        return;
       }
       hideProfilePopover();
     });
@@ -420,6 +437,24 @@
     var appRoot = el('app');
     if (appRoot) {
       appRoot.addEventListener('click', handleDelegatedClick);
+      appRoot.addEventListener('change', handleDelegatedChange);
+    }
+  }
+
+  function handleDelegatedChange(ev) {
+    var target = ev.target;
+    if (!target || typeof target.closest !== 'function') { return; }
+    var roleCheck = target.closest('[data-member-role-check]');
+    if (roleCheck) {
+      setMemberRoleChecked(
+        roleCheck.getAttribute('data-member-acct') || '',
+        roleCheck.getAttribute('data-role-id') || '',
+        Boolean(roleCheck.checked)
+      );
+      return;
+    }
+    if (target.closest('#role-edit-kind') && syncRoleKindEditor) {
+      syncRoleKindEditor();
     }
   }
 
@@ -462,8 +497,37 @@
       return;
     }
 
-    if (target.closest('#btn-profile-manage-roles')) {
+    var quickAddBtn = target.closest('[data-add-member-role]');
+    if (quickAddBtn) {
+      addMemberRole(
+        quickAddBtn.getAttribute('data-member-acct') || '',
+        quickAddBtn.getAttribute('data-add-member-role') || ''
+      );
+      return;
+    }
+
+    var openMemberRolesBtn = target.closest('[data-open-member-roles]');
+    if (openMemberRolesBtn) {
+      var targetAcct = openMemberRolesBtn.getAttribute('data-open-member-roles') || '';
+      openMemberRolesModal();
+      if (targetAcct && targetAcct !== '1') { selectMemberRoleAccount(targetAcct); }
+      return;
+    }
+
+    if (target.closest('[data-open-identity-groups]')) {
       openRolesModal();
+      return;
+    }
+
+    var memberRoleRow = target.closest('[data-member-role-acct]');
+    if (memberRoleRow) {
+      selectMemberRoleAccount(memberRoleRow.getAttribute('data-member-role-acct') || '');
+      return;
+    }
+
+    var kickBtn = target.closest('[data-kick-member]');
+    if (kickBtn) {
+      kickMember(kickBtn.getAttribute('data-kick-member') || '');
       return;
     }
 
@@ -485,24 +549,7 @@
     var deleteRoleBtn = target.closest('[data-delete-role]');
     if (deleteRoleBtn && state.activeSpaceId) {
       var delId = deleteRoleBtn.getAttribute('data-delete-role') || '';
-      var targetRole = findRoleById(delId);
-      confirmAction('确定删除自定义标签「' + ((targetRole && targetRole.name) || delId) + '」？', true).then(function (ok) {
-        if (!ok) { return; }
-        call('delete_space_role', { space_id: state.activeSpaceId, role_id: delId }).then(function (res) {
-          if (!res || res.success === false) {
-            if (res && res.code === 'unsupported') {
-              toast('当前版本后端暂不支持删除自定义标签');
-              return;
-            }
-            showError((res && res.error) || '删除标签失败');
-            return;
-          }
-          if (state.editingRoleId === delId) { resetRoleEditor(); }
-          toast('已删除自定义标签');
-          loadSpaceRoles(state.activeSpaceId);
-          refresh();
-        }).catch(function (err) { showError(String(err)); });
-      });
+      removeRoleById(delId);
       return;
     }
 
@@ -795,31 +842,6 @@
         }
         if (el('rotate-subnet-input')) { el('rotate-subnet-input').value = ''; }
         toast('已轮换虚拟网段至 ' + res.subnet);
-        refresh();
-      }).catch(function (err) { showError(String(err)); });
-      return;
-    }
-
-    if (target.closest('#btn-save-admins') && state.activeSpaceId) {
-      var rows = document.querySelectorAll('[data-admin-acct]');
-      var admins = [];
-      for (var i = 0; i < rows.length; i += 1) {
-        var acctPub = rows[i].getAttribute('data-admin-acct') || '';
-        var checks = rows[i].querySelectorAll('[data-perm-key]:checked');
-        var perms = [];
-        for (var j = 0; j < checks.length; j += 1) {
-          perms.push(checks[j].getAttribute('data-perm-key'));
-        }
-        if (acctPub && perms.length) {
-          admins.push({ account_pub: acctPub, permissions: perms });
-        }
-      }
-      call('set_space_admins', { space_id: state.activeSpaceId, admins: admins }).then(function (res) {
-        if (!res || res.success === false) {
-          showError((res && res.error) || '保存管理员权限策略失败');
-          return;
-        }
-        toast('已签发新版空间管理员策略');
         refresh();
       }).catch(function (err) { showError(String(err)); });
       return;

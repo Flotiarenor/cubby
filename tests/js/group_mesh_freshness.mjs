@@ -127,7 +127,10 @@ function makeStatus(overrides = {}) {
         devices: [{ device_key: 'dkey_alice_pc', device_name: 'Alice-PC', vip: '100.88.14.1' }],
       }],
     },
-    policy: { space_id: SID_A, version: 1, owner_account: 'acct_alice', disbanded: false, admins: [] },
+    policy: { space_id: SID_A, version: 1, owner_account: 'acct_alice', disbanded: false, roles: [] },
+    roles: [],
+    role_assignments: {},
+    role_head_id: 'h1',
     pending_requests: [],
     pair_requests: [],
     services: [{
@@ -144,7 +147,7 @@ function makeStatus(overrides = {}) {
     capabilities: {
       can_write_roster: true, can_approve: true, can_reject: true,
       can_edit_announcement: true, can_remove_member: true, can_issue_auto: true,
-      can_set_admins: true, can_resolve_conflict: false, can_rotate_subnet: true,
+      can_manage_roles: true, can_resolve_conflict: false, can_rotate_subnet: true,
       can_publish_service: true, can_toggle_tun: true, can_pair_devices: true,
     },
     tun: {
@@ -337,7 +340,7 @@ function bootHarness(options = {}) {
   check('顶栏 members 动作展开按人聚合成员侧栏', drawer.hidden === false && env.lastChrome().actions.members.active === true);
 }
 
-// 4. 管理员权限委派同时展示并保留频道管理与局域网发现权限
+// 4. 空间治理只展示身份入口，不再出现按人勾选的旧管理员委派
 {
   const governanceStatus = makeStatus({
     roster: {
@@ -362,22 +365,40 @@ function bootHarness(options = {}) {
       version: 2,
       owner_account: 'acct_alice',
       disbanded: false,
-      admins: [{
-        account_pub: 'acct_bob',
+      roles: [{
+        role_id: 'admin',
+        name: '管理员',
+        kind: 'permission',
         permissions: ['manage_channels', 'manage_network'],
+        color: '#f59e0b',
+        icon: '🛡️',
+        position: 10,
       }],
     },
+    roles: [{
+      role_id: 'admin',
+      name: '管理员',
+      kind: 'permission',
+      permissions: ['manage_channels', 'manage_network'],
+      color: '#f59e0b',
+      icon: '🛡️',
+      position: 10,
+      member_accounts: ['acct_bob'],
+    }],
+    role_assignments: { acct_bob: ['admin'] },
   });
   const env = bootHarness({ statuses: [governanceStatus] });
   await tick(20);
   const html = env.document.getElementById('governance-body').innerHTML;
   check(
-    '管理员委派展示频道与局域网发现权限',
-    html.includes('data-perm-key="manage_channels" checked')
-      && html.includes('data-perm-key="manage_network" checked')
-      && html.includes('管理频道')
-      && html.includes('管理局域网发现'),
+    '空间治理展示身份组权限管理与角色标签管理入口',
+    html.includes('data-open-identity-groups="1"')
+      && html.includes('data-open-member-roles="1"')
+      && html.includes('身份组权限管理')
+      && html.includes('角色标签管理')
+      && !html.includes('data-admin-acct'),
   );
 }
 
 console.log('group_mesh_freshness: ALL PASSED');
+process.exit(0);

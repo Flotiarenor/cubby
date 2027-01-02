@@ -51,7 +51,7 @@
           "id": "security",
           "collapsible": true,
           "items": [
-            { "id": "diagnostics", "label": "网络与诊断", "icon": "icon:stethoscope" }
+            { "id": "diagnostics", "label": "安全与网络诊断", "icon": "icon:stethoscope" }
           ]
         }
       ],

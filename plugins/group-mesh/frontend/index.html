@@ -188,10 +188,10 @@
               </div>
             </section>
 
-            <!-- 频道 4：网络与诊断 -->
+            <!-- 频道 4：安全与网络诊断 -->
             <section class="gm-panel" data-panel="diagnostics" id="panel-diagnostics"
-                     data-title="网络与诊断"
-                     data-sub="账号与安全、设备配对、恢复包、管理员授权与虚拟网段">
+                     data-title="安全与网络诊断"
+                     data-sub="账号与安全、设备配对、恢复包、身份治理与虚拟网段">
               <div class="gm-page-inner">
                 <div class="gm-grid">
                   <section class="gm-card">
@@ -245,7 +245,6 @@
           <div class="gm-drawer-head">
             <h3 id="member-drawer-title">空间成员</h3>
             <div class="gm-drawer-head-actions">
-              <button type="button" class="btn btn-sm gm-drawer-icon-btn" id="btn-open-roles-modal" title="管理角色与标签" aria-label="管理角色与标签" hidden>角色</button>
               <button type="button" class="btn btn-sm" id="btn-close-members" aria-label="收起成员列表">收起</button>
             </div>
           </div>
@@ -673,13 +672,13 @@
       </div>
     </div>
 
-    <!-- 弹窗：自定义角色与标签管理（支持重命名系统角色与新建/删除标签） -->
+    <!-- 弹窗：身份组权限管理（仅频道主可定义权限身份与展示标签） -->
     <div id="roles-modal" class="modal">
       <div class="modal-box gm-modal-box gm-roles-modal-box obx-anim-scale">
         <div class="gm-modal-head">
           <div class="gm-modal-title-wrap">
-            <h3>角色与标签</h3>
-            <p class="gm-modal-sub">自定义成员分组标题、配色与图标；系统角色也可重命名</p>
+            <h3>身份组权限管理</h3>
+            <p class="gm-modal-sub">权限身份与展示标签；只有频道主可以定义和修改，展示标签不带任何权限</p>
           </div>
           <button type="button" class="gm-modal-close" data-close-modal="roles-modal" aria-label="关闭">×</button>
         </div>
@@ -689,6 +688,13 @@
             <h4 class="gm-modal-section-title" id="role-editor-title">新建自定义标签</h4>
             <div class="gm-form-grid">
               <label class="gm-field">
+                <span>类型</span>
+                <select id="role-edit-kind">
+                  <option value="permission">权限身份（携带权限）</option>
+                  <option value="display" selected>展示标签（不带权限）</option>
+                </select>
+              </label>
+              <label class="gm-field">
                 <span>名称</span>
                 <input type="text" id="role-edit-name" maxlength="24" placeholder="例如：建筑师 / 深夜党">
               </label>
@@ -696,6 +702,10 @@
                 <span>图标（emoji 或短字）</span>
                 <input type="text" id="role-edit-icon" maxlength="4" placeholder="可选，1–2 个字符或表情">
               </label>
+            </div>
+            <div class="gm-field" id="role-edit-permissions-wrap">
+              <span>权限集合</span>
+              <div id="role-edit-permissions" class="gm-perm-checks"></div>
             </div>
             <div class="gm-emoji-swatches" id="role-icon-swatches"></div>
             <div class="gm-field">
@@ -707,12 +717,35 @@
             </div>
             <div class="gm-actions gm-role-editor-actions">
               <button type="button" class="btn btn-sm" id="btn-role-reset" hidden>取消编辑</button>
-              <button type="button" class="btn btn-sm btn-primary" id="btn-role-save">添加标签</button>
+              <button type="button" class="btn btn-sm btn-primary" id="btn-role-save">添加身份</button>
             </div>
           </div>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn" data-close-modal="roles-modal">完成</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 弹窗：角色标签管理（全部成员、搜索、成员详情、复选框、踢出） -->
+    <div id="member-roles-modal" class="modal">
+      <div class="modal-box gm-modal-box gm-member-roles-modal-box obx-anim-scale">
+        <div class="gm-modal-head">
+          <div class="gm-modal-title-wrap">
+            <h3>角色标签管理</h3>
+            <p class="gm-modal-sub">展示全部成员，搜索并进入成员详情调整身份与展示标签；踢出按移除成员权限显示</p>
+          </div>
+          <button type="button" class="gm-modal-close" data-close-modal="member-roles-modal" aria-label="关闭">×</button>
+        </div>
+        <div class="modal-body gm-member-roles-layout">
+          <aside class="gm-member-roles-side">
+            <input type="search" id="member-roles-search" class="gm-member-roles-search" placeholder="搜索昵称、账号或设备" autocomplete="off">
+            <div id="member-roles-list" class="gm-member-roles-list"></div>
+          </aside>
+          <section id="member-roles-detail" class="gm-member-roles-detail"></section>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn" data-close-modal="member-roles-modal">完成</button>
         </div>
       </div>
     </div>

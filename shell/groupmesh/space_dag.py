@@ -18,6 +18,17 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from .agent_bridge import AgentBridge, MeshError
+from .space_roles import (
+    MAX_ROLES_PER_MEMBER,
+    ROLE_ID_RE,
+    admin_perms_from_roles,
+    assignments_to_map,
+    default_space_roles,
+    normalize_role_assignments,
+    normalize_role_definition,
+    normalize_role_definitions,
+    role_definitions_by_id,
+)
 from .subnet_pool import (
     allocate_next_vip,
     pick_free_subnet,
@@ -32,16 +43,6 @@ TIER2_INVITE_MAX_BYTES = 16 * 1024
 MAX_PENDING_REQUESTS = 32
 MAX_PENDING_ITEM_BYTES = 16 * 1024
 PENDING_TTL_SECONDS = 7 * 86400
-VALID_ADMIN_PERMS = frozenset({
-    'announcement',
-    'approve_join',
-    'reject_join',
-    'remove_member',
-    'issue_auto_invite',
-    'manage_channels',
-    'manage_network',
-})
-
 _ADMIN_FIELD_PERMISSIONS: Dict[str, str] = {
     'announcement': 'announcement',
     'channels': 'manage_channels',
@@ -277,17 +278,20 @@ def _all_devices_map(roster: Dict[str, Any]) -> Dict[str, Tuple[str, Dict[str, A
     return out
 
 
-def _admin_perms_map(policy: Dict[str, Any]) -> Dict[str, Set[str]]:
-    out: Dict[str, Set[str]] = {}
-    for item in policy.get('admins') or []:
-        if isinstance(item, dict) and isinstance(item.get('account_pub'), str):
-            perms = {
-                str(p)
-                for p in (item.get('permissions') or [])
-                if str(p) in VALID_ADMIN_PERMS
-            }
-            out[item['account_pub']] = perms
-    return out
+def _admin_perms_map(
+    policy: Dict[str, Any],
+    roster: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Set[str]]:
+    if not isinstance(roster, dict):
+        return {}
+    return {
+        acct: perms
+        for acct, perms in admin_perms_from_roles(
+            policy,
+            roster.get('role_assignments') or [],
+        ).items()
+        if acct != str(policy.get('owner_account') or '')
+    }
 
 
 class SpaceStore:
@@ -403,7 +407,7 @@ class SpaceStore:
             obj = read_json_or(path, None)
             if isinstance(obj, dict):
                 schema = obj.get('schema')
-                if isinstance(schema, str) and schema != 'cubby.space-policy/2':
+                if isinstance(schema, str) and schema != 'cubby.space-policy/3':
                     raise MeshError(
                         'unsupported_schema',
                         f'策略 schema 不受支持: {schema}',
@@ -420,7 +424,7 @@ class SpaceStore:
             obj = read_json_or(path, None)
             if isinstance(obj, dict):
                 schema = obj.get('schema')
-                if isinstance(schema, str) and schema != 'cubby.space-roster/2':
+                if isinstance(schema, str) and schema != 'cubby.space-roster/3':
                     raise MeshError(
                         'unsupported_schema',
                         f'名单 schema 不受支持: {schema}',
@@ -580,6 +584,14 @@ class SpaceStore:
                 ):
                     raise MeshError('invalid_proof', '设备条目公钥与已认证 DeviceCert 不一致')
 
+        roles_by_id = role_definitions_by_id(policy)
+        normalize_role_assignments(
+            roster.get('role_assignments'),
+            roles=roles_by_id,
+            member_accounts=seen_accounts,
+            owner_account=owner_account,
+        )
+
         parents = [str(p) for p in (roster.get('parents') or [])]
         parent_objs: List[Dict[str, Any]] = []
         for pid in parents:
@@ -603,7 +615,8 @@ class SpaceStore:
 
         is_owner = writer_account == owner_account
         writer_is_primary = str(writer_cert.get('role') or '') == 'primary'
-        admin_map = _admin_perms_map(policy)
+        parent_roster = parent_objs[0] if len(parent_objs) == 1 else None
+        admin_map = _admin_perms_map(policy, parent_roster) if parent_roster else {}
         is_admin = writer_account in admin_map
 
         if not parents:
@@ -665,6 +678,8 @@ class SpaceStore:
         for field in sorted(changed_fields):
             if field in _ADMIN_METADATA_FIELDS or field == 'members':
                 continue
+            if field == 'role_assignments':
+                continue
             required_perm = _ADMIN_FIELD_PERMISSIONS.get(field)
             if required_perm is None:
                 raise MeshError('policy_permission_denied', f'管理员无权修改 {field}')
@@ -680,6 +695,24 @@ class SpaceStore:
         for pacct in protected_accounts:
             if base_members.get(pacct) != new_members.get(pacct):
                 raise MeshError('policy_permission_denied', '管理员无权增删或修改群主与管理员设备')
+
+        base_assignments = assignments_to_map(base.get('role_assignments') or [])
+        new_assignments = assignments_to_map(roster.get('role_assignments') or [])
+        for assigned_acct in set(base_assignments) | set(new_assignments):
+            old_ids = base_assignments.get(assigned_acct)
+            new_ids = new_assignments.get(assigned_acct)
+            if old_ids == new_ids:
+                continue
+            removed_with_member = (
+                assigned_acct in base_members
+                and assigned_acct not in new_members
+                and new_ids is None
+            )
+            if not removed_with_member:
+                raise MeshError(
+                    'policy_permission_denied',
+                    '只有频道主可以分配或撤销成员身份',
+                )
 
         all_accts = (set(base_members.keys()) | set(new_members.keys())) - protected_accounts
         for acct in all_accts:
@@ -709,7 +742,7 @@ class SpaceStore:
         name: str,
         icon: str = '',
         subnet: Optional[str] = None,
-        admins: Optional[List[Dict[str, Any]]] = None,
+        roles: Optional[List[Dict[str, Any]]] = None,
         is_personal: bool = False,
     ) -> Dict[str, Any]:
         ident = self.agent.call_json('crypto.get_public_identity')
@@ -732,16 +765,18 @@ class SpaceStore:
         vip = allocate_next_vip(chosen_subnet, [])
         ts = now_ts()
 
-        norm_admins = _normalize_admins_input(admins or [], str(ident['account_pub']))
+        norm_roles = normalize_role_definitions(
+            roles if roles is not None else default_space_roles()
+        )
         policy_res = self.agent.call_json(
             'crypto.sign_space_policy',
             {
-                'schema': 'cubby.space-policy/2',
+                'schema': 'cubby.space-policy/3',
                 'space_id': space_id,
                 'version': 1,
                 'prev_policy_id': '',
                 'disbanded': False,
-                'admins': norm_admins,
+                'roles': norm_roles,
                 'created_at': ts,
             },
         )
@@ -766,7 +801,7 @@ class SpaceStore:
         roster_res = self.agent.call_json(
             'crypto.sign_space_roster',
             {
-                'schema': 'cubby.space-roster/2',
+                'schema': 'cubby.space-roster/3',
                 'space_id': space_id,
                 'name': clean_name,
                 'subnet': chosen_subnet,
@@ -778,6 +813,7 @@ class SpaceStore:
                 'owner_account': ident['account_pub'],
                 'announcement': '个人多设备专属互联空间' if is_personal else '',
                 'members': members,
+                'role_assignments': [],
                 'lan_discovery_enabled': False,
                 'channels': default_space_channels(ts),
                 'writer_account': ident['account_pub'],
@@ -896,8 +932,11 @@ class SpaceStore:
         lan_discovery_enabled = base.get('lan_discovery_enabled')
         if not isinstance(lan_discovery_enabled, bool):
             raise MeshError('bad_request', '基础名单缺少 lan_discovery_enabled')
+        role_assignments = base.get('role_assignments')
+        if not isinstance(role_assignments, list):
+            raise MeshError('bad_request', '基础名单缺少 role_assignments')
         draft: Dict[str, Any] = {
-            'schema': 'cubby.space-roster/2',
+            'schema': 'cubby.space-roster/3',
             'space_id': base['space_id'],
             'name': base['name'],
             'subnet': base['subnet'],
@@ -909,6 +948,7 @@ class SpaceStore:
             'owner_account': base['owner_account'],
             'announcement': base.get('announcement') or '',
             'members': base['members'],
+            'role_assignments': copy.deepcopy(role_assignments),
             'lan_discovery_enabled': lan_discovery_enabled,
             'channels': copy.deepcopy(channels),
             'writer_account': writer_account,
@@ -944,60 +984,519 @@ class SpaceStore:
             raise MeshError('not_initialized', '尚未初始化账号')
         return snap, copy.deepcopy(snap['rosters'][head_id]), head_id, ident
 
-    def set_space_admins(
+    def load_space_governance(self, space_id: str) -> Dict[str, Any]:
+        snap = self.load_space_snapshot(space_id)
+        policy = snap.get('policy')
+        eff = snap.get('effective_roster')
+        if not isinstance(policy, dict) or not isinstance(eff, dict):
+            raise MeshError('not_found', '空间尚未同步策略与名单')
+        roles = normalize_role_definitions(policy.get('roles') or [])
+        assignments = assignments_to_map(eff.get('role_assignments') or [])
+        member_accounts = {
+            str(member.get('account_pub') or '')
+            for member in (eff.get('members') or [])
+            if isinstance(member, dict) and member.get('account_pub')
+        }
+        clean_assignments: Dict[str, List[str]] = {}
+        for acct, role_ids in assignments.items():
+            if acct in member_accounts:
+                clean_assignments[acct] = list(role_ids)
+        out_roles: List[Dict[str, Any]] = []
+        for role in roles:
+            item = copy.deepcopy(role)
+            item['is_system'] = False
+            item['member_accounts'] = sorted(
+                acct for acct, ids in clean_assignments.items()
+                if item['role_id'] in ids
+            )
+            out_roles.append(item)
+        out_roles.sort(key=lambda item: (int(item['position']), str(item['role_id'])))
+        roster_heads = snap.get('roster_heads') or []
+        return {
+            'space_id': space_id,
+            'policy_version': int(policy.get('version') or 0),
+            'owner_account': str(policy.get('owner_account') or ''),
+            'roles': out_roles,
+            'assignments': self._assignments_as_entries(clean_assignments),
+            'member_roles': clean_assignments,
+            'head_id': roster_heads[0] if len(roster_heads) == 1 else '',
+        }
+
+    @staticmethod
+    def _assignments_as_entries(assignment_map: Dict[str, List[str]]) -> List[Dict[str, Any]]:
+        return [
+            {'account_pub': acct, 'role_ids': sorted(set(ids))}
+            for acct, ids in sorted(assignment_map.items())
+            if ids
+        ]
+
+    def _sign_role_definitions(
         self,
         space_id: str,
-        admins: List[Dict[str, Any]],
+        *,
+        snap: Dict[str, Any],
+        base_roster: Dict[str, Any],
+        head_id: str,
+        ident: Dict[str, Any],
+        roles: List[Dict[str, Any]],
+        assignments: Optional[List[Dict[str, Any]]] = None,
+        base_head_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        policy = snap['policy']
+        if ident.get('account_pub') != policy.get('owner_account'):
+            raise MeshError('forbidden_owner_only', '只有频道主可以定义或修改权限身份')
+        if not ident.get('primary'):
+            raise MeshError('owner_primary_required', '只有频道主主设备可以定义或修改权限身份')
+        if base_head_id is not None:
+            # _require_writable_head already validated the requested head.
+            pass
+        norm_roles = normalize_role_definitions(roles)
+        new_policy, new_policy_id, next_pver = self._sign_policy_with_roles(
+            space_id, snap, ident, norm_roles
+        )
+        next_roster_base = copy.deepcopy(base_roster)
+        if assignments is not None:
+            next_roster_base['role_assignments'] = assignments
+        draft = self._next_roster_draft(
+            next_roster_base,
+            parents=[head_id],
+            writer_account=str(ident['account_pub']),
+            policy_version=next_pver,
+            policy_hash=new_policy_id,
+        )
+        ros_res = self.agent.call_json('crypto.sign_space_roster', draft)
+        new_roster = ros_res['roster']
+        new_roster_id = str(ros_res['roster_id'])
+        certs = dict(snap['certs'])
+        certs[ident['device_key']] = ident['device_cert']
+        self.verify_roster_candidate(
+            new_roster,
+            snap['rosters'],
+            new_policy,
+            new_policy_id,
+            certs,
+        )
+        self._paired_commit(
+            space_id,
+            policy_id=new_policy_id,
+            policy_obj=new_policy,
+            roster_id=new_roster_id,
+            roster_obj=new_roster,
+            certs=[ident['device_cert']],
+            new_roster_heads=[new_roster_id],
+        )
+        return {
+            'policy': new_policy,
+            'policy_version': next_pver,
+            'policy_hash': new_policy_id,
+            'roster': new_roster,
+            'roster_id': new_roster_id,
+            'version': new_roster['version'],
+        }
+
+    def _sign_policy_with_roles(
+        self,
+        space_id: str,
+        snap: Dict[str, Any],
+        ident: Dict[str, Any],
+        roles: List[Dict[str, Any]],
+    ) -> Tuple[Dict[str, Any], str, int]:
+        policy = snap['policy']
+        next_pver = int(policy['version']) + 1
+        pol_res = self.agent.call_json(
+            'crypto.sign_space_policy',
+            {
+                'schema': 'cubby.space-policy/3',
+                'space_id': space_id,
+                'version': next_pver,
+                'prev_policy_id': snap['policy_head'],
+                'disbanded': False,
+                'roles': roles,
+                'created_at': now_ts(),
+            },
+        )
+        new_policy = pol_res['policy']
+        new_policy_id = str(pol_res['policy_id'])
+        return new_policy, new_policy_id, next_pver
+
+    def upsert_space_role(
+        self,
+        space_id: str,
+        *,
+        role_id: Optional[str] = None,
+        name: Any = None,
+        kind: Any = None,
+        permissions: Any = None,
+        color: Any = None,
+        icon: Any = None,
+        position: Any = None,
         base_head_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         with self.lock_for(space_id):
             snap, base_roster, head_id, ident = self._require_writable_head(space_id, base_head_id)
             policy = snap['policy']
-            if ident.get('account_pub') != policy.get('owner_account') or not ident.get('primary'):
-                raise MeshError('owner_primary_required', '只有群主主设备可以设置空间管理员与权限')
-
-            norm_admins = _normalize_admins_input(admins, str(policy['owner_account']))
-            next_pver = int(policy['version']) + 1
-            pol_res = self.agent.call_json(
-                'crypto.sign_space_policy',
-                {
-                    'schema': 'cubby.space-policy/2',
-                    'space_id': space_id,
-                    'version': next_pver,
-                    'prev_policy_id': snap['policy_head'],
-                    'disbanded': False,
-                    'admins': norm_admins,
-                    'created_at': now_ts(),
-                },
-            )
-            new_policy = pol_res['policy']
-            new_policy_id = str(pol_res['policy_id'])
-
-            draft = self._next_roster_draft(
-                base_roster,
-                parents=[head_id],
-                writer_account=str(ident['account_pub']),
-                policy_version=next_pver,
-                policy_hash=new_policy_id,
-            )
-            ros_res = self.agent.call_json('crypto.sign_space_roster', draft)
-            new_roster = ros_res['roster']
-            new_roster_id = str(ros_res['roster_id'])
-
-            self._paired_commit(
+            if ident.get('account_pub') != policy.get('owner_account'):
+                raise MeshError('forbidden_owner_only', '只有频道主可以定义或修改权限身份')
+            if not ident.get('primary'):
+                raise MeshError('owner_primary_required', '只有频道主主设备可以定义或修改权限身份')
+            roles = normalize_role_definitions(policy.get('roles') or [])
+            by_id = {role['role_id']: role for role in roles}
+            rid = role_id.strip() if isinstance(role_id, str) else ''
+            if role_id is not None and not isinstance(role_id, str):
+                raise MeshError('bad_request', 'role_id 必须是字符串')
+            if rid and not ROLE_ID_RE.fullmatch(rid):
+                raise MeshError('bad_request', '非法身份标识')
+            existing = by_id.get(rid) if rid else None
+            if rid and existing is None:
+                raise MeshError('not_found', f'身份不存在: {rid}')
+            if existing is not None:
+                if kind is not None and kind != existing['kind']:
+                    raise MeshError('bad_request', '身份类型创建后不可修改')
+                target_kind = existing['kind']
+                target_name = existing['name'] if name is None else name
+                target_perms = existing['permissions'] if permissions is None else permissions
+                target_color = existing['color'] if color is None else color
+                target_icon = existing['icon'] if icon is None else icon
+                target_position = existing['position'] if position is None else position
+            else:
+                target_kind = 'display' if kind is None else kind
+                target_name = name
+                target_perms = [] if permissions is None else permissions
+                target_color = '' if color is None else color
+                target_icon = '' if icon is None else icon
+                target_position = 50 if position is None else position
+                if target_kind == 'permission' and target_perms == []:
+                    raise MeshError('bad_request', '权限身份至少需要一项权限')
+                if not rid:
+                    rid = f'role_{uuid.uuid4().hex[:8]}'
+                    while rid in by_id:
+                        rid = f'role_{uuid.uuid4().hex[:8]}'
+            normalized = normalize_role_definition({
+                'role_id': rid,
+                'name': target_name,
+                'kind': target_kind,
+                'permissions': target_perms,
+                'color': target_color,
+                'icon': target_icon,
+                'position': target_position,
+            })
+            if existing is None:
+                roles.append(normalized)
+            else:
+                roles = [normalized if role['role_id'] == rid else role for role in roles]
+            roles.sort(key=lambda item: (int(item['position']), str(item['role_id'])))
+            committed = self._sign_role_definitions(
                 space_id,
-                policy_id=new_policy_id,
-                policy_obj=new_policy,
-                roster_id=new_roster_id,
-                roster_obj=new_roster,
-                certs=[ident['device_cert']],
-                new_roster_heads=[new_roster_id],
+                snap=snap,
+                base_roster=base_roster,
+                head_id=head_id,
+                ident=ident,
+                roles=roles,
+                base_head_id=base_head_id,
+            )
+            governance = self.load_space_governance(space_id)
+            role = next(
+                (item for item in governance['roles'] if item['role_id'] == rid),
+                normalized,
             )
             return {
                 'success': True,
-                'policy_version': next_pver,
-                'policy_hash': new_policy_id,
-                'roster_id': new_roster_id,
+                'space_id': space_id,
+                'role': role,
+                'roles': governance['roles'],
+                'assignments': governance['assignments'],
+                'policy_version': committed['policy_version'],
+                'policy_hash': committed['policy_hash'],
+                'roster_id': committed['roster_id'],
+                'version': committed['version'],
+            }
+
+    def delete_space_role(
+        self,
+        space_id: str,
+        role_id: Any,
+        base_head_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        with self.lock_for(space_id):
+            snap, base_roster, head_id, ident = self._require_writable_head(space_id, base_head_id)
+            policy = snap['policy']
+            if ident.get('account_pub') != policy.get('owner_account'):
+                raise MeshError('forbidden_owner_only', '只有频道主可以删除权限身份')
+            if not ident.get('primary'):
+                raise MeshError('owner_primary_required', '只有频道主主设备可以删除权限身份')
+            if not isinstance(role_id, str) or not role_id.strip():
+                raise MeshError('bad_request', '缺少 role_id')
+            rid = role_id.strip()
+            roles = normalize_role_definitions(policy.get('roles') or [])
+            if not any(role['role_id'] == rid for role in roles):
+                raise MeshError('not_found', f'身份不存在: {rid}')
+            kept_roles = [role for role in roles if role['role_id'] != rid]
+            assignments: List[Dict[str, Any]] = []
+            for entry in base_roster.get('role_assignments') or []:
+                ids = [item for item in entry.get('role_ids') or [] if item != rid]
+                if ids:
+                    assignments.append({'account_pub': entry['account_pub'], 'role_ids': sorted(ids)})
+            committed = self._sign_role_definitions(
+                space_id,
+                snap=snap,
+                base_roster=base_roster,
+                head_id=head_id,
+                ident=ident,
+                roles=kept_roles,
+                assignments=assignments,
+                base_head_id=base_head_id,
+            )
+            governance = self.load_space_governance(space_id)
+            return {
+                'success': True,
+                'space_id': space_id,
+                'role_id': rid,
+                'deleted': True,
+                'roles': governance['roles'],
+                'assignments': governance['assignments'],
+                'policy_version': committed['policy_version'],
+                'policy_hash': committed['policy_hash'],
+                'roster_id': committed['roster_id'],
+                'version': committed['version'],
+            }
+
+    def _set_member_roles_locked(
+        self,
+        space_id: str,
+        account_pub: Any,
+        role_ids: Any,
+        base_head_id: Optional[str],
+    ) -> Dict[str, Any]:
+        snap, base_roster, head_id, ident = self._require_writable_head(space_id, base_head_id)
+        policy = snap['policy']
+        if ident.get('account_pub') != policy.get('owner_account'):
+            raise MeshError('forbidden_owner_only', '只有频道主可以分配成员身份')
+        if not ident.get('primary'):
+            raise MeshError('owner_primary_required', '只有频道主主设备可以分配成员身份')
+        if not isinstance(account_pub, str) or not account_pub.strip():
+            raise MeshError('bad_request', '缺少 account_pub')
+        acct = account_pub.strip()
+        if not isinstance(role_ids, list):
+            raise MeshError('bad_request', 'role_ids 必须是数组')
+        if len(role_ids) > MAX_ROLES_PER_MEMBER:
+            raise MeshError('bad_request', f'单成员最多分配 {MAX_ROLES_PER_MEMBER} 个身份')
+        member_accounts = {
+            str(member.get('account_pub') or '')
+            for member in (base_roster.get('members') or [])
+            if isinstance(member, dict)
+        }
+        if acct not in member_accounts:
+            raise MeshError('not_found', '目标账号不是当前空间成员')
+        roles = role_definitions_by_id(policy)
+        assignment_map = assignments_to_map(base_roster.get('role_assignments') or [])
+        old_ids = list(assignment_map.get(acct, []))
+        cleaned = [str(item).strip() for item in role_ids if isinstance(item, str) and item.strip()]
+        if cleaned:
+            assignment_map[acct] = cleaned
+        else:
+            assignment_map.pop(acct, None)
+        normalized = normalize_role_assignments(
+            self._assignments_as_entries(assignment_map),
+            roles=roles,
+            member_accounts=member_accounts,
+            owner_account=str(policy.get('owner_account') or ''),
+        )
+        new_ids = list(assignment_map.get(acct, []))
+        permission_ids = {
+            rid for rid, role in roles.items()
+            if role.get('kind') == 'permission'
+        }
+        touches_authority = (
+            old_ids != new_ids
+            and bool((set(old_ids) | set(new_ids)) & permission_ids)
+        )
+        if touches_authority:
+            active_policy, active_policy_id, active_pver = self._sign_policy_with_roles(
+                space_id,
+                snap,
+                ident,
+                normalize_role_definitions(policy.get('roles') or []),
+            )
+        else:
+            active_policy = policy
+            active_policy_id = snap['policy_head']
+            active_pver = int(policy['version'])
+        draft = self._next_roster_draft(
+            {**base_roster, 'role_assignments': normalized},
+            parents=[head_id],
+            writer_account=str(ident['account_pub']),
+            policy_version=active_pver,
+            policy_hash=active_policy_id,
+        )
+        ros_res = self.agent.call_json('crypto.sign_space_roster', draft)
+        new_roster = ros_res['roster']
+        new_id = self.verify_roster_candidate(
+            new_roster,
+            snap['rosters'],
+            active_policy,
+            active_policy_id,
+            {**snap['certs'], ident['device_key']: ident['device_cert']},
+        )
+        self._paired_commit(
+            space_id,
+            policy_id=active_policy_id,
+            policy_obj=active_policy if touches_authority else None,
+            roster_id=new_id,
+            roster_obj=new_roster,
+            certs=[ident['device_cert']],
+            new_roster_heads=[new_id],
+        )
+        return {
+            'success': True,
+            'space_id': space_id,
+            'account_pub': acct,
+            'role_ids': list(assignment_map.get(acct, [])),
+            'assignments': self._assignments_as_entries(assignment_map),
+            'member_roles': assignment_map,
+            'policy_version': active_pver,
+            'roster_id': new_id,
+            'version': new_roster['version'],
+        }
+
+    def set_member_roles(
+        self,
+        space_id: str,
+        account_pub: Any,
+        role_ids: Any,
+        base_head_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        with self.lock_for(space_id):
+            return self._set_member_roles_locked(space_id, account_pub, role_ids, base_head_id)
+
+    def add_member_role(
+        self,
+        space_id: str,
+        account_pub: Any,
+        role_id: Any,
+        base_head_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        with self.lock_for(space_id):
+            if not isinstance(role_id, str) or not role_id.strip():
+                raise MeshError('bad_request', '缺少 role_id')
+            snap, base_roster, head_id, ident = self._require_writable_head(space_id, base_head_id)
+            policy = snap['policy']
+            if ident.get('account_pub') != policy.get('owner_account'):
+                raise MeshError('forbidden_owner_only', '只有频道主可以分配成员身份')
+            if not ident.get('primary'):
+                raise MeshError('owner_primary_required', '只有频道主主设备可以分配成员身份')
+            if not isinstance(account_pub, str) or not account_pub.strip():
+                raise MeshError('bad_request', '缺少 account_pub')
+            acct = account_pub.strip()
+            assignment_map = assignments_to_map(base_roster.get('role_assignments') or [])
+            current = list(assignment_map.get(acct, []))
+            rid = role_id.strip()
+            if rid in current:
+                return {
+                    'success': True,
+                    'space_id': space_id,
+                    'account_pub': acct,
+                    'role_ids': current,
+                    'already_assigned': True,
+                    'roster_id': head_id,
+                    'version': int(base_roster.get('version') or 0),
+                }
+            current.append(rid)
+            return self._set_member_roles_locked(space_id, acct, current, base_head_id)
+
+    def remove_member(
+        self,
+        space_id: str,
+        account_pub: Any,
+        base_head_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        with self.lock_for(space_id):
+            snap, base_roster, head_id, ident = self._require_writable_head(space_id, base_head_id)
+            policy = snap['policy']
+            if not isinstance(account_pub, str) or not account_pub.strip():
+                raise MeshError('bad_request', '缺少 account_pub')
+            acct = account_pub.strip()
+            owner_account = str(policy.get('owner_account') or '')
+            caller = str(ident.get('account_pub') or '')
+            is_owner = caller == owner_account
+            admin_map = _admin_perms_map(policy, base_roster)
+            if not is_owner and 'remove_member' not in admin_map.get(caller, set()):
+                raise MeshError('policy_permission_denied', '没有移除成员的权限')
+            if acct == owner_account:
+                raise MeshError('bad_request', '不能移除频道主')
+            members = base_roster.get('members') or []
+            if not any(isinstance(m, dict) and m.get('account_pub') == acct for m in members):
+                raise MeshError('not_found', '目标账号不是当前空间成员')
+            if not is_owner and acct in admin_map:
+                raise MeshError('policy_permission_denied', '管理员不能移除其他权限身份持有者')
+            new_members = [
+                member for member in members
+                if not (isinstance(member, dict) and member.get('account_pub') == acct)
+            ]
+            assignment_map = assignments_to_map(base_roster.get('role_assignments') or [])
+            old_ids = list(assignment_map.get(acct, []))
+            assignment_map.pop(acct, None)
+            roles = role_definitions_by_id(policy)
+            permission_ids = {
+                rid for rid, role in roles.items()
+                if role.get('kind') == 'permission'
+            }
+            removed_authority = bool(set(old_ids) & permission_ids)
+            if removed_authority and not ident.get('primary'):
+                raise MeshError('owner_primary_required', '只有频道主主设备可以移除权限身份持有者')
+            remaining_accounts = {
+                str(member.get('account_pub') or '')
+                for member in new_members
+                if isinstance(member, dict) and member.get('account_pub')
+            }
+            normalized = normalize_role_assignments(
+                self._assignments_as_entries(assignment_map),
+                roles=roles,
+                member_accounts=remaining_accounts,
+                owner_account=owner_account,
+            )
+            if removed_authority:
+                active_policy, active_policy_id, active_pver = self._sign_policy_with_roles(
+                    space_id,
+                    snap,
+                    ident,
+                    normalize_role_definitions(policy.get('roles') or []),
+                )
+            else:
+                active_policy = policy
+                active_policy_id = snap['policy_head']
+                active_pver = int(policy['version'])
+            draft = self._next_roster_draft(
+                {**base_roster, 'members': new_members, 'role_assignments': normalized},
+                parents=[head_id],
+                writer_account=caller,
+                policy_version=active_pver,
+                policy_hash=active_policy_id,
+            )
+            ros_res = self.agent.call_json('crypto.sign_space_roster', draft)
+            new_roster = ros_res['roster']
+            new_id = self.verify_roster_candidate(
+                new_roster,
+                snap['rosters'],
+                active_policy,
+                active_policy_id,
+                {**snap['certs'], ident['device_key']: ident['device_cert']},
+            )
+            self._paired_commit(
+                space_id,
+                policy_id=active_policy_id,
+                policy_obj=active_policy if removed_authority else None,
+                roster_id=new_id,
+                roster_obj=new_roster,
+                certs=[ident['device_cert']],
+                new_roster_heads=[new_id],
+            )
+            return {
+                'success': True,
+                'space_id': space_id,
+                'account_pub': acct,
+                'removed': True,
+                'policy_version': active_pver,
+                'roster_id': new_id,
                 'version': new_roster['version'],
             }
 
@@ -1051,7 +1550,7 @@ class SpaceStore:
                     raise MeshError('bad_request', 'lan_discovery_enabled 必须是布尔值')
                 acct = str(ident.get('account_pub') or '')
                 is_owner = acct == str(base.get('owner_account') or '')
-                admin_perms = _admin_perms_map(snap.get('policy') or {}).get(acct, set())
+                admin_perms = _admin_perms_map(snap.get('policy') or {}, base).get(acct, set())
                 if not is_owner and 'manage_network' not in admin_perms:
                     raise MeshError(
                         'policy_permission_denied',
@@ -1303,12 +1802,12 @@ class SpaceStore:
             pol_res = self.agent.call_json(
                 'crypto.sign_space_policy',
                 {
-                    'schema': 'cubby.space-policy/2',
+                    'schema': 'cubby.space-policy/3',
                     'space_id': space_id,
                     'version': next_pver,
                     'prev_policy_id': snap['policy_head'],
                     'disbanded': True,
-                    'admins': policy.get('admins') or [],
+                    'roles': policy.get('roles') or [],
                     'created_at': now_ts(),
                 },
             )
@@ -1521,7 +2020,7 @@ class SpaceStore:
                     raise MeshError('space_conflicted', '空间处于分叉冲突期间无法签发免审口令')
                 acct = str(ident['account_pub'])
                 is_owner = acct == str(policy['owner_account'])
-                admin_perms = _admin_perms_map(policy).get(acct, set())
+                admin_perms = _admin_perms_map(policy, eff).get(acct, set())
                 if not is_owner and not ({'issue_auto_invite', 'approve_join'} <= admin_perms):
                     raise MeshError('policy_permission_denied', '签发免审自动加入邀请码需同时具备 issue_auto_invite 与 approve_join 权限')
                 clamped_uses = min(max(1, int(max_uses)), 32)
@@ -1747,10 +2246,13 @@ class SpaceStore:
                 raise MeshError('not_found', '空间不存在')
             if policy.get('disbanded'):
                 raise MeshError('space_disbanded', '空间已解散')
+            eff = snap.get('effective_roster')
+            if not isinstance(eff, dict):
+                raise MeshError('not_found', '空间名单尚未同步')
             ident = self.agent.call_json('crypto.get_public_identity')
             acct = str(ident.get('account_pub') or '')
             is_owner = acct == str(policy['owner_account'])
-            admin_perms = _admin_perms_map(policy).get(acct, set())
+            admin_perms = _admin_perms_map(policy, eff).get(acct, set())
             if not is_owner and 'reject_join' not in admin_perms:
                 raise MeshError('policy_permission_denied', '没有拒绝入团申请的权限')
             removed = self._remove_pending_item(space_id, target_device_key)
@@ -2089,7 +2591,7 @@ class SpaceStore:
             'can_edit_announcement': False,
             'can_remove_member': False,
             'can_issue_auto': False,
-            'can_set_admins': False,
+            'can_manage_roles': False,
             'can_resolve_conflict': False,
             'can_rotate_subnet': False,
             'can_publish_service': False,
@@ -2111,7 +2613,7 @@ class SpaceStore:
 
         dev_in_eff = _all_devices_map(eff).get(dkey, ('', {}))[0] == acct
         is_owner = acct == str(policy.get('owner_account') or '')
-        admin_map = _admin_perms_map(policy)
+        admin_map = _admin_perms_map(policy, eff)
         is_admin = acct in admin_map
 
         if is_owner and (is_primary or dev_in_eff):
@@ -2141,7 +2643,7 @@ class SpaceStore:
                 caps['can_remove_member'] = True
                 caps['can_issue_auto'] = True
                 caps['can_rotate_subnet'] = True
-                caps['can_set_admins'] = is_primary
+                caps['can_manage_roles'] = is_primary
                 caps['can_manage_channels'] = True
                 caps['can_manage_network'] = True
         elif role == 'admin' and not conflicted:
@@ -2256,31 +2758,3 @@ class SpaceStore:
             'announcement': str(eff.get('announcement') or ''),
             'lan_discovery_enabled': bool(eff.get('lan_discovery_enabled')),
         }
-
-
-def _normalize_admins_input(
-    admins: List[Dict[str, Any]],
-    owner_account: str,
-) -> List[Dict[str, Any]]:
-    seen: Set[str] = set()
-    out: List[Dict[str, Any]] = []
-    for item in admins:
-        if not isinstance(item, dict):
-            raise MeshError('bad_request', '管理员项必须是对象')
-        acct = str(item.get('account_pub') or '').strip()
-        if not acct or acct == owner_account or acct in seen:
-            continue
-        raw_key_fp_hex(acct)
-        perms_raw = item.get('permissions') or []
-        if not isinstance(perms_raw, list):
-            raise MeshError('bad_request', 'permissions 必须是数组')
-        perms: List[str] = []
-        for p in perms_raw:
-            ps = str(p)
-            if ps not in VALID_ADMIN_PERMS:
-                raise MeshError('bad_request', f'未知管理员权限: {ps!r}')
-            if ps not in perms:
-                perms.append(ps)
-        seen.add(acct)
-        out.append({'account_pub': acct, 'permissions': sorted(perms)})
-    return out

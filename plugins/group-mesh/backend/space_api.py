@@ -58,6 +58,15 @@ class SpaceApi:
         if notifier is not None and hasattr(notifier, 'bump'):
             notifier.bump()
 
+    def _load_governance(self, space_id: str) -> Dict[str, Any]:
+        fn: Any = getattr(self._coord, 'load_space_governance', None)
+        if not callable(fn):
+            fn = getattr(getattr(self._coord, 'store', None), 'load_space_governance', None)
+        if not callable(fn):
+            return {'roles': [], 'assignments': [], 'member_roles': {}, 'head_id': ''}
+        res = fn(space_id)
+        return res if isinstance(res, dict) else {'roles': [], 'assignments': [], 'member_roles': {}, 'head_id': ''}
+
     def _store_obj(self) -> Any:
         return getattr(self._coord, 'store', None)
 
@@ -79,11 +88,17 @@ class SpaceApi:
         space = res.get('space')
         active_sid = str((space.get('id') if isinstance(space, dict) else '') or requested_sid or '')
         try:
-            roles = self._profiles.list_space_roles(active_sid) if active_sid else []
+            governance = (
+                self._load_governance(active_sid)
+                if active_sid
+                else {'roles': [], 'assignments': [], 'member_roles': {}}
+            )
         except Exception:
-            roles = []
+            governance = {'roles': [], 'assignments': [], 'member_roles': {}}
         res['profiles'] = profiles
-        res['roles'] = roles
+        res['roles'] = governance.get('roles') or []
+        res['role_assignments'] = governance.get('member_roles') or {}
+        res['role_head_id'] = governance.get('head_id') or ''
         acct = res.get('account')
         if isinstance(acct, dict):
             profile = profiles.get(str(acct.get('account_pub') or ''))
@@ -167,66 +182,14 @@ class SpaceApi:
     def get_banner(self, opts: Any = None) -> Dict[str, Any]:
         return self._get_profile_media('banner', opts)
 
-    def list_space_roles(self, opts: Any = None) -> Dict[str, Any]:
-        o = self._rules.opts(opts)
-
-        def _act() -> Dict[str, Any]:
-            sid = self._sid(o)
-            self._profiles.require_space_member(str(self._local_account().get('account_pub') or ''), sid)
-            return {'success': True, 'space_id': sid, 'roles': self._profiles.list_space_roles(sid)}
-
-        return self._rules.run(_act)
-
-    def upsert_space_role(self, opts: Any = None) -> Dict[str, Any]:
-        o = self._rules.opts(opts)
-
-        def _act() -> Dict[str, Any]:
-            sid = self._sid(o)
-            self._profiles.require_space_admin(str(self._local_account().get('account_pub') or ''), sid)
-            role = self._profiles.upsert_space_role(
-                sid, o.get('role_id'), o.get('name'), o.get('color'), o.get('icon'), o.get('position')
-            )
-            self._notify_changed()
-            return {**role, 'success': True, 'role': role, 'roles': self._profiles.list_space_roles(sid)}
-
-        return self._rules.run(_act)
-
-    def delete_space_role(self, opts: Any = None) -> Dict[str, Any]:
-        o = self._rules.opts(opts)
-
-        def _act() -> Dict[str, Any]:
-            sid = self._sid(o)
-            self._profiles.require_space_admin(str(self._local_account().get('account_pub') or ''), sid)
-            res = self._profiles.delete_space_role(sid, o.get('role_id'))
-            self._notify_changed()
-            res['space_id'] = sid
-            res['roles'] = self._profiles.list_space_roles(sid)
-            return res
-
-        return self._rules.run(_act)
-
-    def set_member_roles(self, opts: Any = None) -> Dict[str, Any]:
-        o = self._rules.opts(opts)
-
-        def _act() -> Dict[str, Any]:
-            sid = self._sid(o)
-            self._profiles.require_space_admin(str(self._local_account().get('account_pub') or ''), sid)
-            res = self._profiles.set_member_roles(sid, o.get('account_pub'), o.get('role_ids'))
-            self._notify_changed()
-            res['space_id'] = sid
-            res['roles'] = self._profiles.list_space_roles(sid)
-            return res
-
-        return self._rules.run(_act)
-
     def create_space(
         self, opts: Any = None, name: str = '', icon: str = '',
-        subnet: Optional[str] = None, admins: Optional[List[Dict[str, Any]]] = None,
+        subnet: Optional[str] = None, roles: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         o = self._rules.opts(opts)
         return self._rules.run(lambda: self._coord.create_space(
             name=str(self._arg(o, 'name', name)), icon=str(self._arg(o, 'icon', icon)),
-            subnet=self._arg(o, 'subnet', subnet), admins=self._arg(o, 'admins', admins),
+            subnet=self._arg(o, 'subnet', subnet), roles=self._arg(o, 'roles', roles),
         ))
 
     def join_space(self, opts: Any = None, invite: str = '') -> Dict[str, Any]:
@@ -268,17 +231,6 @@ class SpaceApi:
         o = self._rules.opts(opts)
         dkey = str(o.get('device_key') or device_key or '').strip()
         return self._rules.run(lambda: self._coord.request_device_add(self._sid(o, space_id), device_key=dkey))
-
-    def set_space_admins(
-        self, opts: Any = None, space_id: str = '',
-        admins: Optional[List[Dict[str, Any]]] = None, base_head_id: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        o = self._rules.opts(opts)
-        adm_list = self._arg(o, 'admins', admins or [])
-        return self._rules.run(lambda: self._coord.set_space_admins(
-            self._sid(o, space_id), list(adm_list or []),
-            base_head_id=self._arg(o, 'base_head_id', base_head_id),
-        ))
 
     def remove_device(
         self, opts: Any = None, space_id: str = '',

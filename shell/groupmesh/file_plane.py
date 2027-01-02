@@ -354,7 +354,7 @@ class SpaceFilePlane:
             acl = share_entry.get('acl') or {}
             required_level = str(acl.get('write' if need_write else 'read') or 'group')
             owner_acct = str(policy.get('owner_account') or '')
-            admin_accts = set(_admin_perms_map(policy).keys())
+            admin_accts = set(_admin_perms_map(policy, eff).keys())
             ident = self.agent.call_json('crypto.get_public_identity')
             host_acct = str(ident.get('account_pub') or '')
 

@@ -18,6 +18,7 @@
   var findRoleById = App.findRoleById;
   var memberCustomRoleIds = App.memberCustomRoleIds;
   var canManageRoles = App.canManageRoles;
+  var renderRoleQuickPicker = App.renderRoleQuickPicker;
   var showError = App.showError;
   var toast = App.toast;
   var openModal = App.openModal;
@@ -51,13 +52,12 @@
     var myAcct = (st.account && st.account.account_pub) || '';
     var myDev = (st.account && st.account.device_key) || '';
     var isSelf = Boolean(myAcct && myAcct === accountPub);
+    var isOwner = prof.system_role === 'owner';
     var hue = avatarHue(accountPub || prof.display_name);
     var bannerColor = prof.role_color || ('hsl(' + hue + ' 68% 54%)');
     var safeBannerUrl = App.isSafeAvatarUrl(prof.banner_url) ? prof.banner_url : '';
-    var sysRoleObj = findRoleById(prof.system_role) || { id: prof.system_role, name: prof.system_role === 'owner' ? '群主' : (prof.system_role === 'admin' ? '管理员' : '成员'), color: '', icon: '' };
     var customIds = memberCustomRoleIds(accountPub);
     var customRoles = customIds.map(findRoleById).filter(Boolean);
-    var allCustomRoles = state.roles.filter(function (r) { return !r.is_system; });
     var allowAssignRoles = canManageRoles();
     var canRemove = Boolean(st.capabilities && st.capabilities.can_remove_member);
     var allowRemovePerson = canRemove && st.space && (
@@ -103,13 +103,14 @@
     }
 
     var pills = [];
+    var baseRole = findRoleById(isOwner ? 'owner' : 'member') || { name: isOwner ? '频道主' : '成员', color: '', icon: '' };
     pills.push(
       '<span class="gm-profile-pill"' +
-        (sanitizeHexColor(sysRoleObj.color)
-          ? (' style="--gm-pill-c:' + escapeHtml(sanitizeHexColor(sysRoleObj.color)) + '"')
+        (sanitizeHexColor(baseRole.color)
+          ? (' style="--gm-pill-c:' + escapeHtml(sanitizeHexColor(baseRole.color)) + '"')
           : '') + '>' +
-        (sysRoleObj.icon ? ('<span>' + escapeHtml(sysRoleObj.icon) + '</span> ') : '') +
-        escapeHtml(sysRoleObj.name) +
+        (baseRole.icon ? ('<span>' + escapeHtml(baseRole.icon) + '</span> ') : '') +
+        escapeHtml(baseRole.name) +
       '</span>'
     );
     customRoles.forEach(function (r) {
@@ -126,36 +127,13 @@
     if (allowAssignRoles) {
       pills.push(
         '<button type="button" class="gm-profile-pill gm-profile-pill-add" id="btn-toggle-profile-tags"' +
-          ' title="分配角色标签" aria-label="分配角色标签">+</button>'
+          ' title="添加身份" aria-label="添加身份">+</button>'
       );
     }
 
     var tagPickerHtml = '';
     if (allowAssignRoles && state.profileTagPickerOpen) {
-      if (allCustomRoles.length) {
-        tagPickerHtml =
-          '<div class="gm-profile-tag-picker">' +
-            allCustomRoles.map(function (r) {
-              var checked = customIds.indexOf(r.id) >= 0;
-              return (
-                '<button type="button" class="gm-profile-tag-opt' + (checked ? ' is-selected' : '') + '"' +
-                  ' data-toggle-member-role="' + escapeHtml(r.id) + '"' +
-                  ' data-member-acct="' + escapeHtml(accountPub) + '">' +
-                  (r.icon ? ('<span>' + escapeHtml(r.icon) + '</span> ') : '') +
-                  '<span>' + escapeHtml(r.name) + '</span>' +
-                  '<span class="gm-profile-tag-check">' + (checked ? (iconHtml('check') || '已选') : '') + '</span>' +
-                '</button>'
-              );
-            }).join('') +
-            '<button type="button" class="gm-profile-tag-manage" id="btn-profile-manage-roles">管理角色与标签…</button>' +
-          '</div>';
-      } else {
-        tagPickerHtml =
-          '<div class="gm-profile-tag-picker">' +
-            '<span class="gm-hint-inline">还没有自定义标签</span>' +
-            '<button type="button" class="gm-profile-tag-manage" id="btn-profile-manage-roles">去创建标签…</button>' +
-          '</div>';
-      }
+      tagPickerHtml = renderRoleQuickPicker ? renderRoleQuickPicker(accountPub) : '';
     }
 
     var devicesHtml = devices.map(function (d) {

@@ -4,7 +4,7 @@
 //! absent. Every signature operation validates the exact schema, field whitelist, integer
 //! strictness, and prepends a unique NUL-terminated domain separator.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use base64::prelude::*;
 use serde_json::{Map, Value};
@@ -16,21 +16,21 @@ use crate::keys::{
 };
 
 pub const SCHEMA_DEVICE_CERT: &str = "cubby.device-cert/1";
-pub const SCHEMA_SPACE_POLICY: &str = "cubby.space-policy/2";
-pub const SCHEMA_SPACE_ROSTER: &str = "cubby.space-roster/2";
+pub const SCHEMA_SPACE_POLICY: &str = "cubby.space-policy/3";
+pub const SCHEMA_SPACE_ROSTER: &str = "cubby.space-roster/3";
 pub const SCHEMA_CHAT_MESSAGE: &str = "cubby.chat-message/1";
 pub const SCHEMA_DEVICE_REG: &str = "cubby.device-registration/1";
 pub const SCHEMA_AUTO_INVITE: &str = "cubby.auto-invite/1";
 
 const DOMAIN_DEVICE_CERT: &[u8] = b"cubby/device-cert/1\0";
-pub const DOMAIN_SPACE_POLICY: &[u8] = b"cubby/space-policy/2\0";
-pub const DOMAIN_SPACE_ROSTER: &[u8] = b"cubby/space-roster/2\0";
+pub const DOMAIN_SPACE_POLICY: &[u8] = b"cubby/space-policy/3\0";
+pub const DOMAIN_SPACE_ROSTER: &[u8] = b"cubby/space-roster/3\0";
 pub const DOMAIN_CHAT_MESSAGE: &[u8] = b"cubby/chat-message/1\0";
 const DOMAIN_DEVICE_REG: &[u8] = b"cubby/device-registration/1\0";
 const DOMAIN_AUTO_INVITE: &[u8] = b"cubby/auto-invite/1\0";
 
-pub const ID_PREFIX_SPACE_POLICY: &[u8] = b"cubby.space-policy-id/2\0";
-pub const ID_PREFIX_SPACE_ROSTER: &[u8] = b"cubby.space-roster-id/2\0";
+pub const ID_PREFIX_SPACE_POLICY: &[u8] = b"cubby.space-policy-id/3\0";
+pub const ID_PREFIX_SPACE_ROSTER: &[u8] = b"cubby.space-roster-id/3\0";
 pub const ID_PREFIX_CHAT_MESSAGE: &[u8] = b"cubby.chat-message-id/1\0";
 const ID_PREFIX_DEVICE_CERT: &[u8] = b"cubby.device-cert-id/1\0";
 
@@ -50,11 +50,11 @@ const DEVICE_CERT_FIELDS: &[&str] = &[
 ];
 
 const SPACE_POLICY_FIELDS: &[&str] = &[
-    "admins",
     "created_at",
     "disbanded",
     "owner_account",
     "prev_policy_id",
+    "roles",
     "schema",
     "space_id",
     "version",
@@ -73,6 +73,7 @@ const SPACE_ROSTER_FIELDS: &[&str] = &[
     "policy_hash",
     "policy_version",
     "resolution",
+    "role_assignments",
     "schema",
     "space_id",
     "subnet",
@@ -81,6 +82,18 @@ const SPACE_ROSTER_FIELDS: &[&str] = &[
     "writer_account",
     "writer_device",
 ];
+
+const ROLE_DEF_FIELDS: &[&str] = &[
+    "color",
+    "icon",
+    "kind",
+    "name",
+    "permissions",
+    "position",
+    "role_id",
+];
+
+const ROLE_ASSIGNMENT_FIELDS: &[&str] = &["account_pub", "role_ids"];
 
 const DEVICE_REG_FIELDS: &[&str] = &[
     "device_key",
@@ -361,43 +374,126 @@ fn validate_space_policy_unsigned(map: &Map<String, Value>) -> Result<Vec<u8>, C
             "version > 1 policy must have 64-hex prev_policy_id".to_owned(),
         ));
     }
-    let _ =
-        decode_b64_exact::<ML_DSA_65_PK_LEN>("owner_account", require_str(map, "owner_account")?)?;
+    let owner_account = require_str(map, "owner_account")?;
+    let _ = decode_b64_exact::<ML_DSA_65_PK_LEN>("owner_account", owner_account)?;
     if !map.get("disbanded").is_some_and(Value::is_boolean) {
         return Err(CryptoError::BadRequest(
             "disbanded must be a boolean".to_owned(),
         ));
     }
-    let admins = map
-        .get("admins")
+    let roles = map
+        .get("roles")
         .and_then(Value::as_array)
-        .ok_or_else(|| CryptoError::BadRequest("admins must be an array".to_owned()))?;
-    for entry in admins {
-        let obj = entry
+        .ok_or_else(|| CryptoError::BadRequest("roles must be an array".to_owned()))?;
+    if roles.len() > 64 {
+        return Err(CryptoError::BadRequest(
+            "roles must contain at most 64 entries".to_owned(),
+        ));
+    }
+    let mut role_kinds: HashMap<String, String> = HashMap::new();
+    for entry in roles {
+        let role = entry
             .as_object()
-            .ok_or_else(|| CryptoError::BadRequest("admin entry must be an object".to_owned()))?;
-        let pub_b64 = obj
-            .get("account_pub")
-            .and_then(Value::as_str)
-            .ok_or_else(|| CryptoError::BadRequest("admin missing account_pub".to_owned()))?;
-        let _ = decode_b64_exact::<ML_DSA_65_PK_LEN>("admin.account_pub", pub_b64)?;
-        let perms = obj
+            .ok_or_else(|| CryptoError::BadRequest("role entry must be an object".to_owned()))?;
+        for key in role.keys() {
+            if !ROLE_DEF_FIELDS.contains(&key.as_str()) {
+                return Err(CryptoError::BadRequest(format!(
+                    "unknown role field {key:?}"
+                )));
+            }
+        }
+        for &required in ROLE_DEF_FIELDS {
+            if !role.contains_key(required) {
+                return Err(CryptoError::BadRequest(format!(
+                    "missing role field {required:?}"
+                )));
+            }
+        }
+        let role_id = require_str(role, "role_id")?;
+        let valid_role_id = role_id == "admin"
+            || role_id == "senior_admin"
+            || (role_id.starts_with("role_")
+                && role_id.len() == 13
+                && role_id[5..]
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+        if !valid_role_id {
+            return Err(CryptoError::BadRequest(format!(
+                "invalid role_id {role_id:?}"
+            )));
+        }
+        if role_kinds.contains_key(role_id) {
+            return Err(CryptoError::BadRequest(format!(
+                "duplicate role_id {role_id:?}"
+            )));
+        }
+        let name = require_str(role, "name")?;
+        if !(1..=32).contains(&name.chars().count()) || name.trim().is_empty() {
+            return Err(CryptoError::BadRequest(
+                "role name must contain 1..=32 characters".to_owned(),
+            ));
+        }
+        let kind = require_str(role, "kind")?;
+        if kind != "permission" && kind != "display" {
+            return Err(CryptoError::BadRequest(
+                "role kind must be permission or display".to_owned(),
+            ));
+        }
+        let perms = role
             .get("permissions")
             .and_then(Value::as_array)
-            .ok_or_else(|| CryptoError::BadRequest("admin missing permissions".to_owned()))?;
+            .ok_or_else(|| CryptoError::BadRequest("role missing permissions".to_owned()))?;
+        let mut seen_perms = HashSet::new();
         for perm in perms {
-            match perm.as_str() {
+            let perm_str = match perm.as_str() {
                 Some(
                     "announcement" | "approve_join" | "reject_join" | "remove_member"
                     | "issue_auto_invite" | "manage_channels" | "manage_network",
-                ) => {}
+                ) => perm.as_str().unwrap_or_default(),
                 other => {
                     return Err(CryptoError::BadRequest(format!(
-                        "unknown admin permission: {other:?}"
+                        "unknown role permission: {other:?}"
                     )));
                 }
+            };
+            if !seen_perms.insert(perm_str.to_owned()) {
+                return Err(CryptoError::BadRequest(format!(
+                    "duplicate role permission: {perm_str}"
+                )));
             }
         }
+        if kind == "display" && !perms.is_empty() {
+            return Err(CryptoError::BadRequest(
+                "display role must not carry permissions".to_owned(),
+            ));
+        }
+        if kind == "permission" && perms.is_empty() {
+            return Err(CryptoError::BadRequest(
+                "permission role must carry at least one permission".to_owned(),
+            ));
+        }
+        let color = require_str(role, "color")?;
+        if !color.is_empty()
+            && (color.len() != 7
+                || !color.starts_with('#')
+                || !color[1..].bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(CryptoError::BadRequest(format!(
+                "invalid role color {color:?}"
+            )));
+        }
+        let icon = require_str(role, "icon")?;
+        if icon.chars().count() > 8 {
+            return Err(CryptoError::BadRequest(
+                "role icon must contain at most 8 characters".to_owned(),
+            ));
+        }
+        if require_int(role, "position")? < 0 {
+            return Err(CryptoError::BadRequest(
+                "role position must be >= 0".to_owned(),
+            ));
+        }
+        role_kinds.insert(role_id.to_owned(), kind.to_owned());
     }
     let _ = require_int(map, "created_at")?;
     canonical_json_bytes(&Value::Object(map.clone()))
@@ -432,7 +528,7 @@ pub fn sign_space_policy(
             "version",
             "prev_policy_id",
             "disbanded",
-            "admins",
+            "roles",
             "created_at",
         ],
     )?;
@@ -478,6 +574,7 @@ const REQUIRED_ROSTER_FIELDS: &[&str] = &[
     "parents",
     "policy_hash",
     "policy_version",
+    "role_assignments",
     "schema",
     "space_id",
     "subnet",
@@ -634,6 +731,86 @@ fn validate_space_roster_unsigned(map: &Map<String, Value>) -> Result<Vec<u8>, C
             "members must be an array".to_owned(),
         ));
     }
+    let assignments = map
+        .get("role_assignments")
+        .and_then(Value::as_array)
+        .ok_or_else(|| CryptoError::BadRequest("role_assignments must be an array".to_owned()))?;
+    if assignments.len() > 1024 {
+        return Err(CryptoError::BadRequest(
+            "role_assignments must contain at most 1024 entries".to_owned(),
+        ));
+    }
+    let mut seen_assignment_accounts: HashSet<String> = HashSet::new();
+    let mut previous_account = String::new();
+    for entry in assignments {
+        let assignment = entry.as_object().ok_or_else(|| {
+            CryptoError::BadRequest("role assignment entry must be an object".to_owned())
+        })?;
+        for key in assignment.keys() {
+            if !ROLE_ASSIGNMENT_FIELDS.contains(&key.as_str()) {
+                return Err(CryptoError::BadRequest(format!(
+                    "unknown role assignment field {key:?}"
+                )));
+            }
+        }
+        for &required in ROLE_ASSIGNMENT_FIELDS {
+            if !assignment.contains_key(required) {
+                return Err(CryptoError::BadRequest(format!(
+                    "missing role assignment field {required:?}"
+                )));
+            }
+        }
+        let account_pub = require_str(assignment, "account_pub")?;
+        let _ = decode_b64_exact::<ML_DSA_65_PK_LEN>("role_assignment.account_pub", account_pub)?;
+        if !seen_assignment_accounts.insert(account_pub.to_owned()) {
+            return Err(CryptoError::BadRequest(
+                "duplicate role assignment account".to_owned(),
+            ));
+        }
+        if !previous_account.is_empty() && account_pub < previous_account.as_str() {
+            return Err(CryptoError::BadRequest(
+                "role_assignments must be sorted by account_pub".to_owned(),
+            ));
+        }
+        previous_account = account_pub.to_owned();
+        let role_ids = assignment
+            .get("role_ids")
+            .and_then(Value::as_array)
+            .ok_or_else(|| CryptoError::BadRequest("role_ids must be an array".to_owned()))?;
+        if role_ids.is_empty() || role_ids.len() > 32 {
+            return Err(CryptoError::BadRequest(
+                "role_ids must contain 1..=32 entries".to_owned(),
+            ));
+        }
+        let mut previous_role = String::new();
+        let mut seen_roles: HashSet<String> = HashSet::new();
+        for role_id in role_ids {
+            let rid = role_id
+                .as_str()
+                .ok_or_else(|| CryptoError::BadRequest("role_id must be a string".to_owned()))?;
+            let valid_role_id = rid == "admin"
+                || rid == "senior_admin"
+                || (rid.starts_with("role_")
+                    && rid.len() == 13
+                    && rid[5..]
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+            if !valid_role_id {
+                return Err(CryptoError::BadRequest(format!("invalid role_id {rid:?}")));
+            }
+            if !seen_roles.insert(rid.to_owned()) {
+                return Err(CryptoError::BadRequest(format!(
+                    "duplicate role_id {rid:?}"
+                )));
+            }
+            if !previous_role.is_empty() && rid < previous_role.as_str() {
+                return Err(CryptoError::BadRequest(
+                    "role_ids must be sorted".to_owned(),
+                ));
+            }
+            previous_role = rid.to_owned();
+        }
+    }
     let _ = require_int(map, "created_at")?;
     canonical_json_bytes(&Value::Object(map.clone()))
         .map_err(|e| CryptoError::BadRequest(e.to_string()))
@@ -672,6 +849,7 @@ pub fn sign_space_roster(
             "parents",
             "policy_hash",
             "policy_version",
+            "role_assignments",
             "schema",
             "space_id",
             "subnet",
@@ -1154,15 +1332,20 @@ mod tests {
         let (policy, policy_id) = sign_space_policy(
             &account,
             &json!({
-                "schema": "cubby.space-policy/2",
+                "schema": "cubby.space-policy/3",
                 "space_id": "0123456789abcdef0123456789abcdef",
                 "version": 1,
                 "prev_policy_id": "",
                 "disbanded": false,
-                "admins": [
+                "roles": [
                     {
-                        "account_pub": account.public_b64(),
-                        "permissions": ["manage_channels", "manage_network"]
+                        "role_id": "senior_admin",
+                        "name": "高级管理员",
+                        "kind": "permission",
+                        "permissions": ["manage_channels", "manage_network"],
+                        "color": "#fb7185",
+                        "icon": "⭐",
+                        "position": 20
                     }
                 ],
                 "created_at": 1700000000
@@ -1173,10 +1356,18 @@ mod tests {
             verify_space_policy(&policy).expect("verify policy"),
             policy_id
         );
+        let mut display_with_permission = policy.clone();
+        display_with_permission["roles"][0]["kind"] = json!("display");
+        assert_eq!(
+            verify_space_policy(&display_with_permission)
+                .expect_err("display role must not carry permissions")
+                .code(),
+            "bad_request"
+        );
 
         // Pre-computed WAL target_roster_id equals post-signature roster_id.
         let roster_draft = json!({
-            "schema": "cubby.space-roster/2",
+            "schema": "cubby.space-roster/3",
             "space_id": "0123456789abcdef0123456789abcdef",
             "name": "我的设备",
             "subnet": "100.64.10.0/24",
@@ -1188,6 +1379,7 @@ mod tests {
             "owner_account": account.public_b64(),
             "announcement": "欢迎",
             "members": [],
+            "role_assignments": [],
             "lan_discovery_enabled": false,
             "channels": [
                 {
@@ -1210,6 +1402,17 @@ mod tests {
         assert_eq!(
             verify_space_roster_signature(&signed_roster).expect("verify roster"),
             post_id
+        );
+        let mut duplicate_role_assignment = roster_draft.clone();
+        duplicate_role_assignment["role_assignments"] = json!([{
+            "account_pub": account.public_b64(),
+            "role_ids": ["admin", "admin"]
+        }]);
+        assert_eq!(
+            compute_roster_id(&duplicate_role_assignment)
+                .expect_err("duplicate role assignment must fail")
+                .code(),
+            "bad_request"
         );
 
         // Legacy /1 policy and roster records are rejected with `unsupported_schema`.
@@ -1235,6 +1438,31 @@ mod tests {
         assert_eq!(
             compute_roster_id(&legacy_roster)
                 .expect_err("legacy roster must fail")
+                .code(),
+            "unsupported_schema"
+        );
+        let old_v2_policy = json!({
+            "schema": "cubby.space-policy/2",
+            "space_id": "0123456789abcdef0123456789abcdef",
+            "version": 1,
+            "prev_policy_id": "",
+            "disbanded": false,
+            "admins": [],
+            "created_at": 1700000000
+        });
+        assert_eq!(
+            compute_policy_id(&old_v2_policy)
+                .expect_err("policy/2 must fail")
+                .code(),
+            "unsupported_schema"
+        );
+        let old_v2_roster = json!({
+            "schema": "cubby.space-roster/2",
+            "space_id": "0123456789abcdef0123456789abcdef"
+        });
+        assert_eq!(
+            compute_roster_id(&old_v2_roster)
+                .expect_err("roster/2 must fail")
                 .code(),
             "unsupported_schema"
         );

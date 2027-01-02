@@ -29,6 +29,21 @@ from shell.groupmesh.file_plane import SpaceFilePlane, validate_share_id
 from shell.groupmesh.space_dag import SpaceStore, raw_key_fp_hex
 
 
+def _grant_permissions(
+    store: SpaceStore,
+    sid: str,
+    account_pub: str,
+    permissions: list[str],
+    *,
+    name: str = '测试权限身份',
+) -> dict:
+    role = store.upsert_space_role(
+        sid, name=name, kind='permission', permissions=list(permissions)
+    )['role']
+    store.set_member_roles(sid, account_pub, [role['role_id']])
+    return role
+
+
 class GroupMeshSecurityRegressionTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix='cubby-gm-sec-'))
@@ -177,12 +192,12 @@ class GroupMeshSecurityRegressionTests(unittest.TestCase):
         forked_pol_res = owner_agent.call_json(
             'crypto.sign_space_policy',
             {
-                'schema': 'cubby.space-policy/2',
+                'schema': 'cubby.space-policy/3',
                 'space_id': sid,
                 'version': 1,
                 'prev_policy_id': '',
                 'disbanded': False,
-                'admins': [],
+                'roles': [],
                 'created_at': int(snap['policy']['created_at']) + 99,
             },
         )
@@ -196,12 +211,12 @@ class GroupMeshSecurityRegressionTests(unittest.TestCase):
         unlinked_pol_res = owner_agent.call_json(
             'crypto.sign_space_policy',
             {
-                'schema': 'cubby.space-policy/2',
+                'schema': 'cubby.space-policy/3',
                 'space_id': sid,
                 'version': 2,
                 'prev_policy_id': '0' * 64,
                 'disbanded': False,
-                'admins': [],
+                'roles': [],
                 'created_at': int(snap['policy']['created_at']) + 100,
             },
         )
@@ -224,9 +239,8 @@ class GroupMeshSecurityRegressionTests(unittest.TestCase):
         owner_store.approve_member_device(sid, peer_cert=member_ident['device_cert'], member_name='Member')
 
         # Grant admin ONLY `issue_auto_invite` (without `approve_join`).
-        owner_store.set_space_admins(
-            sid,
-            [{'account_pub': admin_ident['account_pub'], 'permissions': ['issue_auto_invite']}],
+        _grant_permissions(
+            owner_store, sid, admin_ident['account_pub'], ['issue_auto_invite'],
         )
         admin_store.ingest_space_bundle(sid, owner_store.export_space_bundle(sid))
 
@@ -254,11 +268,8 @@ class GroupMeshSecurityRegressionTests(unittest.TestCase):
             )
         self.assertEqual(ctx_v09.exception.code, 'policy_permission_denied')
 
-        # V-09: Empty-permission admin cannot write any roster at all.
-        owner_store.set_space_admins(
-            sid,
-            [{'account_pub': admin_ident['account_pub'], 'permissions': []}],
-        )
+        # V-09: After removing the permission identity, the account cannot write any roster.
+        owner_store.set_member_roles(sid, admin_ident['account_pub'], [])
         admin_store.ingest_space_bundle(sid, owner_store.export_space_bundle(sid))
         snap2 = admin_store.load_space_snapshot(sid)
         head2 = snap2['roster_heads'][0]
@@ -273,7 +284,7 @@ class GroupMeshSecurityRegressionTests(unittest.TestCase):
                 snap2['policy_head'],
                 snap2['certs'],
             )
-        self.assertEqual(ctx_empty.exception.code, 'policy_permission_denied')
+        self.assertEqual(ctx_empty.exception.code, 'forbidden_writer_device')
 
     def test_v08_recovery_kit_pins_owner_fingerprint_and_rejects_hijack(self):
         agent_bin = find_agent_binary()
@@ -331,7 +342,7 @@ class GroupMeshSecurityRegressionTests(unittest.TestCase):
         snap = store.load_space_snapshot(sid)
         head_id = snap['roster_heads'][0]
         head = snap['rosters'][head_id]
-        self.assertEqual(head['schema'], 'cubby.space-roster/2')
+        self.assertEqual(head['schema'], 'cubby.space-roster/3')
         self.assertIs(head['lan_discovery_enabled'], False)
         self.assertEqual(len(head['channels']), 1)
         general = head['channels'][0]
@@ -346,7 +357,7 @@ class GroupMeshSecurityRegressionTests(unittest.TestCase):
             parents=[head_id],
             writer_account=ident['account_pub'],
         )
-        self.assertEqual(draft['schema'], 'cubby.space-roster/2')
+        self.assertEqual(draft['schema'], 'cubby.space-roster/3')
         self.assertIs(draft['lan_discovery_enabled'], False)
         self.assertEqual(draft['channels'], head['channels'])
         signed = agent.call_json('crypto.sign_space_roster', draft)['roster']
@@ -418,9 +429,8 @@ class GroupMeshSecurityRegressionTests(unittest.TestCase):
             peer_cert=admin_ident['device_cert'],
             member_name='ChannelAdmin',
         )
-        owner_store.set_space_admins(
-            sid,
-            [{'account_pub': admin_ident['account_pub'], 'permissions': ['manage_channels']}],
+        _grant_permissions(
+            owner_store, sid, admin_ident['account_pub'], ['manage_channels'],
         )
         admin_store.ingest_space_bundle(sid, owner_store.export_space_bundle(sid))
 
