@@ -1141,8 +1141,10 @@ impl AgentHandle {
         let mut last_err = ("primary_unreachable", "no endpoints reachable".to_owned());
         for (host, port) in &parsed.endpoints {
             let addr_str = format_host_port(host, *port);
-            match TcpStream::connect(&addr_str).await {
-                Ok(tcp) => {
+            let connect =
+                tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(&addr_str)).await;
+            match connect {
+                Ok(Ok(tcp)) => {
                     let rem_ttl = (parsed.expires_at - now_unix()).clamp(5, PAIR_TTL_SECS) as u64;
                     let res = tokio::time::timeout(
                         Duration::from_secs(rem_ttl),
@@ -1186,8 +1188,14 @@ impl AgentHandle {
                         }
                     }
                 }
-                Err(e) => {
+                Ok(Err(e)) => {
                     last_err = ("primary_unreachable", format!("connect {addr_str}: {e}"));
+                }
+                Err(_) => {
+                    last_err = (
+                        "primary_unreachable",
+                        format!("connect {addr_str}: timed out"),
+                    );
                 }
             }
         }

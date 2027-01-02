@@ -5,6 +5,7 @@ and secret-free `TunnelPlan` compiler for `group-mesh` v2.
 from __future__ import annotations
 
 import ctypes
+import ipaddress
 import logging
 import os
 import subprocess
@@ -38,6 +39,50 @@ log = logging.getLogger(__name__)
 
 VALID_SERVICE_KINDS = frozenset({'game', 'http', 'tcp', 'other'})
 DEFAULT_WG_PORT = 51820
+PAIR_SYNC_ENDPOINT_TIMEOUT = 5.0
+
+
+def _endpoint_priority(host: str) -> int:
+    """Prefer physical LAN addresses over VPN/TUN, public and IPv6 endpoints."""
+    try:
+        ip = ipaddress.ip_address(str(host))
+    except ValueError:
+        return 5
+    if isinstance(ip, ipaddress.IPv4Address):
+        if ip in ipaddress.ip_network('192.168.0.0/16'):
+            return 0
+        if ip in ipaddress.ip_network('10.0.0.0/8') or ip in ipaddress.ip_network('172.16.0.0/12'):
+            return 1
+        if ip in ipaddress.ip_network('100.64.0.0/10'):
+            return 4
+        if ip.is_loopback:
+            return 8
+        return 2
+    if ip.is_loopback:
+        return 8
+    if ip.is_link_local:
+        return 7
+    return 6
+
+
+def _ordered_endpoints(endpoints: Any) -> List[List[Any]]:
+    seen: set[Tuple[str, int]] = set()
+    out: List[List[Any]] = []
+    for ep in endpoints or []:
+        if not isinstance(ep, (list, tuple)) or len(ep) != 2:
+            continue
+        try:
+            host = str(ep[0])
+            port = int(ep[1])
+        except (TypeError, ValueError):
+            continue
+        key = (host, port)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append([host, port])
+    out.sort(key=lambda item: (_endpoint_priority(item[0]), item[0], item[1]))
+    return out
 
 
 def default_windows_service_runner(binary: Path, args: List[str]) -> int:
@@ -338,6 +383,7 @@ class MeshCoordinator:
             ips.insert(0, bind_host)
         if not ips:
             ips = ['127.0.0.1']
+        ips = sorted(ips, key=_endpoint_priority)
         return [(ip, port) for ip in ips[:8]]
 
     # ── Agent Events & Inbound P2P RPC Whitelist Dispatcher ────────────────
@@ -676,7 +722,7 @@ class MeshCoordinator:
                 for ep in reg.get('endpoints') or []:
                     if isinstance(ep, list) and len(ep) == 2 and ep not in owner_eps and ep not in member_eps:
                         bucket.append(ep)
-            eps = (owner_eps + member_eps)[:8]
+            eps = _ordered_endpoints(owner_eps + member_eps)[:8]
             heads = snap.get('roster_heads') or []
             locators.append({
                 'space_id': sid,
@@ -744,34 +790,34 @@ class MeshCoordinator:
             if not isinstance(loc, dict):
                 continue
             sid = str(loc.get('space_id') or '')
-            for ep in loc.get('endpoints') or []:
-                if isinstance(ep, list) and len(ep) == 2:
-                    try:
-                        outer, _ = self.agent.call(
-                            'net.rpc_call',
-                            {
-                                'endpoint': [str(ep[0]), int(ep[1])],
-                                'space_id': sid,
-                                'op': 'dag.pull_objects',
-                                'params': {},
-                            },
+            for ep in _ordered_endpoints(loc.get('endpoints') or []):
+                try:
+                    outer, _ = self.agent.call(
+                        'net.rpc_call',
+                        {
+                            'endpoint': ep,
+                            'space_id': sid,
+                            'op': 'dag.pull_objects',
+                            'params': {},
+                        },
+                        timeout=PAIR_SYNC_ENDPOINT_TIMEOUT,
+                    )
+                    rbody = outer.get('response') or {}
+                    if isinstance(rbody.get('bundle'), dict):
+                        self.store.ingest_space_bundle(
+                            sid,
+                            rbody['bundle'],
+                            pinned_owner_account_fp=pinned_owner_fp,
                         )
-                        rbody = outer.get('response') or {}
-                        if isinstance(rbody.get('bundle'), dict):
-                            self.store.ingest_space_bundle(
-                                sid,
-                                rbody['bundle'],
-                                pinned_owner_account_fp=pinned_owner_fp,
-                            )
-                            snap = self.store.load_space_snapshot(sid)
-                            pol = snap.get('policy')
-                            if not isinstance(pol, dict) or pol.get('owner_account') != recovered_owner_acct:
-                                continue
-                            self._self_enroll_recovered_primary(sid)
-                            recovered_spaces.append(sid)
-                            break
-                    except Exception:
-                        continue
+                        snap = self.store.load_space_snapshot(sid)
+                        pol = snap.get('policy')
+                        if not isinstance(pol, dict) or pol.get('owner_account') != recovered_owner_acct:
+                            continue
+                        self._self_enroll_recovered_primary(sid)
+                        recovered_spaces.append(sid)
+                        break
+                except Exception:
+                    continue
         self._ensure_personal_space_after_recovery()
         self._notify_lan_gateway()
         self.notifier.bump()
@@ -854,37 +900,37 @@ class MeshCoordinator:
             timeout=310.0,
         )
         self.ensure_listener()
-        primary_eps = res.get('primary_endpoints') or []
+        primary_eps = _ordered_endpoints(res.get('primary_endpoints') or [])
         for ep in primary_eps:
-            if isinstance(ep, list) and len(ep) == 2:
-                try:
-                    outer, _ = self.agent.call(
-                        'net.rpc_call',
-                        {
-                            'endpoint': [str(ep[0]), int(ep[1])],
-                            'op': 'account.sync_personal_space',
-                            'params': {},
-                        },
-                    )
-                    rbody = outer.get('response') or {}
-                    meta = self.store.load_account_meta()
-                    if rbody.get('account_name'):
-                        meta['name'] = rbody['account_name']
-                    if rbody.get('personal_space_id'):
-                        meta['personal_space_id'] = rbody['personal_space_id']
-                        meta.setdefault('last_selected_space_id', rbody['personal_space_id'])
-                    self.store.save_account_meta(meta)
-                    regs_map = rbody.get('registrations') or {}
-                    for bundle in rbody.get('bundles') or []:
-                        if isinstance(bundle, dict) and isinstance(bundle.get('space_id'), str):
-                            bsid = bundle['space_id']
-                            self.store.ingest_space_bundle(bsid, bundle)
-                            if isinstance(regs_map.get(bsid), list):
-                                self.store.merge_registrations(bsid, regs_map[bsid])
-                            self._publish_space_registration(bsid)
-                    break
-                except Exception as exc:
-                    log.debug('[group-mesh] sync_personal_space skipped: %s', exc)
+            try:
+                outer, _ = self.agent.call(
+                    'net.rpc_call',
+                    {
+                        'endpoint': ep,
+                        'op': 'account.sync_personal_space',
+                        'params': {},
+                    },
+                    timeout=PAIR_SYNC_ENDPOINT_TIMEOUT,
+                )
+                rbody = outer.get('response') or {}
+                meta = self.store.load_account_meta()
+                if rbody.get('account_name'):
+                    meta['name'] = rbody['account_name']
+                if rbody.get('personal_space_id'):
+                    meta['personal_space_id'] = rbody['personal_space_id']
+                    meta.setdefault('last_selected_space_id', rbody['personal_space_id'])
+                self.store.save_account_meta(meta)
+                regs_map = rbody.get('registrations') or {}
+                for bundle in rbody.get('bundles') or []:
+                    if isinstance(bundle, dict) and isinstance(bundle.get('space_id'), str):
+                        bsid = bundle['space_id']
+                        self.store.ingest_space_bundle(bsid, bundle)
+                        if isinstance(regs_map.get(bsid), list):
+                            self.store.merge_registrations(bsid, regs_map[bsid])
+                        self._publish_space_registration(bsid)
+                break
+            except Exception as exc:
+                log.debug('[group-mesh] sync_personal_space skipped: %s', exc)
         self._wake_sync_and_bump(reconcile_tun=False)
         return {'success': True, 'account': self.get_account()}
 

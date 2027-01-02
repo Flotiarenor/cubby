@@ -17,6 +17,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from shell.groupmesh.agent_bridge import AgentBridge, MeshError, find_agent_binary
 from shell.groupmesh.change_notifier import ChangeNotifier
+from shell.groupmesh.coordinator import _ordered_endpoints
 from shell.groupmesh.space_dag import (
     TIER1_INVITE_MAX_BYTES,
     TIER2_INVITE_MAX_BYTES,
@@ -138,6 +139,29 @@ class ChangeNotifierTests(unittest.TestCase):
 
 
 @unittest.skipUnless(_HAS_AGENT, '需要已构建的 cubby-mesh-agent 原生二进制')
+class PairEndpointOrderingTests(unittest.TestCase):
+    def test_pair_endpoints_prefer_lan_over_vpn_tun_public_and_ipv6(self) -> None:
+        endpoints = [
+            ['26.234.197.234', 19443],
+            ['2409:8a60:2ab1:94b0:612e:e9dd:1846:68f9', 19443],
+            ['100.112.234.1', 19443],
+            ['172.28.80.1', 19443],
+            ['192.168.31.4', 19443],
+            ['192.168.31.4', 19443],
+        ]
+        ordered = _ordered_endpoints(endpoints)
+        self.assertEqual(
+            [item[0] for item in ordered],
+            [
+                '192.168.31.4',
+                '172.28.80.1',
+                '26.234.197.234',
+                '100.112.234.1',
+                '2409:8a60:2ab1:94b0:612e:e9dd:1846:68f9',
+            ],
+        )
+
+
 class SpaceDagAndWalTests(unittest.TestCase):
     """多空间成对原子提交、管理员权限边界、DAG 分叉 LCA 投影、策略防回退、解散与 WAL 对账。"""
 
