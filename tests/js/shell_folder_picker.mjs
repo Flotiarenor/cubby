@@ -201,7 +201,7 @@ await check('single 模式只保留一个目录，且每次变化都通知调用
 });
 
 await check('导出含网络位置相关的成员（提供方发现 + 回填协议）', () => {
-    for (const name of ['NETWORK_MESSAGE_TYPE', 'loadNetworkProviders', 'readProviderMessage']) {
+    for (const name of ['NETWORK_MESSAGE_TYPE', 'loadNetworkProviders', 'readProviderMessage', 'readBrowseRequest']) {
         assert.ok(name in FolderPicker, `缺少导出 ${name}`);
     }
     assert.equal(FolderPicker.NETWORK_MESSAGE_TYPE, 'cubby:network-location');
@@ -254,6 +254,28 @@ await check('回填协议校验来源与形状（防任意同源页面往列表�
         '未知 action 必须忽略');
     assert.equal(FolderPicker.readProviderMessage({ data: { type: TYPE, action: 'picked', path: '/a' } }, null),
         null, '拿不到来源窗口时一律拒绝');
+});
+
+await check('宿主代开目录选择器：browse 请求校验来源与形状，browsed 不会被当成回填', () => {
+    const TYPE = FolderPicker.NETWORK_MESSAGE_TYPE;
+    const frameWindow = { name: 'provider-frame' };
+    const other = { name: 'evil' };
+    const request = (data, source) => FolderPicker.readBrowseRequest({ data, source }, frameWindow);
+
+    const withPath = request({ type: TYPE, action: 'browse', path: 'D:\\图库' }, frameWindow);
+    assert.equal(withPath.action, 'browse');
+    assert.equal(withPath.path, 'D:\\图库');
+    const withoutPath = request({ type: TYPE, action: 'browse' }, frameWindow);
+    assert.equal(withoutPath.path, '', '缺省 path 应当是空串（从「我的电脑」开始）');
+    assert.equal(request({ type: TYPE, action: 'browse', path: '/a' }, other), null,
+        '来自别的窗口的 browse 请求必须忽略');
+    assert.equal(request({ type: 'other:event', action: 'browse', path: '/a' }, frameWindow), null,
+        '别的消息类型必须忽略');
+    assert.equal(request({ type: TYPE, action: 'browsed', path: '/a' }, frameWindow), null,
+        'browsed 是宿主发给提供方的，不应被当成请求');
+    // 宿主发回来的目录结果不能被 readProviderMessage 当成 picked 而误关网络位置弹窗
+    assert.equal(FolderPicker.readProviderMessage(
+        { data: { type: TYPE, action: 'browsed', path: '/a' }, source: frameWindow }, frameWindow), null);
 });
 
 await check('添加行含「网络位置」入口，且不改变原有三件套', () => {

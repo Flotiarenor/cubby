@@ -46,6 +46,13 @@ class NetworkLocationPageContractTest(unittest.TestCase):
             'nl-spaces',
             'nl-peers',
             'nl-shares',
+            'nl-share-browser',
+            'nl-folder-up',
+            'nl-folder-path',
+            'nl-folders',
+            'nl-folder-select',
+            'nl-folder-back',
+            'nl-share-selected',
             'nl-dest-input',
             'nl-dest',
             'nl-pick',
@@ -76,8 +83,20 @@ class NetworkLocationPageContractTest(unittest.TestCase):
             re.DOTALL,
         )
         self.assertIsNotNone(mirror_call, 'mirror_share 必须传 space_id 与完整目标参数')
+        self.assertRegex(
+            self.html,
+            r"call\('mirror_share',\s*\{[^}]*path:\s*snapshot\.remotePath[^}]*\}",
+            'mirror_share 必须把所选共享项内文件夹传给后端',
+        )
         self.assertIn('list_spaces', self.html)
-        self.assertIn('FolderPicker.openDirBrowser', self.html)
+        # 浏览目录由宿主文档代开，提供方 iframe 不再自己弹会被 420px 视口裁掉的目录选择器
+        self.assertIn('pickDestinationLocally', self.html)
+        self.assertRegex(
+            self.html,
+            r"window\.parent\.postMessage\(\{\s*type:\s*MESSAGE_TYPE,\s*action:\s*'browse'",
+            '提供方必须向宿主请求打开目录选择器',
+        )
+        self.assertIn("data.action !== 'browsed'", self.html)
         self.assertIn('normalizeDestination', self.html)
         # 保留驱动器相对路径校验（Windows 盘符后缺分隔符）
         self.assertIn(r'/^[A-Za-z]:[^\\/]/', self.html)
@@ -202,6 +221,24 @@ class NetworkLocationTest(unittest.TestCase):
         self.assertEqual(again['fetched'], 1, f'应当只重取那一个文件: {again}')
         self.assertEqual(again['unchanged'], len(self.files) - 1)
         self.assertEqual((self.destination / '相册/宽幅.jpg').read_bytes(), replacement)
+
+    def test_mirror_can_select_a_subfolder_inside_the_share(self):
+        sub_dest = self._root / 'mirror-subfolder'
+        result = self._mirror(destination=sub_dest, path='相册')
+        self.assertTrue(result['success'], result)
+        self.assertEqual(result['path'], '相册')
+        self.assertEqual(result['fetched'], 2, result)
+        self.assertEqual(result['unchanged'], 0, result)
+        for rel in ('宽幅.jpg', '竖幅.jpg'):
+            self.assertEqual(
+                (sub_dest / rel).read_bytes(), (self.shared / '相册' / rel).read_bytes(), rel,
+            )
+        self.assertFalse((sub_dest / '说明.txt').exists(), '不应取到所选文件夹之外的文件')
+        self.assertFalse((sub_dest / '相册').exists(), '落地目录对应所选文件夹本身，不重复嵌套')
+
+        again = self._mirror(destination=sub_dest, path='相册')
+        self.assertEqual(again['fetched'], 0, again)
+        self.assertEqual(again['unchanged'], 2, again)
 
     def test_creates_the_leaf_directory_but_not_a_missing_parent(self):
         """目标目录不存在时的两条边界：补建最后一级，但绝不在缺失的上级下乱造。"""

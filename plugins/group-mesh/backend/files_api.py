@@ -230,11 +230,13 @@ class FilesApi:
         share_id: str = '',
         destination: str = '',
         max_entries: int = 5000,
+        path: str = '',
     ) -> Dict[str, Any]:
         o = self._rules.opts(opts)
         dref = str(o.get('device_id') or o.get('device_key') or device_id or '')
         sh = str(o.get('share_id') if 'share_id' in o else share_id)
         dest = str(o.get('destination') if 'destination' in o else destination)
+        rel = str(o.get('path') if 'path' in o else path)
         ment = int(o.get('max_entries') if 'max_entries' in o else max_entries)
         return self._rules.run(
             lambda: self._coord.files.mirror_share(
@@ -243,6 +245,7 @@ class FilesApi:
                 share_id=sh,
                 destination=dest,
                 max_entries=ment,
+                path=rel,
             )
         )
 

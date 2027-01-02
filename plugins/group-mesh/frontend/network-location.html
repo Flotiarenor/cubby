@@ -50,6 +50,19 @@
       border: 1px dashed var(--border, #33343a); font-size: 12px; word-break: break-all;
       margin-top: 6px;
     }
+    /* 共享项内的文件夹浏览器：与目录选择器同样的层级语义，但内联在步骤 3 里，
+       避免在提供方 iframe 内再弹一层弹窗。 */
+    .nl-browse {
+      display: flex; flex-direction: column; gap: 6px; margin-top: 6px;
+      padding: 6px; border: 1px solid var(--border, #33343a); border-radius: 6px;
+    }
+    .nl-browse[hidden], #nl-shares[hidden] { display: none; }
+    .nl-browse-bar { display: flex; align-items: center; gap: 6px; }
+    .nl-browse-path {
+      flex: 1; min-width: 0; font-size: 11px; color: var(--text-secondary, #a0a0a8);
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left;
+    }
+    .nl-browse-actions { display: flex; gap: 6px; flex-wrap: wrap; }
     .nl-pick-row { display: flex; gap: 6px; align-items: center; }
     .nl-pick-row input {
       flex: 1; min-width: 0; box-sizing: border-box; height: 25px; padding: 0 8px;
@@ -94,6 +107,18 @@
         <div class="empty-state-hint">共享项按空间与成员设备隔离。</div>
       </div>
     </div>
+    <div class="nl-browse" id="nl-share-browser" hidden>
+      <div class="nl-browse-bar">
+        <button type="button" class="btn btn-sm" id="nl-folder-up" disabled>上级</button>
+        <span class="nl-browse-path" id="nl-folder-path" aria-label="共享项内当前文件夹"></span>
+      </div>
+      <div class="nl-list obx-scroll" id="nl-folders" aria-label="共享内文件夹"></div>
+      <div class="nl-browse-actions">
+        <button type="button" class="btn btn-primary" id="nl-folder-select">选择当前文件夹</button>
+        <button type="button" class="btn" id="nl-folder-back">返回共享项</button>
+      </div>
+    </div>
+    <div class="nl-path" id="nl-share-selected">尚未选择共享项</div>
   </div>
   <div class="nl-step">
     <h4>4. 选择本地落地目录</h4>
@@ -119,6 +144,10 @@
       spaceId: '',
       deviceId: '',
       shareId: '',
+      remotePath: null,
+      browseShareId: '',
+      browsePath: '',
+      browsing: false,
       destination: '',
       busy: false,
       spaces: [],
@@ -127,6 +156,7 @@
       spaceSeq: 0,
       peerSeq: 0,
       shareSeq: 0,
+      browserSeq: 0,
     };
 
     const el = (id) => document.getElementById(id);
@@ -298,20 +328,29 @@
       }).join('');
       el('nl-shares').innerHTML = html;
       el('nl-shares').querySelectorAll('[data-share]').forEach((item) => {
-        item.addEventListener('click', () => selectShare(item.dataset.share || ''));
+        item.addEventListener('click', () => openShareBrowser(item.dataset.share || ''));
       });
+      markActive('nl-shares', 'share', state.shareId);
     }
 
     function resetDownstream() {
       state.spaceId = '';
       state.deviceId = '';
       state.shareId = '';
+      state.remotePath = null;
+      state.browseShareId = '';
+      state.browsePath = '';
+      state.browsing = false;
       state.peers = [];
       state.shares = [];
       state.peerSeq += 1;
       state.shareSeq += 1;
+      state.browserSeq += 1;
+      el('nl-share-browser').hidden = true;
+      el('nl-shares').hidden = false;
       el('nl-peers').innerHTML = emptyState('请先选择空间', '选择空间后会列出该空间内的其他成员设备。');
       el('nl-shares').innerHTML = emptyState('请先选择设备', '共享项按空间与成员设备隔离。');
+      updateShareSelectionText();
       updateRunButton();
     }
 
@@ -396,11 +435,19 @@
       state.spaceId = spaceId;
       state.deviceId = '';
       state.shareId = '';
+      state.remotePath = null;
+      state.browseShareId = '';
+      state.browsePath = '';
+      state.browsing = false;
       state.peers = [];
       state.shares = [];
       state.shareSeq += 1;
+      state.browserSeq += 1;
+      el('nl-share-browser').hidden = true;
+      el('nl-shares').hidden = false;
       markActive('nl-spaces', 'space', spaceId);
       el('nl-shares').innerHTML = emptyState('请先选择设备', '共享项按空间与成员设备隔离。');
+      updateShareSelectionText();
       updateRunButton();
       loadPeers(spaceId);
     }
@@ -449,8 +496,17 @@
       if (!deviceId || !state.spaceId) return;
       state.deviceId = deviceId;
       state.shareId = '';
+      state.remotePath = null;
+      state.browseShareId = '';
+      state.browsePath = '';
+      state.browsing = false;
       state.shares = [];
+      state.shareSeq += 1;
+      state.browserSeq += 1;
+      el('nl-share-browser').hidden = true;
+      el('nl-shares').hidden = false;
       markActive('nl-peers', 'device', deviceId);
+      updateShareSelectionText();
       updateRunButton();
       loadShares(state.spaceId, deviceId);
     }
@@ -495,11 +551,125 @@
       }
     }
 
-    function selectShare(shareId) {
-      if (!shareId) return;
-      state.shareId = shareId;
-      markActive('nl-shares', 'share', shareId);
+    function sharePathLabel(shareId, path) {
+      const sid = String(shareId || '').trim();
+      const rel = String(path || '').trim();
+      if (!sid) return '尚未选择共享项';
+      return rel ? (sid + ' / ' + rel) : (sid + '（整个共享项）');
+    }
+
+    function updateShareSelectionText() {
+      const box = el('nl-share-selected');
+      if (!box) return;
+      if (!state.shareId || state.remotePath === null) {
+        box.textContent = '尚未选择共享项';
+        return;
+      }
+      box.textContent = '已选择：' + sharePathLabel(state.shareId, state.remotePath);
+    }
+
+    function openShareBrowser(shareId) {
+      if (!shareId || !state.spaceId || !state.deviceId) return;
+      state.browsing = true;
+      state.browseShareId = shareId;
+      state.browsePath = '';
+      el('nl-shares').hidden = true;
+      el('nl-share-browser').hidden = false;
+      loadFolders(shareId, '');
+    }
+
+    function closeShareBrowser() {
+      state.browsing = false;
+      state.browseShareId = '';
+      state.browsePath = '';
+      state.browserSeq += 1;
+      el('nl-share-browser').hidden = true;
+      el('nl-shares').hidden = false;
+      markActive('nl-shares', 'share', state.shareId);
       updateRunButton();
+    }
+
+    function chooseCurrentFolder() {
+      if (!state.browsing || !state.browseShareId) return;
+      state.shareId = state.browseShareId;
+      state.remotePath = state.browsePath;
+      state.browsing = false;
+      state.browseShareId = '';
+      state.browsePath = '';
+      state.browserSeq += 1;
+      el('nl-share-browser').hidden = true;
+      el('nl-shares').hidden = false;
+      markActive('nl-shares', 'share', state.shareId);
+      updateShareSelectionText();
+      updateRunButton();
+    }
+
+    function parentRelPath(path) {
+      const parts = String(path || '').split('/').filter(Boolean);
+      parts.pop();
+      return parts.join('/');
+    }
+
+    function renderFolders(folders) {
+      const html = folders.map((folder) => {
+        if (!folder) return '';
+        const rel = String(folder.path || '').trim();
+        if (!rel) return '';
+        const name = String(folder.name || rel.split('/').pop() || rel);
+        return `<button type="button" class="nl-item" data-folder="${esc(rel)}" aria-pressed="false">
+          <span class="nl-ico">${nlIcon('folder')}</span>
+          <span class="nl-name">${esc(name)}</span>
+        </button>`;
+      }).join('');
+      el('nl-folders').innerHTML = html;
+      el('nl-folders').querySelectorAll('[data-folder]').forEach((item) => {
+        item.addEventListener('click', () => {
+          if (state.browsing && state.browseShareId) {
+            loadFolders(state.browseShareId, item.dataset.folder || '');
+          }
+        });
+      });
+    }
+
+    async function loadFolders(shareId, path) {
+      const spaceId = state.spaceId;
+      const deviceId = state.deviceId;
+      const cleanPath = String(path || '').trim();
+      const seq = ++state.browserSeq;
+      state.browsePath = cleanPath;
+      el('nl-folder-path').textContent = sharePathLabel(shareId, cleanPath);
+      el('nl-folder-up').disabled = !cleanPath;
+      el('nl-folders').innerHTML = loadingState('正在读取文件夹…');
+      try {
+        const result = await call('list_remote', {
+          space_id: spaceId,
+          device_id: deviceId,
+          share_id: shareId,
+          path: cleanPath,
+        });
+        if (seq !== state.browserSeq || !state.browsing || state.browseShareId !== shareId) return;
+        if (!result || result.success === false) {
+          const message = (result && result.error) || '后端没有返回可用的文件夹列表';
+          el('nl-folders').innerHTML = guideState('读取文件夹失败', message, 'data-retry-folders', '重试');
+          bindRetry('nl-folders', 'data-retry-folders', () => {
+            if (state.browsing && state.browseShareId) loadFolders(shareId, cleanPath);
+          });
+          return;
+        }
+        const entries = Array.isArray(result.entries) ? result.entries : [];
+        const folders = entries.filter((entry) => entry && entry.is_dir && String(entry.path || '').trim());
+        if (!folders.length) {
+          el('nl-folders').innerHTML = emptyState('当前文件夹下没有子文件夹', '可以直接选择当前文件夹，或点「上级」返回上一层。');
+          return;
+        }
+        renderFolders(folders);
+      } catch (err) {
+        if (seq !== state.browserSeq || !state.browsing || state.browseShareId !== shareId) return;
+        el('nl-folders').innerHTML = guideState('读取文件夹失败', errorText(err), 'data-retry-folders', '重试');
+        bindRetry('nl-folders', 'data-retry-folders', () => {
+          if (state.browsing && state.browseShareId) loadFolders(shareId, cleanPath);
+        });
+      }
     }
 
     function updateRunButton() {
@@ -509,22 +679,37 @@
         || !state.spaceId
         || !state.deviceId
         || !state.shareId
+        || state.remotePath === null
         || !state.destination;
     }
 
-    async function pickDestination() {
+    async function pickDestinationLocally(startPath) {
       if (!window.FolderPicker || typeof window.FolderPicker.openDirBrowser !== 'function') {
         setNote('当前环境无法打开目录浏览器，请直接填写本地绝对路径。', true);
         return;
       }
       try {
-        // 复用壳的目录选择器：与「浏览…」同一个实现，用户熟悉的那套
-        const picked = await window.FolderPicker.openDirBrowser(state.destination || '');
+        const picked = await window.FolderPicker.openDirBrowser(startPath || '');
         if (!picked) return;
         applyPickedDestination(picked);
       } catch (err) {
         setNote('打开目录浏览器失败：' + errorText(err), true);
       }
+    }
+
+    function pickDestination() {
+      const startPath = state.destination || '';
+      // 嵌在宿主弹窗里时由宿主文档打开目录选择器：提供方 iframe 只有 420px 高，
+      // 在 iframe 内再弹一层会被裁掉，底部「选择当前目录」按钮点不到。
+      if (window.parent && window.parent !== window) {
+        try {
+          window.parent.postMessage({ type: MESSAGE_TYPE, action: 'browse', path: startPath }, '*');
+        } catch (err) {
+          setNote('打开目录浏览器失败：' + errorText(err), true);
+        }
+        return;
+      }
+      pickDestinationLocally(startPath);
     }
 
     function normalizeDestination(raw) {
@@ -594,7 +779,11 @@
         || String(peer.name || peer.member_name || '').trim()
         || deviceId.slice(0, 8);
       const shareName = String((result && result.share_id) || shareId || '').trim();
-      return '团体组网 · ' + spaceName + ' · ' + deviceName + '/' + shareName;
+      const remotePath = snap && typeof snap.remotePath === 'string'
+        ? snap.remotePath
+        : String(state.remotePath || '').trim();
+      const location = remotePath ? (shareName + '/' + remotePath) : shareName;
+      return '团体组网 · ' + spaceName + ' · ' + deviceName + '/' + location;
     }
 
     async function run() {
@@ -610,8 +799,8 @@
         setNote('请先选择或填写本地落地目录。', true);
         return;
       }
-      if (!state.spaceId || !state.deviceId || !state.shareId) {
-        setNote('请先依次选择空间、设备与共享项。', true);
+      if (!state.spaceId || !state.deviceId || !state.shareId || state.remotePath === null) {
+        setNote('请先依次选择空间、设备与共享项（进入共享项后选择要取回的文件夹）。', true);
         return;
       }
       if (state.busy) return;
@@ -621,6 +810,7 @@
         spaceId: state.spaceId,
         deviceId: state.deviceId,
         shareId: state.shareId,
+        remotePath: state.remotePath,
         destination: state.destination,
         spaceName: String(snapSpace.name || '').trim() || state.spaceId.slice(0, 8),
         deviceName: String(snapPeer.name || snapPeer.member_name || '').trim() || state.deviceId.slice(0, 8),
@@ -633,6 +823,7 @@
           space_id: snapshot.spaceId,
           device_id: snapshot.deviceId,
           share_id: snapshot.shareId,
+          path: snapshot.remotePath,
           destination: snapshot.destination,
         });
         if (!result || result.success === false) {
@@ -658,6 +849,22 @@
       }
     }
 
+    window.addEventListener('message', (event) => {
+      // 宿主代替本页面打开目录选择器后，用 browsed 把选中的本地目录发回来。
+      if (!window.parent || window.parent === window || event.source !== window.parent) return;
+      const data = event.data;
+      if (!data || data.type !== MESSAGE_TYPE || data.action !== 'browsed') return;
+      const path = normalizeDestination(data.path);
+      if (!path) return;
+      applyPickedDestination(path);
+    });
+
+    el('nl-folder-up').addEventListener('click', () => {
+      if (!state.browsing || !state.browseShareId || !state.browsePath) return;
+      loadFolders(state.browseShareId, parentRelPath(state.browsePath));
+    });
+    el('nl-folder-select').addEventListener('click', chooseCurrentFolder);
+    el('nl-folder-back').addEventListener('click', closeShareBrowser);
     el('nl-pick').addEventListener('click', pickDestination);
     el('nl-dest-input').addEventListener('input', syncFromInput);
     el('nl-dest-input').addEventListener('change', syncFromInput);

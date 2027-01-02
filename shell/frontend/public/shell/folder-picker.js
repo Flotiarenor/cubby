@@ -241,6 +241,20 @@ window.FolderPicker = (function () {
   }
 
   /**
+   * 提供方 → 宿主 的「请帮我打开目录选择器」请求。
+   *
+   * 提供方页面嵌在弹窗里的 iframe（高度有限），自己再弹目录选择器会被裁掉；
+   * 由宿主在真正够大的文档里打开 `openDirBrowser`，选完再用 `browsed` 把路径
+   * 发回 iframe。来源校验与回填协议一致，只接受那个 iframe 发来的请求。
+   */
+  function readBrowseRequest(event, sourceWindow) {
+    if (!event || !sourceWindow || event.source !== sourceWindow) return null;
+    const data = event.data;
+    if (!data || data.type !== NETWORK_MESSAGE_TYPE || data.action !== 'browse') return null;
+    return { action: 'browse', path: typeof data.path === 'string' ? data.path : '' };
+  }
+
+  /**
    * 提供方菜单里的一行。
    *
    * 单独抽成函数而不是写在模板里直接 `.map(...)`：转义门禁要求模板里**每一个**插值
@@ -329,6 +343,7 @@ window.FolderPicker = (function () {
       focusOverlay(overlay);
       const frame = overlay.querySelector('iframe');
       const source = frame ? frame.contentWindow : null;
+      let browsing = false;
       function onEscape(event) {
         if (!event || event.key !== 'Escape') return;
         event.preventDefault();
@@ -344,7 +359,26 @@ window.FolderPicker = (function () {
       }
       function onMessage(event) {
         const picked = readProviderMessage(event, source);
-        if (picked) finish(picked);
+        if (picked) {
+          finish(picked);
+          return;
+        }
+        const request = readBrowseRequest(event, source);
+        if (!request || browsing) return;
+        browsing = true;
+        Promise.resolve(openDirBrowser(request.path, mount)).then((chosen) => {
+          browsing = false;
+          if (!chosen || !frame || !frame.contentWindow) return;
+          try {
+            frame.contentWindow.postMessage(
+              { type: NETWORK_MESSAGE_TYPE, action: 'browsed', path: chosen }, '*',
+            );
+          } catch (e) {
+            /* 提供方 iframe 已关闭：忽略 */
+          }
+        }).catch(() => {
+          browsing = false;
+        });
       }
       window.addEventListener('message', onMessage);
       window.addEventListener('keydown', onEscape, true);
@@ -517,6 +551,7 @@ window.FolderPicker = (function () {
     createList,
     loadNetworkProviders,
     readProviderMessage,
+    readBrowseRequest,
     providerRow,
   };
 })();

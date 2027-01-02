@@ -158,7 +158,14 @@ def main() -> int:
                 wait_for(driver, lambda: driver.find_elements(By.CSS_SELECTOR, '[data-share]'))
                 pause('共享项列出来了')
                 shoot(driver, out_dir, '03-provider-pick-share')
-                click(driver, driver.find_elements(By.CSS_SELECTOR, '[data-share]')[0], '选择共享项')
+                click(driver, driver.find_elements(By.CSS_SELECTOR, '[data-share]')[0],
+                      '选择共享项，进入文件夹浏览器')
+                wait_for(driver, lambda: driver.find_elements(
+                    By.CSS_SELECTOR, '#nl-share-browser:not([hidden])'))
+                pause('共享根目录可整体选择；也可以点进子文件夹后再选择当前文件夹')
+                shoot(driver, out_dir, '03b-provider-pick-folder')
+                click(driver, driver.find_element(By.ID, 'nl-folder-select'),
+                      '选择当前文件夹（共享根目录）')
 
                 dest = driver.find_element(By.ID, 'nl-dest-input')
                 dest.clear()

@@ -772,11 +772,15 @@ class SpaceFilePlane:
         *,
         overwrite: bool = True,
         dest_override: Optional[Path] = None,
+        dest_rel: Optional[str] = None,
     ) -> Dict[str, Any]:
         share_id = validate_share_id(share_id)
         clean_rel = normalize_rel_path(remote_path)
         if not clean_rel:
             raise MeshError('bad_request', '下载文件路径不能为空')
+        dest_rel_clean = normalize_rel_path(dest_rel) if dest_rel is not None else clean_rel
+        if not dest_rel_clean:
+            raise MeshError('bad_request', '下载目标路径不能为空')
         dkey, did, _ep = self._resolve_peer_target(space_id, device_ref)
 
         if dest_override is not None:
@@ -788,7 +792,7 @@ class SpaceFilePlane:
                 raise MeshError('bad_request', '目标下载目录越界')
         dl_base.mkdir(parents=True, exist_ok=True)
         dl_base_real = dl_base.resolve()
-        final_dest = (dl_base_real / clean_rel).resolve()
+        final_dest = (dl_base_real / dest_rel_clean).resolve()
         if not final_dest.is_relative_to(dl_base_real):
             raise MeshError('bad_request', '目标路径越界')
         if final_dest.exists() and not overwrite:
@@ -799,9 +803,11 @@ class SpaceFilePlane:
                 'local_path': str(final_dest),
             }
 
-        stage_dir = self.staging_root(space_id) / 'downloads'
-        stage_dir.mkdir(parents=True, exist_ok=True)
-        stage_file = stage_dir / f'{uuid.uuid4().hex}.part'
+        # 暂存文件必须与目标文件在同一目录：os.replace 只在同一文件系统/卷内
+        # 成立，而用户选的落地目录可能在另一块磁盘（Windows 不同盘符 /
+        # Linux 不同挂载点）。放在目标旁边后，下载完成即可原子替换。
+        final_dest.parent.mkdir(parents=True, exist_ok=True)
+        stage_file = final_dest.parent / f'.cubby-{uuid.uuid4().hex}.part'
         offset = 0
         mtime_ns: Optional[int] = None
         try:
@@ -820,7 +826,6 @@ class SpaceFilePlane:
                         mtime_ns = int(resp['mtime_ns'])
                     if resp.get('eof') or not chunk:
                         break
-            final_dest.parent.mkdir(parents=True, exist_ok=True)
             os.replace(stage_file, final_dest)
             if mtime_ns is not None:
                 try:
@@ -1131,8 +1136,10 @@ class SpaceFilePlane:
         share_id: str,
         destination: str,
         max_entries: int = 5000,
+        path: str = '',
     ) -> Dict[str, Any]:
         share_id = validate_share_id(share_id)
+        clean_sub = normalize_rel_path(path)
         raw_dest = str(destination or '').strip()
         if not raw_dest:
             raise MeshError('bad_request', '镜像目标目录不能为空')
@@ -1151,20 +1158,38 @@ class SpaceFilePlane:
             raise MeshError('bad_request', f'镜像目标的上级目录不存在: {dest_root.parent}')
 
         dkey, did, _ep = self._resolve_peer_target(space_id, device_ref)
+        if clean_sub:
+            # 先确认所选远端文件夹存在，避免把写错的路径当作空文件夹静默成功。
+            self._p2p_file_call(
+                space_id,
+                dkey,
+                'file.list_dir',
+                {'share_id': share_id, 'path': clean_sub},
+            )
         resp, _ = self._p2p_file_call(
             space_id,
             dkey,
             'file.walk_stream',
-            {'share_id': share_id, 'path': '', 'max_depth': 32, 'max_entries': max_entries},
+            {'share_id': share_id, 'path': clean_sub, 'max_depth': 32, 'max_entries': max_entries},
         )
         dest_root.mkdir(parents=False, exist_ok=True)
         fetched = 0
         unchanged = 0
         total_bytes = 0
+        # file.walk_stream 的条目路径相对共享根；选中子文件夹后，落地目录对应的
+        # 就是该子文件夹本身，因此把所选前缀去掉（选中根目录时前缀为空）。
+        prefix = f'{clean_sub}/' if clean_sub else ''
         for item in resp.get('entries') or []:
-            rel_p = normalize_rel_path(item.get('path'))
-            if not rel_p:
+            remote_rel = normalize_rel_path(item.get('path'))
+            if not remote_rel:
                 continue
+            rel_p = remote_rel
+            if prefix:
+                if not rel_p.startswith(prefix):
+                    continue
+                rel_p = rel_p[len(prefix):]
+                if not rel_p:
+                    continue
             target_path = (dest_root / rel_p).resolve()
             if not target_path.is_relative_to(dest_root):
                 continue
@@ -1187,9 +1212,10 @@ class SpaceFilePlane:
                     space_id,
                     dkey,
                     share_id,
-                    rel_p,
+                    remote_rel,
                     overwrite=True,
                     dest_override=dest_root,
+                    dest_rel=rel_p,
                 )
                 fetched += 1
                 total_bytes += int(dl.get('bytes') or 0)
@@ -1198,6 +1224,7 @@ class SpaceFilePlane:
             'space_id': space_id,
             'device_id': did,
             'share_id': share_id,
+            'path': clean_sub,
             'root': str(dest_root),
             'fetched': fetched,
             'unchanged': unchanged,

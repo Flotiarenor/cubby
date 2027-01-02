@@ -164,8 +164,8 @@ class MaterializedDirectoryTest(unittest.TestCase):
         self.assertEqual(status, 404, '本地删掉之后也不该再从对端"复活"')
 
     def test_lazy_fetch_uses_staging_and_leaves_no_trace(self):
-        """按需取字节走 `.cache/staging`：不污染下载目录、成功不留暂存文件，
-        且取回的真字节带的是**对端**的 mtime（不是取回时刻）。"""
+        """按需取字节的暂存落在目标文件旁边：不污染下载目录、成功后无论数据根还是
+        目标目录都不留 `.part`，且取回的真字节带的是**对端**的 mtime（不是取回时刻）。"""
         self._materialize()
         group_mesh_data = Path(self.consumer.data_root) / 'group-mesh'
         downloads = group_mesh_data / 'downloads'
@@ -179,6 +179,8 @@ class MaterializedDirectoryTest(unittest.TestCase):
         self.assertEqual(after, before, '按需取字节不该在用户下载目录里留下文件')
         leftovers = [p.name for p in staging.rglob('*') if p.is_file()] if staging.exists() else []
         self.assertEqual(leftovers, [], '成功的取回应当把暂存文件 os.replace 走，不留 .part')
+        target_parts = [p.name for p in self.cache_root.rglob('*.part') if p.is_file()]
+        self.assertEqual(target_parts, [], '目标目录里不应留下暂存 .part 文件')
 
         fetched = self.cache_root / self.FETCHED
         self.assertEqual(fetched.stat().st_size, len(b'fetched content\n'))
